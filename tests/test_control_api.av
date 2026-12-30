@@ -1,11 +1,18 @@
-import agent.config { AgentConfig }
-import agent.setup { render_agent_config_json, render_agent_nginx_mtls_conf }
+import agent.config { AgentConfig, AgentMode, load_agent_config }
+import agent.setup {
+  StepStatus,
+  render_agent_config_json,
+  render_agent_nginx_mtls_conf,
+  run_setup_wizard,
+  write_agent_config_file,
+  write_agent_nginx_mtls_file
+}
 import control.acme { CloudflareDnsClient, orchestrate_http01_challenge }
 import control.agent_client { AgentClient, AgentHttpReply }
 import control.api { ControlApi }
 import control.crypto { ControlError, base32_decode, totp_code }
 import control.db { ControlDb, NodeRow, UserRow }
-import sail_containers { SailError }
+import sail_containers { NetworkMode, SailError, StorageMode }
 import std.fs
 import std.http
 import std.json
@@ -56,10 +63,14 @@ fn main {
 
     api = ControlApi.new(db_path, key32, "secret-agent-tok", fake_agent)
 
-    // 1. Admin UI served at /
+    // 1. Admin UI served at / with security headers and interactive forms
     ui_r = api.handle(make_req("GET", "/"))
     t.check_eq(ui_r.status, 200, "UI 200")
-    t.check((ui_r.body_text() ?? "").contains("Airsailer"), "UI has brand")
+    ui_html = ui_r.body_text() ?? ""
+    t.check(ui_html.contains("Airsailer"), "UI has brand")
+    t.check(ui_html.contains("Provision LXC Container"), "UI has container create modal")
+    t.check(ui_html.contains("Enable TOTP 2FA"), "UI has 2FA setup modal")
+    t.check(ui_html.contains("Create HA Proxy"), "UI has proxy create modal")
 
     // 2. Protected route rejects unauthenticated
     unauth = api.handle(make_req("GET", "/api/v1/nodes"))
@@ -299,6 +310,67 @@ fn main {
       case SailError { t.check(true, "cert_path injection rejected in mtls conf") }
       case String { t.fail("must reject cert_path injection") }
     }
+
+    // Interactive setup wizard: Quick Local (press Enter twice)
+    q_idx = 0
+    q_answers = ["", ""]
+    plan_local = run_setup_wizard((_p) {
+      a = if q_idx < q_answers.size { q_answers[q_idx] } else { "" }
+      q_idx = q_idx + 1
+      a
+    })
+    t.check(plan_local.config.mode == AgentMode.local, "wizard quick local mode")
+    t.check(plan_local.config.storage_mode == StorageMode.dir, "wizard quick local dir")
+    t.check(plan_local.config.network_mode == NetworkMode.veth_routed, "wizard quick local veth")
+    t.check_eq(plan_local.config.auth_token.size, 64, "wizard generated 256-bit auth_token")
+
+    // Interactive setup wizard: Custom Production (uppercase choices handled case-insensitively)
+    c_idx = 0
+    c_answers = ["PRODUCTION", "CUSTOM", "wing2", "LVM_THIN", "IPVLAN_L3S", "vg0", "pool1", "400", "10.10.0.2", "10.0.2.0/23", "eno1", "YES"]
+    plan_prod = run_setup_wizard((_p) {
+      a = if c_idx < c_answers.size { c_answers[c_idx] } else { "" }
+      c_idx = c_idx + 1
+      a
+    })
+    t.check(plan_prod.config.mode == AgentMode.production, "wizard custom prod mode")
+    t.check_eq(plan_prod.config.node_id, "wing2", "wizard custom node_id")
+    t.check(plan_prod.config.storage_mode == StorageMode.lvm_thin, "wizard custom lvm_thin")
+    t.check(plan_prod.config.network_mode == NetworkMode.ipvlan_l3s, "wizard custom ipvlan")
+    t.check_eq(plan_prod.config.lvm_vg, "vg0", "wizard custom vg")
+    t.check_eq(plan_prod.config.lvm_thinpool, "pool1", "wizard custom thinpool")
+    t.check_eq(plan_prod.thinpool_gb, 400, "wizard custom thinpool_gb")
+    t.check(plan_prod.is_10g, "wizard custom 10g enabled")
+
+    // Idempotent config file writer (applied -> already_ok -> force applied)
+    cfg_dir = "/tmp/airsailer-wiz-${now_ms()}"
+    cfg_file = "${cfg_dir}/agent.json"
+    w1 = write_agent_config_file(cfg_file, plan_prod.config, false)
+    t.check(w1.status == StepStatus.applied, "first write_agent_config_file applied")
+    w2 = write_agent_config_file(cfg_file, plan_prod.config, false)
+    t.check(w2.status == StepStatus.already_ok, "second write_agent_config_file already_ok")
+    w3 = write_agent_config_file(cfg_file, plan_prod.config, true)
+    t.check(w3.status == StepStatus.applied, "force write_agent_config_file applied")
+
+    // Non-interactive config with empty auth_token automatically gets a 256-bit token
+    empty_tok_cfg = AgentConfig.production_defaults("wing3", "10.10.0.3", "eno1")
+    empty_cfg_file = "${cfg_dir}/non_interactive.json"
+    w4 = write_agent_config_file(empty_cfg_file, empty_tok_cfg, false)
+    t.check(w4.status == StepStatus.applied, "non-interactive config written")
+    reloaded = switch load_agent_config(empty_cfg_file) {
+      case c: AgentConfig { c }
+      case err: String {
+        t.fail(err)
+        _ = fs.remove_dir_all(cfg_dir)
+        return nil
+      }
+    }
+    t.check_eq(reloaded.auth_token.size, 64, "auto-generated 256-bit auth_token on write")
+
+    // write_agent_nginx_mtls_file reports StepStatus.failed on bad IP
+    bad_mtls = write_agent_nginx_mtls_file("${cfg_dir}/bad.conf", "bad;ip")
+    t.check(bad_mtls.status == StepStatus.failed, "write_agent_nginx_mtls_file fails cleanly on bad IP")
+
+    _ = fs.remove_dir_all(cfg_dir)
     nil
   })
 

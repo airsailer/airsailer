@@ -6,14 +6,21 @@ import std.sync { Mutex }
 import agent.config { AgentConfig, AgentMode, is_loopback_host, load_agent_config }
 import agent.net_reconciler { NetReconciler }
 import agent.server { AgentService }
-import agent.setup { SetupRunner, StepStatus }
+import agent.setup {
+  SetupRunner,
+  StepStatus,
+  WizardPlan,
+  run_setup_wizard,
+  write_agent_config_file,
+  write_agent_nginx_mtls_file
+}
 import sail_containers { SailError }
 
 fn print_usage {
   puts("airsailer-agent — Airsailer single-node LXC + Nginx agent")
   puts("")
   puts("Usage:")
-  puts("  airsailer-agent setup [--mode=local|production] [--10g] [--vg=vg] [--thinpool=airsailer] [--thinpool-gb=0]")
+  puts("  airsailer-agent setup [--interactive] [--mode=local|production] [--10g] [--vg=vg] [--thinpool=airsailer] [--thinpool-gb=0] [--write-config=/etc/airsailer/agent.json] [--write-nginx-mtls=/etc/nginx/sites-enabled/airsailer-agent-mtls.conf]")
   puts("  airsailer-agent serve [--config=/etc/airsailer/agent.json]")
   puts("  airsailer-agent trim  [--config=/etc/airsailer/agent.json]")
 }
@@ -27,26 +34,54 @@ fn main {
   cmd = args[1]
 
   if cmd == "setup" {
+    interactive = false
     mode = "local"
     is_10g = false
     vg = "vg"
     thinpool = "airsailer"
     thinpool_gb = 0
+    write_cfg = ""
+    write_mtls = ""
+    force_cfg = false
     for i in 2..args.size {
       a = args[i]
+      if a == "--interactive" || a == "-i" { interactive = true }
       if a.starts_with("--mode=") { mode = a.slice(7, a.size) }
       if a == "--10g" { is_10g = true }
       if a.starts_with("--vg=") { vg = a.slice(5, a.size) }
       if a.starts_with("--thinpool=") { thinpool = a.slice(11, a.size) }
       if a.starts_with("--thinpool-gb=") { thinpool_gb = a.slice(14, a.size).to_i() ?? 0 }
+      if a.starts_with("--write-config=") { write_cfg = a.slice(15, a.size) }
+      if a.starts_with("--write-nginx-mtls=") { write_mtls = a.slice(19, a.size) }
+      if a == "--force-config" { force_cfg = true }
     }
-    cfg = if mode == "production" {
-      AgentConfig.production_defaults("node-1", "127.0.0.1", "eth0", "", vg, thinpool)
+
+    plan = if interactive {
+      puts("=== Airsailer Interactive Setup Wizard ===")
+      run_setup_wizard((prompt: String): String {
+        print(prompt)
+        switch read_line() {
+          case line: String { line }
+          else { "" }
+        }
+      })
     } else {
-      AgentConfig.local_defaults("local-1")
+      c = if mode == "production" {
+        AgentConfig.production_defaults("node-1", "127.0.0.1", "eth0", "", vg, thinpool)
+      } else {
+        AgentConfig.local_defaults("local-1")
+      }
+      WizardPlan { config: c, is_10g: is_10g, thinpool_gb: thinpool_gb }
     }
-    runner = SetupRunner.create(cfg)
-    reports = runner.run_all(is_10g, thinpool_gb)
+
+    runner = SetupRunner.create(plan.config)
+    reports = runner.run_all(plan.is_10g, plan.thinpool_gb)
+    if write_cfg.size > 0 {
+      reports.push(write_agent_config_file(write_cfg, plan.config, force_cfg))
+    }
+    if write_mtls.size > 0 {
+      reports.push(write_agent_nginx_mtls_file(write_mtls, plan.config.private_ip))
+    }
     failed = false
     for r in reports {
       tag = switch r.status {

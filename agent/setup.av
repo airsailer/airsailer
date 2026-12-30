@@ -9,6 +9,7 @@
 import std.fs
 import std.json
 import std.process
+import std.random
 import sail_containers { CommandRunner, LxcfsChecker, NetworkMode, SailError, StorageMode }
 import sail_containers.lxc_ffi { atomic_write_file }
 import sail_containers.storage { is_valid_lvm_ident }
@@ -157,6 +158,226 @@ pub fn render_agent_nginx_mtls_conf(
     ""
   ]
   lines.join("\n")
+}
+
+pub struct WizardPlan {
+  pub config: AgentConfig
+  pub is_10g: Bool
+  pub thinpool_gb: Int
+}
+
+fn gen_auth_token_hex: String {
+  bs = random.bytes(32)
+  hex = "0123456789abcdef".bytes
+  buf = Buf.new()
+  for i in 0..bs.size {
+    b = bs[i]
+    buf.push_byte(hex[(b >> 4) & 15])
+    buf.push_byte(hex[b & 15])
+  }
+  buf.to_s()
+}
+
+fn ask_with_default(prompt_fn: fn(String): String, label: String, def: String): String {
+  ans = prompt_fn("${label} [${def}]: ").strip()
+  if ans.size == 0 { def } else { ans }
+}
+
+// Interactive check-and-converge setup wizard:
+// 1. Minimal questions first: mode (`local` vs `production`) and style (`quick` vs `custom`).
+// 2. `quick` applies recommended defaults immediately; `custom` lets the operator tune each option.
+fn to_ascii_lower(s: String): String {
+  buf = Buf.new()
+  bs = s.bytes
+  for i in 0..bs.size {
+    b = bs[i]
+    if b >= 65 && b <= 90 {
+      buf.push_byte(b + 32)
+    } else {
+      buf.push_byte(b)
+    }
+  }
+  buf.to_s()
+}
+
+pub fn run_setup_wizard(prompt_fn: fn(String): String): WizardPlan {
+  mode_ans = to_ascii_lower(ask_with_default(prompt_fn, "Deployment mode (local / production)", "local"))
+  is_prod = mode_ans == "production" || mode_ans == "prod" || mode_ans == "p"
+  style_ans = to_ascii_lower(ask_with_default(prompt_fn, "Setup style (quick = recommended defaults / custom)", "quick"))
+  is_custom = style_ans == "custom" || style_ans == "c"
+
+  tok = gen_auth_token_hex()
+  if !is_custom {
+    cfg = if is_prod {
+      c = AgentConfig.production_defaults("node-1", "10.10.0.1", "eth0", "", "vg", "airsailer")
+      AgentConfig {
+        node_id: c.node_id,
+        mode: c.mode,
+        storage_mode: c.storage_mode,
+        network_mode: c.network_mode,
+        lxcfs_policy: c.lxcfs_policy,
+        lvm_vg: c.lvm_vg,
+        lvm_thinpool: c.lvm_thinpool,
+        listen_addr: c.listen_addr,
+        auth_token: tok,
+        private_ip: c.private_ip,
+        public_iface: c.public_iface,
+        reserved_cores: c.reserved_cores,
+        shared_pool_cores: c.shared_pool_cores,
+        reserved_ram_mb: c.reserved_ram_mb
+      }
+    } else {
+      c = AgentConfig.local_defaults("local-1")
+      AgentConfig {
+        node_id: c.node_id,
+        mode: c.mode,
+        storage_mode: c.storage_mode,
+        network_mode: c.network_mode,
+        lxcfs_policy: c.lxcfs_policy,
+        listen_addr: c.listen_addr,
+        auth_token: tok,
+        private_ip: c.private_ip,
+        container_subnet: c.container_subnet,
+        reserved_cores: c.reserved_cores,
+        shared_pool_cores: c.shared_pool_cores,
+        reserved_ram_mb: c.reserved_ram_mb
+      }
+    }
+    return WizardPlan { config: cfg, is_10g: false, thinpool_gb: 0 }
+  }
+
+  // Custom prompt flow
+  node_id = ask_with_default(prompt_fn, "Node ID", if is_prod { "node-1" } else { "local-1" })
+  stg_def = if is_prod { "lvm_thin" } else { "dir" }
+  stg_ans = to_ascii_lower(ask_with_default(prompt_fn, "Storage mode (dir / lvm_thin)", stg_def))
+  stg_mode = if stg_ans == "lvm_thin" || stg_ans == "lvm" { StorageMode.lvm_thin } else { StorageMode.dir }
+
+  net_def = if is_prod { "ipvlan_l3s" } else { "veth_routed" }
+  net_ans = to_ascii_lower(ask_with_default(prompt_fn, "Network mode (veth_routed / ipvlan_l3s)", net_def))
+  net_mode = if net_ans == "ipvlan_l3s" || net_ans == "ipvlan" { NetworkMode.ipvlan_l3s } else { NetworkMode.veth_routed }
+
+  vg = "vg"
+  thinpool = "airsailer"
+  tp_gb = 0
+  if stg_mode == StorageMode.lvm_thin {
+    vg = ask_with_default(prompt_fn, "LVM Volume Group", "vg")
+    thinpool = ask_with_default(prompt_fn, "LVM Thin-Pool name", "airsailer")
+    tp_gb = ask_with_default(prompt_fn, "Thin-Pool size in GiB (0 = 100%FREE)", "0").to_i() ?? 0
+  }
+
+  priv_ip = ask_with_default(prompt_fn, "Node private LAN IP", if is_prod { "10.10.0.1" } else { "127.0.0.1" })
+  subnet = ask_with_default(prompt_fn, "Container subnet CIDR", "10.0.0.0/23")
+  pub_if = ask_with_default(prompt_fn, "Public network interface", "eth0")
+  is_10g_ans = to_ascii_lower(ask_with_default(prompt_fn, "Enable 10G TCP/BBR sysctl tuning? (yes / no)", "no"))
+  is_10g = is_10g_ans == "yes" || is_10g_ans == "y"
+
+  base = if is_prod {
+    AgentConfig.production_defaults(node_id, priv_ip, pub_if, "", vg, thinpool)
+  } else {
+    AgentConfig.local_defaults(node_id)
+  }
+  cfg = AgentConfig {
+    node_id: node_id,
+    mode: base.mode,
+    storage_mode: stg_mode,
+    network_mode: net_mode,
+    lxcfs_policy: base.lxcfs_policy,
+    lvm_vg: vg,
+    lvm_thinpool: thinpool,
+    listen_addr: base.listen_addr,
+    auth_token: tok,
+    private_ip: priv_ip,
+    container_subnet: subnet,
+    public_iface: pub_if,
+    reserved_cores: base.reserved_cores,
+    shared_pool_cores: base.shared_pool_cores,
+    reserved_ram_mb: base.reserved_ram_mb
+  }
+  WizardPlan { config: cfg, is_10g: is_10g, thinpool_gb: tp_gb }
+}
+
+// Writes agent.json atomically with 0600 permissions (preserving existing config unless force == true).
+// Always generates a 256-bit auth_token when cfg.auth_token is empty so Bearer auth is never disabled.
+pub fn write_agent_config_file(path: String, cfg: AgentConfig, force: Bool = false): StepReport {
+  if !force {
+    switch fs.size(path) {
+      case Int {
+        return StepReport {
+          name: "agent_config",
+          status: StepStatus.already_ok,
+          detail: "${path} already exists (pass --force-config to overwrite)"
+        }
+      }
+      case IoError { }
+    }
+  }
+  if slash = path.last_index_of("/") {
+    if slash > 0 {
+      dir = path.slice(0, slash)
+      if !fs.is_dir(dir) {
+        _ = fs.make_dir(dir)
+      }
+    }
+  }
+  eff_cfg = if cfg.auth_token.size == 0 {
+    AgentConfig {
+      node_id: cfg.node_id,
+      mode: cfg.mode,
+      storage_mode: cfg.storage_mode,
+      network_mode: cfg.network_mode,
+      lxcfs_policy: cfg.lxcfs_policy,
+      lxc_base_path: cfg.lxc_base_path,
+      lvm_vg: cfg.lvm_vg,
+      lvm_thinpool: cfg.lvm_thinpool,
+      listen_addr: cfg.listen_addr,
+      auth_token: gen_auth_token_hex(),
+      private_ip: cfg.private_ip,
+      container_subnet: cfg.container_subnet,
+      public_iface: cfg.public_iface,
+      private_iface: cfg.private_iface,
+      reserved_cores: cfg.reserved_cores,
+      shared_pool_cores: cfg.shared_pool_cores,
+      shared_overcommit_pct: cfg.shared_overcommit_pct,
+      reserved_ram_mb: cfg.reserved_ram_mb,
+      nginx_http_dir: cfg.nginx_http_dir,
+      nginx_stream_dir: cfg.nginx_stream_dir,
+      certs_dir: cfg.certs_dir,
+      acme_webroot: cfg.acme_webroot,
+      tls_cert_path: cfg.tls_cert_path,
+      tls_key_path: cfg.tls_key_path,
+      tls_ca_path: cfg.tls_ca_path,
+      peer_routes: cfg.peer_routes
+    }
+  } else {
+    cfg
+  }
+  body = "${render_agent_config_json(eff_cfg)}\n"
+  // 0600 (384 decimal) because agent.json holds auth_token.
+  switch atomic_write_file(path, body, 384) {
+    case err: SailError {
+      StepReport { name: "agent_config", status: StepStatus.failed, detail: err.message() }
+    }
+    else {
+      StepReport { name: "agent_config", status: StepStatus.applied, detail: "wrote ${path} (mode 0600)" }
+    }
+  }
+}
+
+pub fn write_agent_nginx_mtls_file(path: String, private_ip: String): StepReport {
+  conf = switch render_agent_nginx_mtls_conf(private_ip) {
+    case c: String { c }
+    case err: SailError {
+      return StepReport { name: "nginx_mtls", status: StepStatus.failed, detail: err.message() }
+    }
+  }
+  switch atomic_write_file(path, conf, 420) {
+    case err: SailError {
+      StepReport { name: "nginx_mtls", status: StepStatus.failed, detail: err.message() }
+    }
+    else {
+      StepReport { name: "nginx_mtls", status: StepStatus.applied, detail: "wrote ${path}" }
+    }
+  }
 }
 
 pub class SetupRunner {
