@@ -49,10 +49,10 @@ jobs:
           avant format --check agent control tests
           avant check agent/main.av control/main.av
 
-      - name: Unit tests coverage (agent + control)
+      - name: Unit tests coverage & JUnit (agent + control)
         run: |
-          avant test --coverage --coverage-full-lines tests/test_agent.av tests/test_control.av | tee /tmp/cov-unit.txt
-          cp coverage/lcov.info /tmp/lcov-unit.info
+          avant test --coverage --coverage-full-lines --junit junit-unit.xml tests/test_agent.av tests/test_control.av | tee /tmp/cov-unit.txt
+          cp coverage/lcov.info coverage/unit.lcov
           {
             echo "## Airsailer — Unit Test Coverage"
             echo '```'
@@ -60,10 +60,10 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Integration & API tests coverage
+      - name: Integration & API tests coverage & JUnit
         run: |
-          avant test --coverage --coverage-full-lines tests/test_control_api.av | tee /tmp/cov-api.txt
-          cp coverage/lcov.info /tmp/lcov-api.info
+          avant test --coverage --coverage-full-lines --junit junit-integration.xml tests/test_control_api.av | tee /tmp/cov-api.txt
+          cp coverage/lcov.info coverage/integration.lcov
           {
             echo "## Airsailer — Integration & API Test Coverage"
             echo '```'
@@ -87,14 +87,62 @@ jobs:
           avant compile control/main.av /tmp/airsailer-control --release --cpu=baseline
           ls -lh /tmp/airsailer-agent /tmp/airsailer-control
 
+      - name: Upload unit coverage to Codecov (soft)
+        if: always() && hashFiles('coverage/unit.lcov') != ''
+        continue-on-error: true
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: coverage/unit.lcov
+          flags: unit
+          fail_ci_if_error: false
+          disable_search: true
+
+      - name: Upload integration coverage to Codecov (soft)
+        if: always() && hashFiles('coverage/integration.lcov') != ''
+        continue-on-error: true
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: coverage/integration.lcov
+          flags: integration
+          fail_ci_if_error: false
+          disable_search: true
+
+      - name: Upload unit test analytics to Codecov (soft)
+        if: always() && hashFiles('junit-unit.xml') != ''
+        continue-on-error: true
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: junit-unit.xml
+          flags: unit
+          report_type: test_results
+          fail_ci_if_error: false
+          disable_search: true
+
+      - name: Upload integration test analytics to Codecov (soft)
+        if: always() && hashFiles('junit-integration.xml') != ''
+        continue-on-error: true
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: junit-integration.xml
+          flags: integration
+          report_type: test_results
+          fail_ci_if_error: false
+          disable_search: true
+
       - name: Upload coverage artifacts
         uses: actions/upload-artifact@v4
         with:
           name: airsailer-coverage
           path: |
             coverage/lcov.info
-            /tmp/lcov-unit.info
-            /tmp/lcov-api.info
+            coverage/unit.lcov
+            coverage/integration.lcov
+            junit-unit.xml
+            junit-integration.xml
             /tmp/cov-unit.txt
             /tmp/cov-api.txt
             /tmp/cov-combined.txt
