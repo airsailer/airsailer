@@ -514,6 +514,9 @@ pub class NginxReconciler {
     if !is_valid_slug(cert_id) {
       return SailError.invalid_config("invalid certificate id: '${cert_id}'")
     }
+    if fullchain_pem.strip().size == 0 || privkey_pem.strip().size == 0 {
+      return SailError.invalid_config("certificate fullchain_pem and privkey_pem cannot be empty")
+    }
     ensure_dir(self.certs_dir)?
     cdir = "${self.certs_dir}/${cert_id}"
     ensure_dir(cdir)?

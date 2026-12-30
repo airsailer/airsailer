@@ -8,7 +8,7 @@ import agent.setup {
   write_agent_nginx_mtls_file
 }
 import control.acme { CloudflareDnsClient, orchestrate_http01_challenge }
-import control.agent_client { AgentClient, AgentHttpReply }
+import control.agent_client { AgentClient, AgentHttpReply, is_valid_agent_segment, is_valid_agent_url }
 import control.api { ControlApi }
 import control.crypto { ControlError, base32_decode, totp_code }
 import control.db { ControlDb, NodeRow, UserRow }
@@ -526,6 +526,164 @@ fn main {
     t.check_eq(api.handle(make_req("DELETE", "/api/v1/users/${uid}", "", tok)).status, 200, "delete user 200")
     t.check_eq(api.handle(make_req("POST", "/api/v1/auth/logout", "", tok)).status, 200, "logout 200")
     t.check_eq(api.handle(make_req("GET", "/api/v1/auth/me", "", tok)).status, 401, "post-logout session revoked 401")
+
+    _ = fs.delete(db_path)
+    _ = fs.delete("${db_path}-wal")
+    _ = fs.delete("${db_path}-shm")
+    nil
+  })
+
+  t.test("round 2: ACME rollback, Cloudflare error paths, AgentClient validation & fanout errors, API rollbacks", () {
+    // 1. AgentClient segment & URL validators
+    t.check(!is_valid_agent_segment(""), "empty segment rejected")
+    t.check(!is_valid_agent_segment("-dash"), "dash segment rejected")
+    t.check(!is_valid_agent_segment(".dot"), "dot segment rejected")
+    t.check(!is_valid_agent_segment("a..b"), "traversal segment rejected")
+    t.check(!is_valid_agent_segment("bad/seg"), "slash segment rejected")
+    t.check(is_valid_agent_segment("web_01-a.prod"), "valid segment accepted")
+
+    t.check(!is_valid_agent_url("ftp://10.0.0.1:9443"), "non-http scheme rejected")
+    t.check(!is_valid_agent_url("http://"), "empty host rejected")
+    t.check(!is_valid_agent_url("https://user@10.0.0.1:9443"), "userinfo rejected")
+    t.check(!is_valid_agent_url("http://169.254.169.254"), "metadata IPv4 rejected")
+    t.check(!is_valid_agent_url("http://[fe80::1]:9443"), "link-local IPv6 rejected")
+    t.check(is_valid_agent_url("https://10.0.0.1:9443"), "https private IP accepted")
+
+    n1 = NodeRow { id: "n1", name: "wing1", private_ip: "10.0.0.1", public_ip: "1.2.3.4", agent_url: "http://127.0.0.1:9443", container_subnet: "10.0.0.0/23", status: "online", lxcfs_healthy: true, last_seen_at: 0 }
+    n2 = NodeRow { id: "n2", name: "wing2", private_ip: "10.0.0.2", public_ip: "1.2.3.5", agent_url: "http://127.0.0.2:9443", container_subnet: "10.0.2.0/23", status: "online", lxcfs_healthy: true, last_seen_at: 0 }
+
+    // AgentClient health, invalid segment/action, HTTP 500 error, and fanout error aggregation
+    ok_ag = AgentClient.new((_m, _u, _b, _t) { AgentHttpReply { status: 200, body: "{\"ok\":true}" } })
+    switch ok_ag.health(n1, "tok") {
+      case String { t.check(true, "AgentClient.health succeeded") }
+      case err: ControlError { t.fail(err.message()) }
+    }
+    switch ok_ag.container_action(n1, "../bad", "start") {
+      case ControlError { t.check(true, "container_action rejects bad name") }
+      case String { t.fail("must fail") }
+    }
+    switch ok_ag.container_action(n1, "web-1", "nuke") {
+      case ControlError { t.check(true, "container_action rejects bad action") }
+      case String { t.fail("must fail") }
+    }
+    switch ok_ag.destroy_container(n1, "../bad") {
+      case ControlError { t.check(true, "destroy_container rejects bad name") }
+      case String { t.fail("must fail") }
+    }
+    switch ok_ag.remove_proxy(n1, "../bad", "http") {
+      case ControlError { t.check(true, "remove_proxy rejects bad id") }
+      case String { t.fail("must fail") }
+    }
+    switch ok_ag.sync_certificate(n1, "../bad", "pem", "key") {
+      case ControlError { t.check(true, "sync_certificate rejects bad id") }
+      case String { t.fail("must fail") }
+    }
+
+    fail_ag = AgentClient.new((_m, _u, _b, _t) { AgentHttpReply { status: 500, body: "boom" } })
+    switch fail_ag.fanout_reconcile_proxy([n1], "{}") {
+      case ControlError { t.check(true, "fanout_reconcile_proxy aggregates 500") }
+      else { t.fail("must fail") }
+    }
+    switch fail_ag.fanout_remove_proxy([n1], "p1", "http") {
+      case ControlError { t.check(true, "fanout_remove_proxy aggregates 500") }
+      else { t.fail("must fail") }
+    }
+    switch fail_ag.fanout_sync_certificate([n1], "c1", "pem", "key") {
+      case ControlError { t.check(true, "fanout_sync_certificate aggregates 500") }
+      else { t.fail("must fail") }
+    }
+
+    // 2. ACME HTTP-01 empty nodes & partial-push rollback
+    switch orchestrate_http01_challenge(ok_ag, [], "tok", "tok.k", "auth", () { }) {
+      case ControlError { t.check(true, "empty target_nodes rejected") }
+      else { t.fail("must fail") }
+    }
+    rolled_back = 0
+    partial_ag = AgentClient.new((m, u, _b, _t) {
+      if m == "POST" && u.contains("127.0.0.2") {
+        return AgentHttpReply { status: 500, body: "node2 down" }
+      }
+      if m == "DELETE" && u.contains("127.0.0.1") {
+        rolled_back = rolled_back + 1
+      }
+      AgentHttpReply { status: 200, body: "{\"ok\":true}" }
+    })
+    switch orchestrate_http01_challenge(partial_ag, [n1, n2], "tok", "tok.k", "auth", () { }) {
+      case ControlError { t.check_eq(rolled_back, 1, "partial HTTP-01 push rolled back node 1") }
+      else { t.fail("must fail on node 2") }
+    }
+
+    // 3. CloudflareDnsClient error branches
+    cf_bad_zone = CloudflareDnsClient.new("tok", "bad/zone", (_m, _u, _b, _t) { AgentHttpReply { status: 200, body: "{}" } })
+    switch cf_bad_zone.create_acme_txt("a.example.com", "val") {
+      case ControlError { t.check(true, "bad cf zone rejected") }
+      case String { t.fail("must fail") }
+    }
+    cf_500 = CloudflareDnsClient.new("tok", "zone123", (_m, _u, _b, _t) { AgentHttpReply { status: 500, body: "err" } })
+    switch cf_500.create_acme_txt("bad domain", "val") {
+      case ControlError { t.check(true, "bad cf domain rejected") }
+      case String { t.fail("must fail") }
+    }
+    switch cf_500.create_acme_txt("a.example.com", "val") {
+      case ControlError { t.check(true, "cf create 500 rejected") }
+      case String { t.fail("must fail") }
+    }
+    switch cf_500.delete_acme_txt("bad/rec") {
+      case ControlError { t.check(true, "bad cf record_id rejected") }
+      else { t.fail("must fail") }
+    }
+    switch cf_500.delete_acme_txt("rec123") {
+      case ControlError { t.check(true, "cf delete 500 rejected") }
+      else { t.fail("must fail") }
+    }
+    cf_badjson = CloudflareDnsClient.new("tok", "zone123", (_m, _u, _b, _t) { AgentHttpReply { status: 200, body: "{not-json" } })
+    switch cf_badjson.create_acme_txt("a.example.com", "val") {
+      case ControlError { t.check(true, "cf bad JSON rejected") }
+      case String { t.fail("must fail") }
+    }
+    cf_noid = CloudflareDnsClient.new("tok", "zone123", (_m, _u, _b, _t) { AgentHttpReply { status: 200, body: "{\"result\":{}}" } })
+    switch cf_noid.create_acme_txt("a.example.com", "val") {
+      case ControlError { t.check(true, "cf missing result.id rejected") }
+      case String { t.fail("must fail") }
+    }
+
+    // 4. ControlApi agent-failure rollbacks & 400/404 paths
+    db_path = "/tmp/airsailer-api-r2-${now_ms()}.db"
+    cdb = switch ControlDb.open(db_path) {
+      case d: ControlDb { d }
+      case err: ControlError {
+        t.fail(err.message())
+        return nil
+      }
+    }
+    _ = cdb.reset_superadmin("root@example.com", "Sup3rSecr3t!")
+    cdb.close()
+
+    key32 = "0123456789abcdef0123456789abcdef".bytes
+    api = ControlApi.new(db_path, key32, "tok-1", fail_ag)
+    t.check_eq(api.handle(make_req("POST", "/api/v1/auth/login", "{bad")).status, 400, "bad login JSON 400")
+    t.check_eq(api.handle(make_req("POST", "/api/v1/auth/login", "{\"email\":\"root@example.com\",\"password\":\"wrong\"}")).status, 401, "wrong password 401")
+
+    r_l = api.handle(make_req("POST", "/api/v1/auth/login", "{\"email\":\"root@example.com\",\"password\":\"Sup3rSecr3t!\"}"))
+    tok = switch json.Json.parse(r_l.body_text() ?? "") {
+      case v: json.Json { v.str("token") ?? "" }
+      case json.JsonError { "" }
+    }
+    r_n = api.handle(make_req("POST", "/api/v1/nodes", "{\"name\":\"n1\",\"private_ip\":\"10.0.0.1\",\"public_ip\":\"1.2.3.4\",\"agent_url\":\"http://127.0.0.1:9443\"}", tok))
+    nid = switch json.Json.parse(r_n.body_text() ?? "") {
+      case v: json.Json { v.str("id") ?? "" }
+      case json.JsonError { "" }
+    }
+
+    // Container create rolls back on agent 500 -> returns 502
+    t.check_eq(api.handle(make_req("POST", "/api/v1/containers", "{\"node_id\":\"${nid}\",\"name\":\"rb-ct\"}", tok)).status, 502, "container create 502 on agent failure")
+    // Proxy create rolls back on agent 500 -> returns 502
+    t.check_eq(api.handle(make_req("POST", "/api/v1/proxies", "{\"name\":\"rb-p\",\"domains_json\":\"[\\\"a.com\\\"]\",\"backends_json\":\"[{\\\"node_id\\\":\\\"n1\\\",\\\"ip\\\":\\\"10.0.0.1\\\",\\\"port\\\":80}]\"}", tok)).status, 502, "proxy create 502 on agent failure")
+    // Missing container & cert -> 404; bad cert domain -> 400
+    t.check_eq(api.handle(make_req("DELETE", "/api/v1/containers/cnt_missing", "", tok)).status, 404, "delete missing container 404")
+    t.check_eq(api.handle(make_req("POST", "/api/v1/containers/cnt_missing/start", "", tok)).status, 404, "action on missing container 404")
+    t.check_eq(api.handle(make_req("DELETE", "/api/v1/certificates/crt_missing", "", tok)).status, 404, "delete missing cert 404")
+    t.check_eq(api.handle(make_req("POST", "/api/v1/certificates", "{\"name\":\"c\",\"mode\":\"self_signed\",\"domain\":\"bad domain\"}", tok)).status, 400, "bad cert domain 400")
 
     _ = fs.delete(db_path)
     _ = fs.delete("${db_path}-wal")

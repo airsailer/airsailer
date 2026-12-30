@@ -440,5 +440,81 @@ fn main {
     nil
   })
 
+  t.test("round 2: net_reconciler, nginx_reconciler, and setup error & boundary branches", () {
+    // NetReconciler validation & error propagation
+    t.check(!is_valid_cidr_or_ip(""), "empty cidr rejected")
+    t.check(!is_valid_iface(""), "empty iface rejected")
+    t.check(!is_valid_iface("waytoolonginterfacename12345678901234567890"), "iface > 32 chars rejected")
+    fail_net = NetReconciler.new(CommandRunner.new((_p, _a) { process.Output.new(1, "", "net err") }))
+    switch fail_net.reconcile("10.0.0.0/23", []) {
+      case SailError { t.check(true, "net_reconciler surfaces sysctl failure") }
+      else { t.fail("must surface sysctl failure") }
+    }
+
+    // NginxReconciler validation boundaries & TCP remove_proxy & sync_certificate errors
+    dir = make_tmp("ngx-r2")
+    ok_runner = CommandRunner.new((_p, _a) { process.Output.new(0, "", "") })
+    rec = NginxReconciler.new("node-1", "${dir}/http", "${dir}/stream", "${dir}/certs", "${dir}/acme", ok_runner)
+
+    switch render_proxy_config(
+      ProxySpec { id: "../bad", kind: ProxyKind.http, domains: ["a.com"], backends: [ProxyBackend { node_id: "node-1", ip: "10.0.0.1", port: 80 }] },
+      "node-1", "/etc/certs", "/var/acme"
+    ) {
+      case SailError { t.check(true, "bad proxy slug rejected") }
+      case String { t.fail("must fail") }
+    }
+    switch render_proxy_config(
+      ProxySpec { id: "p1", kind: ProxyKind.http, domains: ["a.com"], backends: [] },
+      "node-1", "/etc/certs", "/var/acme"
+    ) {
+      case SailError { t.check(true, "empty backends rejected") }
+      case String { t.fail("must fail") }
+    }
+    switch render_proxy_config(
+      ProxySpec { id: "p1", kind: ProxyKind.http, domains: ["a.com"], backends: [ProxyBackend { node_id: "node-1", ip: "10.0.0.1", port: 70000 }] },
+      "node-1", "/etc/certs", "/var/acme"
+    ) {
+      case SailError { t.check(true, "port > 65535 rejected") }
+      case String { t.fail("must fail") }
+    }
+    switch rec.remove_proxy("../bad", ProxyKind.http) {
+      case SailError { t.check(true, "remove_proxy rejects bad id") }
+      else { t.fail("must fail") }
+    }
+    switch rec.remove_proxy("tcp-1", ProxyKind.tcp) {
+      case SailError { t.fail("remove_proxy tcp missing file should succeed cleanly") }
+      else { t.check(true, "remove_proxy tcp succeeded") }
+    }
+    switch rec.sync_certificate("../bad", "-----BEGIN CERTIFICATE-----\nX\n", "-----BEGIN PRIVATE KEY-----\nK\n") {
+      case SailError { t.check(true, "sync_certificate rejects bad cert_id") }
+      else { t.fail("must fail") }
+    }
+    switch rec.sync_certificate("c1", "", "") {
+      case SailError { t.check(true, "sync_certificate rejects empty PEM") }
+      else { t.fail("must fail") }
+    }
+
+    // SetupRunner unhealthy LXCFS & thinpool creation path (thinpool_gb > 0)
+    unhealthy = LxcfsChecker.new(() { LxcfsHealth { healthy: false, mount_path: "/var/lib/lxcfs", hook_present: false, detail: "down" } })
+    fail_lvs_runner = CommandRunner.new((prog, _a) {
+      if prog == "lvs" { return process.Output.new(1, "", "not found") }
+      process.Output.new(0, "", "")
+    })
+    prod_cfg = AgentConfig.production_defaults("n1", "10.0.0.1", "eno1")
+    sr = SetupRunner.create(prod_cfg, "${dir}/sysctl.conf", fail_lvs_runner, unhealthy)
+    reps = sr.run_all(false, 200)
+    saw_lxcfs_fail = false
+    saw_tp_applied = false
+    for r in reps {
+      if r.name == "lxcfs" && r.status == StepStatus.failed { saw_lxcfs_fail = true }
+      if r.name == "lvm_thinpool" && r.status == StepStatus.applied { saw_tp_applied = true }
+    }
+    t.check(saw_lxcfs_fail, "unhealthy LXCFS fails production setup")
+    t.check(saw_tp_applied, "missing thinpool created when thinpool_gb > 0")
+
+    _ = fs.remove_dir_all(dir)
+    nil
+  })
+
   _ = t.finish()
 }
