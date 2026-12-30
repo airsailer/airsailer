@@ -1,0 +1,46 @@
+import control.agent_client { AgentClient, AgentHttpReply }
+import control.api { ControlApi }
+import control.crypto { ControlError }
+import control.db { ControlDb }
+import std.fs
+import std.http
+import std.testing
+
+fn make_req(method: String, path: String, body: String = ""): http.Request {
+  hs: Array(http.Header) = []
+  http.Request.build(method, path, hs, body.bytes)
+}
+
+fn main {
+  t = testing.Test.new()
+
+  t.test("login lockout: 10 consecutive failed password attempts lock account (429)", () {
+    db_path = "/tmp/airsailer-lockout-${now_ms()}.db"
+    cdb = switch ControlDb.open(db_path) {
+      case d: ControlDb { d }
+      case err: ControlError {
+        t.fail(err.message())
+        return nil
+      }
+    }
+    _ = cdb.reset_superadmin("locktest@example.com", "AdminPass123!")
+    cdb.close()
+
+    ok_ag = AgentClient.new((_m, _u, _b, _t) { AgentHttpReply { status: 200, body: "{\"ok\":true}" } })
+    key32 = "0123456789abcdef0123456789abcdef".bytes
+    api = ControlApi.new(db_path, key32, "tok-1", ok_ag)
+
+    for li in 0..10 {
+      _ = li
+      t.check_eq(api.handle(make_req("POST", "/api/v1/auth/login", "{\"email\":\"locktest@example.com\",\"password\":\"WrongPass999!\"}")).status, 401, "failed login rejected 401")
+    }
+    t.check_eq(api.handle(make_req("POST", "/api/v1/auth/login", "{\"email\":\"locktest@example.com\",\"password\":\"AdminPass123!\"}")).status, 429, "locked account returns 429 even with correct password")
+
+    _ = fs.delete(db_path)
+    _ = fs.delete("${db_path}-wal")
+    _ = fs.delete("${db_path}-shm")
+    nil
+  })
+
+  _ = t.finish()
+}

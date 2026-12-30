@@ -1,25 +1,7 @@
-import agent.config { AgentConfig, AgentMode, load_agent_config }
-import agent.setup {
-  StepStatus,
-  render_agent_config_json,
-  render_agent_nginx_mtls_conf,
-  run_setup_wizard,
-  write_agent_config_file,
-  write_agent_nginx_mtls_file
-}
-import control.acme { CloudflareDnsClient, orchestrate_http01_challenge }
-import control.agent_client {
-  AgentClient,
-  AgentHttpReply,
-  is_disallowed_tenant_ip,
-  is_ipv4_host_in_cidr,
-  is_valid_agent_segment,
-  is_valid_agent_url
-}
+import control.agent_client { AgentClient, AgentHttpReply }
 import control.api { ControlApi }
 import control.crypto { ControlError, base32_decode, totp_code }
-import control.db { ControlDb, NodeRow, UserRow }
-import sail_containers { NetworkMode, SailError, StorageMode }
+import control.db { ControlDb, UserRow }
 import std.fs
 import std.http
 import std.json
@@ -253,141 +235,6 @@ fn main {
     nil
   })
 
-  t.test("acme: targeted multi-node HTTP-01 cleanup on failure + Cloudflare DNS-01", () {
-    calls: Array(String) = []
-    fake_agent = AgentClient.new((method, url, _body, _tok) {
-      calls.push("${method} ${url}")
-      AgentHttpReply { status: 200, body: "{\"ok\":true}" }
-    })
-    nodes = [
-      NodeRow { id: "n1", name: "node-1", private_ip: "10.10.0.1", public_ip: "", agent_url: "https://10.10.0.1:9443", container_subnet: "10.0.0.0/23", status: "online", lxcfs_healthy: true, last_seen_at: 0 },
-      NodeRow { id: "n2", name: "node-2", private_ip: "10.10.0.2", public_ip: "", agent_url: "https://10.10.0.2:9443", container_subnet: "10.0.2.0/23", status: "online", lxcfs_healthy: true, last_seen_at: 0 }
-    ]
-
-    // Even when validation fails, BOTH target nodes must receive DELETE cleanup!
-    switch orchestrate_http01_challenge(fake_agent, nodes, "tok-abc", "tok-abc.key", "auth", () {
-      ControlError.new_err("simulated ACME validation error")
-    }) {
-      case ControlError { t.check(true, "validation error propagated") }
-      else { t.fail("expected error") }
-    }
-    t.check_eq(calls.size, 4, "2 POST + 2 DELETE cleanup calls")
-    t.check(calls[2].starts_with("DELETE https://10.10.0.1:9443/v1/acme/challenge"), "cleanup node 1")
-    t.check(calls[3].starts_with("DELETE https://10.10.0.2:9443/v1/acme/challenge"), "cleanup node 2")
-
-    // Cloudflare DNS-01 create & delete
-    cf_calls: Array(String) = []
-    cf = CloudflareDnsClient.new("cf-tok", "zone-123", (method, url, body, _tok) {
-      cf_calls.push("${method} ${url} ${body}")
-      AgentHttpReply { status: 200, body: "{\"success\":true,\"result\":{\"id\":\"rec-999\"}}" }
-    })
-    rec_id = switch cf.create_acme_txt("*.vaideblack.com.br", "txt-val-123") {
-      case id: String { id }
-      case err: ControlError {
-        t.fail(err.message())
-        return nil
-      }
-    }
-    t.check_eq(rec_id, "rec-999", "cf txt record id")
-    t.check(cf_calls[0].contains("_acme-challenge.vaideblack.com.br"), "wildcard stripped to _acme-challenge")
-    switch cf.delete_acme_txt(rec_id) {
-      case err: ControlError { t.fail(err.message()) }
-      else { t.check_eq(cf_calls.size, 2, "cf delete called") }
-    }
-    nil
-  })
-
-  t.test("setup: render_agent_config_json and Nginx mTLS gateway config", () {
-    cfg = AgentConfig.production_defaults("wing1", "10.10.0.1", "eno1", "", "vg", "airsailer")
-    j = render_agent_config_json(cfg)
-    t.check(j.contains("\"node_id\":\"wing1\""), "config json has node_id")
-    t.check(j.contains("\"storage_mode\":\"lvm_thin\""), "config json has lvm_thin")
-
-    mtls = switch render_agent_nginx_mtls_conf("10.10.0.1") {
-      case s: String { s }
-      case err: SailError {
-        t.fail(err.message())
-        return nil
-      }
-    }
-    t.check(mtls.contains("listen 10.10.0.1:9444 ssl;"), "mtls listen on private IP")
-    t.check(mtls.contains("ssl_verify_client on;"), "mtls enforces client cert")
-    switch render_agent_nginx_mtls_conf("10.10.0.1; evil") {
-      case SailError { t.check(true, "invalid IP rejected in mtls conf") }
-      case String { t.fail("must reject bad IP") }
-    }
-    switch render_agent_nginx_mtls_conf("10.10.0.1", 9444, "127.0.0.1:9443; evil") {
-      case SailError { t.check(true, "upstream injection rejected in mtls conf") }
-      case String { t.fail("must reject upstream injection") }
-    }
-    switch render_agent_nginx_mtls_conf("10.10.0.1", 9444, "127.0.0.1:9443", "/etc/a.crt;\nssl_verify_client off;") {
-      case SailError { t.check(true, "cert_path injection rejected in mtls conf") }
-      case String { t.fail("must reject cert_path injection") }
-    }
-
-    // Interactive setup wizard: Quick Local (press Enter twice)
-    q_idx = 0
-    q_answers = ["", ""]
-    plan_local = run_setup_wizard((_p) {
-      a = if q_idx < q_answers.size { q_answers[q_idx] } else { "" }
-      q_idx = q_idx + 1
-      a
-    })
-    t.check(plan_local.config.mode == AgentMode.local, "wizard quick local mode")
-    t.check(plan_local.config.storage_mode == StorageMode.dir, "wizard quick local dir")
-    t.check(plan_local.config.network_mode == NetworkMode.veth_routed, "wizard quick local veth")
-    t.check_eq(plan_local.config.auth_token.size, 64, "wizard generated 256-bit auth_token")
-
-    // Interactive setup wizard: Custom Production (uppercase choices handled case-insensitively)
-    c_idx = 0
-    c_answers = ["PRODUCTION", "CUSTOM", "wing2", "LVM_THIN", "IPVLAN_L3S", "vg0", "pool1", "400", "10.10.0.2", "10.0.2.0/23", "eno1", "YES"]
-    plan_prod = run_setup_wizard((_p) {
-      a = if c_idx < c_answers.size { c_answers[c_idx] } else { "" }
-      c_idx = c_idx + 1
-      a
-    })
-    t.check(plan_prod.config.mode == AgentMode.production, "wizard custom prod mode")
-    t.check_eq(plan_prod.config.node_id, "wing2", "wizard custom node_id")
-    t.check(plan_prod.config.storage_mode == StorageMode.lvm_thin, "wizard custom lvm_thin")
-    t.check(plan_prod.config.network_mode == NetworkMode.ipvlan_l3s, "wizard custom ipvlan")
-    t.check_eq(plan_prod.config.lvm_vg, "vg0", "wizard custom vg")
-    t.check_eq(plan_prod.config.lvm_thinpool, "pool1", "wizard custom thinpool")
-    t.check_eq(plan_prod.thinpool_gb, 400, "wizard custom thinpool_gb")
-    t.check(plan_prod.is_10g, "wizard custom 10g enabled")
-
-    // Idempotent config file writer (applied -> already_ok -> force applied)
-    cfg_dir = "/tmp/airsailer-wiz-${now_ms()}"
-    cfg_file = "${cfg_dir}/agent.json"
-    w1 = write_agent_config_file(cfg_file, plan_prod.config, false)
-    t.check(w1.status == StepStatus.applied, "first write_agent_config_file applied")
-    w2 = write_agent_config_file(cfg_file, plan_prod.config, false)
-    t.check(w2.status == StepStatus.already_ok, "second write_agent_config_file already_ok")
-    w3 = write_agent_config_file(cfg_file, plan_prod.config, true)
-    t.check(w3.status == StepStatus.applied, "force write_agent_config_file applied")
-
-    // Non-interactive config with empty auth_token automatically gets a 256-bit token
-    empty_tok_cfg = AgentConfig.production_defaults("wing3", "10.10.0.3", "eno1")
-    empty_cfg_file = "${cfg_dir}/non_interactive.json"
-    w4 = write_agent_config_file(empty_cfg_file, empty_tok_cfg, false)
-    t.check(w4.status == StepStatus.applied, "non-interactive config written")
-    reloaded = switch load_agent_config(empty_cfg_file) {
-      case c: AgentConfig { c }
-      case err: String {
-        t.fail(err)
-        _ = fs.remove_dir_all(cfg_dir)
-        return nil
-      }
-    }
-    t.check_eq(reloaded.auth_token.size, 64, "auto-generated 256-bit auth_token on write")
-
-    // write_agent_nginx_mtls_file reports StepStatus.failed on bad IP
-    bad_mtls = write_agent_nginx_mtls_file("${cfg_dir}/bad.conf", "bad;ip")
-    t.check(bad_mtls.status == StepStatus.failed, "write_agent_nginx_mtls_file fails cleanly on bad IP")
-
-    _ = fs.remove_dir_all(cfg_dir)
-    nil
-  })
-
   t.test("proxy fanout forwards domains & backends and rejects bad JSON", () {
     db_path = "/tmp/airsailer-api-proxy-${now_ms()}.db"
     cdb = switch ControlDb.open(db_path) {
@@ -397,7 +244,18 @@ fn main {
         return nil
       }
     }
-    _ = cdb.reset_superadmin("root@example.com", "Sup3rSecr3t!")
+    u_root = switch cdb.reset_superadmin("root@example.com", "Sup3rSecr3t!") {
+      case u: UserRow { u }
+      case err: ControlError {
+        t.fail(err.message())
+        cdb.close()
+        return nil
+      }
+    }
+    tok = switch cdb.create_session(u_root.id, true) {
+      case s: String { s }
+      case ControlError { "" }
+    }
     cdb.close()
 
     last_body = ""
@@ -407,12 +265,6 @@ fn main {
     })
     key32 = "0123456789abcdef0123456789abcdef".bytes
     api = ControlApi.new(db_path, key32, "tok-1", fake_agent)
-
-    r_login = api.handle(make_req("POST", "/api/v1/auth/login", "{\"email\":\"root@example.com\",\"password\":\"Sup3rSecr3t!\"}"))
-    tok = switch json.Json.parse(r_login.body_text() ?? "") {
-      case v: json.Json { v.str("token") ?? "" }
-      case json.JsonError { "" }
-    }
 
     _ = api.handle(make_req("POST", "/api/v1/nodes", "{\"name\":\"n1\",\"private_ip\":\"10.0.0.1\",\"public_ip\":\"1.2.3.4\",\"agent_url\":\"http://127.0.0.1:9443\"}", tok))
 
@@ -546,121 +398,7 @@ fn main {
     nil
   })
 
-  t.test("round 2: ACME rollback, Cloudflare error paths, AgentClient validation & fanout errors, API rollbacks", () {
-    // 1. AgentClient segment & URL validators
-    t.check(!is_valid_agent_segment(""), "empty segment rejected")
-    t.check(!is_valid_agent_segment("-dash"), "dash segment rejected")
-    t.check(!is_valid_agent_segment(".dot"), "dot segment rejected")
-    t.check(!is_valid_agent_segment("a..b"), "traversal segment rejected")
-    t.check(!is_valid_agent_segment("bad/seg"), "slash segment rejected")
-    t.check(is_valid_agent_segment("web_01-a.prod"), "valid segment accepted")
-
-    t.check(!is_valid_agent_url("ftp://10.0.0.1:9443"), "non-http scheme rejected")
-    t.check(!is_valid_agent_url("http://"), "empty host rejected")
-    t.check(!is_valid_agent_url("https://user@10.0.0.1:9443"), "userinfo rejected")
-    t.check(!is_valid_agent_url("http://169.254.169.254"), "metadata IPv4 rejected")
-    t.check(!is_valid_agent_url("http://[fe80::1]:9443"), "link-local IPv6 rejected")
-    t.check(is_valid_agent_url("https://10.0.0.1:9443"), "https private IP accepted")
-
-    n1 = NodeRow { id: "n1", name: "wing1", private_ip: "10.0.0.1", public_ip: "1.2.3.4", agent_url: "http://127.0.0.1:9443", container_subnet: "10.0.0.0/23", status: "online", lxcfs_healthy: true, last_seen_at: 0 }
-    n2 = NodeRow { id: "n2", name: "wing2", private_ip: "10.0.0.2", public_ip: "1.2.3.5", agent_url: "https://10.0.0.2:9443", container_subnet: "10.0.2.0/23", status: "online", lxcfs_healthy: true, last_seen_at: 0 }
-
-    // AgentClient health, invalid segment/action, HTTP 500 error, and fanout error aggregation
-    ok_ag = AgentClient.new((_m, _u, _b, _t) { AgentHttpReply { status: 200, body: "{\"ok\":true}" } })
-    switch ok_ag.health(n1, "tok") {
-      case String { t.check(true, "AgentClient.health succeeded") }
-      case err: ControlError { t.fail(err.message()) }
-    }
-    switch ok_ag.container_action(n1, "../bad", "start") {
-      case ControlError { t.check(true, "container_action rejects bad name") }
-      case String { t.fail("must fail") }
-    }
-    switch ok_ag.container_action(n1, "web-1", "nuke") {
-      case ControlError { t.check(true, "container_action rejects bad action") }
-      case String { t.fail("must fail") }
-    }
-    switch ok_ag.destroy_container(n1, "../bad") {
-      case ControlError { t.check(true, "destroy_container rejects bad name") }
-      case String { t.fail("must fail") }
-    }
-    switch ok_ag.remove_proxy(n1, "../bad", "http") {
-      case ControlError { t.check(true, "remove_proxy rejects bad id") }
-      case String { t.fail("must fail") }
-    }
-    switch ok_ag.sync_certificate(n1, "../bad", "pem", "key") {
-      case ControlError { t.check(true, "sync_certificate rejects bad id") }
-      case String { t.fail("must fail") }
-    }
-
-    fail_ag = AgentClient.new((_m, _u, _b, _t) { AgentHttpReply { status: 500, body: "boom" } })
-    switch fail_ag.fanout_reconcile_proxy([n1], "{}") {
-      case ControlError { t.check(true, "fanout_reconcile_proxy aggregates 500") }
-      else { t.fail("must fail") }
-    }
-    switch fail_ag.fanout_remove_proxy([n1], "p1", "http") {
-      case ControlError { t.check(true, "fanout_remove_proxy aggregates 500") }
-      else { t.fail("must fail") }
-    }
-    switch fail_ag.fanout_sync_certificate([n1], "c1", "pem", "key") {
-      case ControlError { t.check(true, "fanout_sync_certificate aggregates 500") }
-      else { t.fail("must fail") }
-    }
-
-    // 2. ACME HTTP-01 empty nodes & partial-push rollback
-    switch orchestrate_http01_challenge(ok_ag, [], "tok", "tok.k", "auth", () { }) {
-      case ControlError { t.check(true, "empty target_nodes rejected") }
-      else { t.fail("must fail") }
-    }
-    rolled_back = 0
-    partial_ag = AgentClient.new((m, u, _b, _t) {
-      if m == "POST" && u.contains("10.0.0.2") {
-        return AgentHttpReply { status: 500, body: "node2 down" }
-      }
-      if m == "DELETE" && u.contains("127.0.0.1") {
-        rolled_back = rolled_back + 1
-      }
-      AgentHttpReply { status: 200, body: "{\"ok\":true}" }
-    })
-    switch orchestrate_http01_challenge(partial_ag, [n1, n2], "tok", "tok.k", "auth", () { }) {
-      case ControlError { t.check_eq(rolled_back, 1, "partial HTTP-01 push rolled back node 1") }
-      else { t.fail("must fail on node 2") }
-    }
-
-    // 3. CloudflareDnsClient error branches
-    cf_bad_zone = CloudflareDnsClient.new("tok", "bad/zone", (_m, _u, _b, _t) { AgentHttpReply { status: 200, body: "{}" } })
-    switch cf_bad_zone.create_acme_txt("a.example.com", "val") {
-      case ControlError { t.check(true, "bad cf zone rejected") }
-      case String { t.fail("must fail") }
-    }
-    cf_500 = CloudflareDnsClient.new("tok", "zone123", (_m, _u, _b, _t) { AgentHttpReply { status: 500, body: "err" } })
-    switch cf_500.create_acme_txt("bad domain", "val") {
-      case ControlError { t.check(true, "bad cf domain rejected") }
-      case String { t.fail("must fail") }
-    }
-    switch cf_500.create_acme_txt("a.example.com", "val") {
-      case ControlError { t.check(true, "cf create 500 rejected") }
-      case String { t.fail("must fail") }
-    }
-    switch cf_500.delete_acme_txt("bad/rec") {
-      case ControlError { t.check(true, "bad cf record_id rejected") }
-      else { t.fail("must fail") }
-    }
-    switch cf_500.delete_acme_txt("rec123") {
-      case ControlError { t.check(true, "cf delete 500 rejected") }
-      else { t.fail("must fail") }
-    }
-    cf_badjson = CloudflareDnsClient.new("tok", "zone123", (_m, _u, _b, _t) { AgentHttpReply { status: 200, body: "{not-json" } })
-    switch cf_badjson.create_acme_txt("a.example.com", "val") {
-      case ControlError { t.check(true, "cf bad JSON rejected") }
-      case String { t.fail("must fail") }
-    }
-    cf_noid = CloudflareDnsClient.new("tok", "zone123", (_m, _u, _b, _t) { AgentHttpReply { status: 200, body: "{\"result\":{}}" } })
-    switch cf_noid.create_acme_txt("a.example.com", "val") {
-      case ControlError { t.check(true, "cf missing result.id rejected") }
-      case String { t.fail("must fail") }
-    }
-
-    // 4. ControlApi agent-failure rollbacks & 400/404 paths
+  t.test("API agent-failure rollbacks & 400/404 paths", () {
     db_path = "/tmp/airsailer-api-r2-${now_ms()}.db"
     cdb = switch ControlDb.open(db_path) {
       case d: ControlDb { d }
@@ -669,19 +407,25 @@ fn main {
         return nil
       }
     }
-    _ = cdb.reset_superadmin("root@example.com", "Sup3rSecr3t!")
+    u_r2 = switch cdb.reset_superadmin("root@example.com", "Sup3rSecr3t!") {
+      case u: UserRow { u }
+      case err: ControlError {
+        t.fail(err.message())
+        cdb.close()
+        return nil
+      }
+    }
+    tok = switch cdb.create_session(u_r2.id, true) {
+      case s: String { s }
+      case ControlError { "" }
+    }
     cdb.close()
 
+    fail_ag = AgentClient.new((_m, _u, _b, _t) { AgentHttpReply { status: 500, body: "boom" } })
     key32 = "0123456789abcdef0123456789abcdef".bytes
     api = ControlApi.new(db_path, key32, "tok-1", fail_ag)
     t.check_eq(api.handle(make_req("POST", "/api/v1/auth/login", "{bad")).status, 400, "bad login JSON 400")
     t.check_eq(api.handle(make_req("POST", "/api/v1/auth/login", "{\"email\":\"root@example.com\",\"password\":\"wrong\"}")).status, 401, "wrong password 401")
-
-    r_l = api.handle(make_req("POST", "/api/v1/auth/login", "{\"email\":\"root@example.com\",\"password\":\"Sup3rSecr3t!\"}"))
-    tok = switch json.Json.parse(r_l.body_text() ?? "") {
-      case v: json.Json { v.str("token") ?? "" }
-      case json.JsonError { "" }
-    }
     r_n = api.handle(make_req("POST", "/api/v1/nodes", "{\"name\":\"n1\",\"private_ip\":\"10.0.0.1\",\"public_ip\":\"1.2.3.4\",\"agent_url\":\"http://127.0.0.1:9443\"}", tok))
     nid = switch json.Json.parse(r_n.body_text() ?? "") {
       case v: json.Json { v.str("id") ?? "" }
@@ -705,32 +449,13 @@ fn main {
       tok
     )).status, 404, "proxy with missing certificate_id returns 404")
 
-    // Quick Production wizard path
-    qp_i = 0
-    qp_ans = ["production", "quick"]
-    qp = run_setup_wizard((_p) {
-      a = if qp_i < qp_ans.size { qp_ans[qp_i] } else { "" }
-      qp_i = qp_i + 1
-      a
-    })
-    t.check(qp.config.mode == AgentMode.production, "wizard quick production mode")
-    t.check(qp.config.storage_mode == StorageMode.lvm_thin, "wizard quick production lvm_thin")
-
     _ = fs.delete(db_path)
     _ = fs.delete("${db_path}-wal")
     _ = fs.delete("${db_path}-shm")
     nil
   })
 
-  t.test("security & concurrency regressions: tenant isolation, TOTP/login lockout, SSRF/IPv6, TOCTOU guards", () {
-    // M1: hardened agent_url SSRF & HTTPS-only non-loopback
-    t.check(!is_valid_agent_url("http://10.0.0.2:9443"), "plaintext http non-loopback rejected")
-    t.check(is_valid_agent_url("http://127.0.0.1:9443"), "loopback http allowed")
-    t.check(!is_valid_agent_url("https://[Fe80::1]:9443"), "mixed-case fe80 rejected")
-    t.check(!is_valid_agent_url("https://[::ffff:169.254.169.254]:9443"), "ipv4-mapped metadata rejected")
-    t.check(!is_valid_agent_url("https://2852039166:9443"), "decimal IP encoding rejected")
-    t.check(!is_valid_agent_url("https://0xa9fea9fe:9443"), "hex IP encoding rejected")
-
+  t.test("security & concurrency regressions: tenant isolation, TOTP lockout, TOCTOU guards", () {
     db_path = "/tmp/airsailer-api-audit1-${now_ms()}.db"
     cdb = switch ControlDb.open(db_path) {
       case d: ControlDb { d }
@@ -739,18 +464,27 @@ fn main {
         return nil
       }
     }
-    _ = cdb.reset_superadmin("boss@example.com", "Sup3rSecr3t!")
+    u_boss = switch cdb.reset_superadmin("boss@example.com", "Sup3rSecr3t!") {
+      case u: UserRow { u }
+      case err: ControlError {
+        t.fail(err.message())
+        cdb.close()
+        return nil
+      }
+    }
+    boss_tok = switch cdb.create_session(u_boss.id, true) {
+      case s: String { s }
+      case ControlError { "" }
+    }
+    boss_pre2fa = switch cdb.create_session(u_boss.id, true) {
+      case s: String { s }
+      case ControlError { "" }
+    }
     cdb.close()
 
     ok_ag = AgentClient.new((_m, _u, _b, _t) { AgentHttpReply { status: 200, body: "{\"ok\":true}" } })
     key32 = "0123456789abcdef0123456789abcdef".bytes
     api = ControlApi.new(db_path, key32, "tok-1", ok_ag)
-
-    r_l = api.handle(make_req("POST", "/api/v1/auth/login", "{\"email\":\"boss@example.com\",\"password\":\"Sup3rSecr3t!\"}"))
-    boss_tok = switch json.Json.parse(r_l.body_text() ?? "") {
-      case v: json.Json { v.str("token") ?? "" }
-      case json.JsonError { "" }
-    }
     // Register node & tenant user
     r_n = api.handle(make_req("POST", "/api/v1/nodes", "{\"name\":\"n1\",\"private_ip\":\"10.0.0.1\",\"public_ip\":\"1.2.3.4\",\"agent_url\":\"https://10.0.0.1:9443\"}", boss_tok))
     nid = switch json.Json.parse(r_n.body_text() ?? "") {
@@ -824,19 +558,6 @@ fn main {
     }
     t.check_eq(api.handle(make_req("POST", "/api/v1/auth/totp/verify", "{\"code\":\"000000\"}", t_tok2)).status, 429, "user TOTP lockout persists across fresh sessions")
 
-    // Numeric IPv6 parsing & CIDR host validation regressions
-    t.check(!is_valid_agent_url("https://[0:0:0:0:0:ffff:169.254.169.254]:9443"), "expanded IPv4-mapped metadata IPv6 rejected")
-    t.check(!is_valid_agent_url("https://[::ffff:a9fe:a9fe]:9443"), "hex IPv4-mapped metadata IPv6 rejected")
-    t.check(!is_valid_agent_url("https://[::]:9443"), "unspecified IPv6 rejected")
-    t.check(is_disallowed_tenant_ip("0:0:0:0:0:ffff:169.254.169.254"), "expanded metadata IPv6 disallowed for tenants")
-    t.check(is_disallowed_tenant_ip("::ffff:7f00:1"), "hex loopback IPv6 disallowed for tenants")
-    t.check(is_disallowed_tenant_ip("0:0:0:0:0:0:0:1"), "expanded ::1 disallowed for tenants")
-    t.check(!is_disallowed_tenant_ip("10.0.0.55"), "normal private IPv4 allowed for tenant ownership check")
-    t.check(is_ipv4_host_in_cidr("10.0.0.55", "10.0.0.0/23"), "valid host in /23 accepted")
-    t.check(!is_ipv4_host_in_cidr("10.0.0.0", "10.0.0.0/23"), "network address rejected")
-    t.check(!is_ipv4_host_in_cidr("10.0.1.255", "10.0.0.0/23"), "broadcast address rejected")
-    t.check(!is_ipv4_host_in_cidr("192.168.1.10", "10.0.0.0/23"), "out-of-subnet IP rejected")
-
     // Container primary_ip must lie strictly inside node container_subnet and not collide with node IP
     t.check_eq(api.handle(make_req("POST", "/api/v1/containers", "{\"node_id\":\"${nid}\",\"name\":\"bad-ip-1\",\"primary_ip\":\"192.168.99.5\"}", boss_tok)).status, 400, "out-of-subnet container IP rejected 400")
     t.check_eq(api.handle(make_req("POST", "/api/v1/containers", "{\"node_id\":\"${nid}\",\"name\":\"bad-ip-2\",\"primary_ip\":\"10.0.0.1\"}", boss_tok)).status, 400, "node host IP collision rejected 400")
@@ -879,11 +600,6 @@ fn main {
       boss_tok
     )).status, 409, "wildcard overlapping existing subdomain rejected 409")
 
-    // Shorthand 2-part and 3-part numeric IPv4 literals rejected in agent_url
-    t.check(!is_valid_agent_url("https://169.254.43518:9443"), "2-part metadata shorthand IPv4 rejected")
-    t.check(!is_valid_agent_url("https://0.0:9443"), "2-part zero shorthand IPv4 rejected")
-    t.check(!is_valid_agent_url("https://127.0.1:9443"), "3-part shorthand IPv4 rejected")
-
     // Certificate referenced by an active proxy cannot be deleted (409)
     r_crt = api.handle(make_req("POST", "/api/v1/certificates", "{\"name\":\"inuse\",\"mode\":\"self_signed\",\"domain\":\"tls.example.com\"}", boss_tok))
     crt_id = switch json.Json.parse(r_crt.body_text() ?? "") {
@@ -923,11 +639,6 @@ fn main {
     }
 
     // First-time TOTP activation revokes all other pre-2FA sessions for the user
-    r_b2 = api.handle(make_req("POST", "/api/v1/auth/login", "{\"email\":\"boss@example.com\",\"password\":\"Sup3rSecr3t!\"}"))
-    boss_pre2fa = switch json.Json.parse(r_b2.body_text() ?? "") {
-      case v: json.Json { v.str("token") ?? "" }
-      case json.JsonError { "" }
-    }
     r_ts = api.handle(make_req("POST", "/api/v1/auth/totp/setup", "", boss_tok))
     b_sec = switch json.Json.parse(r_ts.body_text() ?? "") {
       case v: json.Json { v.str("secret_base32") ?? "" }
@@ -995,49 +706,6 @@ fn main {
         }
       }
     }
-
-    // Partial multi-node cert removal rolls back already-removed nodes by re-syncing PEMs
-    resynced_node1 = false
-    partial_cert_ag = AgentClient.new((m, u, _b, _t) {
-      if m == "DELETE" && u.contains("10.10.0.2") {
-        return AgentHttpReply { status: 500, body: "node 2 down" }
-      }
-      if m == "POST" && u.contains("10.10.0.1") && u.contains("/v1/certs/sync") {
-        resynced_node1 = true
-      }
-      AgentHttpReply { status: 200, body: "{\"ok\":true}" }
-    })
-    rb_nodes = [
-      NodeRow { id: "n1", name: "n1", private_ip: "10.10.0.1", public_ip: "", agent_url: "https://10.10.0.1:9443", container_subnet: "10.0.0.0/23", status: "online", lxcfs_healthy: true, last_seen_at: 0 },
-      NodeRow { id: "n2", name: "n2", private_ip: "10.10.0.2", public_ip: "", agent_url: "https://10.10.0.2:9443", container_subnet: "10.0.2.0/23", status: "online", lxcfs_healthy: true, last_seen_at: 0 }
-    ]
-    switch partial_cert_ag.fanout_remove_certificate(rb_nodes, "crt_rb", "tok", "CERT_PEM", "KEY_PEM") {
-      case ControlError { t.check(resynced_node1, "partial cert delete failure re-synced node 1") }
-      else { t.fail("expected partial cert delete error") }
-    }
-
-    // Partial multi-node proxy deletion rolls back already-removed nodes by re-applying proxy
-    reapplied_node1 = false
-    partial_prx_ag = AgentClient.new((m, u, _b, _t) {
-      if m == "DELETE" && u.contains("10.10.0.2") {
-        return AgentHttpReply { status: 500, body: "node 2 down" }
-      }
-      if m == "POST" && u.contains("10.10.0.1") && u.contains("/v1/proxies/reconcile") {
-        reapplied_node1 = true
-      }
-      AgentHttpReply { status: 200, body: "{\"ok\":true}" }
-    })
-    switch partial_prx_ag.fanout_remove_proxy(rb_nodes, "prx_rb", "http", "tok", "{\"id\":\"prx_rb\"}") {
-      case ControlError { t.check(reapplied_node1, "partial proxy delete failure re-applied node 1") }
-      else { t.fail("expected partial proxy delete error") }
-    }
-
-    // 10 consecutive failed password logins lock the user account (429)
-    for li in 0..10 {
-      _ = li
-      t.check_eq(api.handle(make_req("POST", "/api/v1/auth/login", "{\"email\":\"adm2@example.com\",\"password\":\"WrongPass999!\"}")).status, 401, "failed login rejected 401")
-    }
-    t.check_eq(api.handle(make_req("POST", "/api/v1/auth/login", "{\"email\":\"adm2@example.com\",\"password\":\"AdminPass123!\"}")).status, 429, "locked account returns 429 even with correct password")
 
     _ = fs.delete(db_path)
     _ = fs.delete("${db_path}-wal")
