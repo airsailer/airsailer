@@ -3,5 +3,5 @@ version = 1
 
 [[package]]
 name = "sail_containers"
-source = "git+https://github.com/airsailer/sail-containers.git#5a2d52b11e0eb20280db73508299cc9530468c6d"
-rev = "master"
+source = "git+https://github.com/airsailer/sail-containers.git#bcac94a9d043d711b54063a16686d75625314f21"
+rev = "v0.3.0"
