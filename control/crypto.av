@@ -1,0 +1,221 @@
+// Cryptographic primitives for airsailer-control:
+// - AES-256-GCM secret encryption at rest (private keys, TOTP secrets, API tokens)
+// - RFC 6238 TOTP 2FA (HMAC-SHA1 + Base32)
+// - bcrypt password hashing & verification
+
+import std.base64
+import std.crypto
+import std.random
+
+pub struct ControlError: Error {
+  pub msg: String
+
+  pub fn message: String {
+    self.msg
+  }
+
+  pub fn self.new_err(msg: String): ControlError {
+    ControlError { msg: msg }
+  }
+}
+
+pub fn hash_password(password: String): String | ControlError {
+  bs = password.bytes
+  if bs.size < 8 {
+    return ControlError.new_err("password must be at least 8 bytes")
+  }
+  if bs.size > 72 {
+    return ControlError.new_err("password must be at most 72 bytes")
+  }
+  for i in 0..bs.size {
+    if bs[i] == 0 {
+      return ControlError.new_err("password must not contain NUL bytes")
+    }
+  }
+  switch crypto.bcrypt_hash(password, 12) {
+    case h: String { h }
+    case err: crypto.CryptoError { ControlError.new_err("bcrypt failed: ${err.message}") }
+  }
+}
+
+pub fn verify_password(password: String, hash: String): Bool {
+  crypto.bcrypt_verify(password, hash)
+}
+
+pub fn random_token_hex(num_bytes: Int = 32): String {
+  bs = random.bytes(num_bytes)
+  hex_chars = "0123456789abcdef".bytes
+  buf = Buf.new()
+  for i in 0..bs.size {
+    b = bs[i]
+    buf.push_byte(hex_chars[(b >> 4) & 15])
+    buf.push_byte(hex_chars[b & 15])
+  }
+  buf.to_s()
+}
+
+// Derives a 32-byte AES-256-GCM key from AIRSAILER_MASTER_KEY using PBKDF2-HMAC-SHA256.
+pub fn derive_master_key(master: String): Bytes | ControlError {
+  switch crypto.pbkdf2_hmac_sha256(master.bytes, "airsailer-master-key-v1".bytes, 100000, 32) {
+    case k: Bytes { k }
+    case err: crypto.CryptoError { ControlError.new_err("key derivation failed: ${err.message}") }
+  }
+}
+
+// Encrypts a UTF-8 secret with AES-256-GCM using a 32-byte key, fresh 12-byte nonce, and optional AAD.
+// Output format: "v1:<nonce_b64>:<ciphertext_and_tag_b64>"
+pub fn encrypt_secret(key32: Bytes, plaintext: String, aad: String = ""): String | ControlError {
+  if key32.size != 32 {
+    return ControlError.new_err("AES-256-GCM key must be 32 bytes")
+  }
+  nonce = random.bytes(12)
+  ct = switch crypto.aes_256_gcm_encrypt(key32, nonce, plaintext.bytes, aad.bytes) {
+    case out: Bytes { out }
+    case err: crypto.CryptoError { return ControlError.new_err("encrypt failed: ${err.message}") }
+  }
+  "v1:${nonce.to_base64()}:${ct.to_base64()}"
+}
+
+pub fn decrypt_secret(key32: Bytes, encoded: String, aad: String = ""): String | ControlError {
+  if key32.size != 32 {
+    return ControlError.new_err("AES-256-GCM key must be 32 bytes")
+  }
+  parts = encoded.split(":")
+  if parts.size != 3 || parts[0] != "v1" {
+    return ControlError.new_err("invalid encrypted secret format")
+  }
+  nonce = switch parts[1].bytes.from_base64() {
+    case b: Bytes { b }
+    case base64.Base64Error { return ControlError.new_err("invalid nonce base64") }
+  }
+  ct = switch parts[2].bytes.from_base64() {
+    case b: Bytes { b }
+    case base64.Base64Error { return ControlError.new_err("invalid ciphertext base64") }
+  }
+  pt = switch crypto.aes_256_gcm_decrypt(key32, nonce, ct, aad.bytes) {
+    case b: Bytes { b }
+    case err: crypto.CryptoError { return ControlError.new_err("decrypt failed: ${err.message}") }
+  }
+  if s = String.from_utf8(pt) {
+    return s
+  }
+  ControlError.new_err("decrypted secret is not valid UTF-8")
+}
+
+// RFC 4648 Base32 encoding (for TOTP authenticator QR codes).
+pub fn base32_encode(data: Bytes): String {
+  alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".bytes
+  buf = Buf.new()
+  bits = 0
+  val = 0
+  for i in 0..data.size {
+    val = (val << 8) | data[i]
+    bits = bits + 8
+    while bits >= 5 {
+      bits = bits - 5
+      idx = (val >> bits) & 31
+      buf.push_byte(alpha[idx])
+    }
+  }
+  if bits > 0 {
+    idx = (val << (5 - bits)) & 31
+    buf.push_byte(alpha[idx])
+  }
+  buf.to_s()
+}
+
+pub fn base32_decode(encoded: String): Bytes | ControlError {
+  buf = Buf.new()
+  bits = 0
+  val = 0
+  seen_pad = false
+  bs = encoded.strip().bytes
+  for i in 0..bs.size {
+    c = bs[i]
+    if c == 32 || c == 45 {
+      continue
+    }
+    if c == 61 {
+      seen_pad = true
+      continue
+    }
+    if seen_pad {
+      return ControlError.new_err("unexpected character after Base32 padding")
+    }
+    d = if c >= 65 && c <= 90 {
+      c - 65
+    } else if c >= 97 && c <= 122 {
+      c - 97
+    } else if c >= 50 && c <= 55 {
+      c - 50 + 26
+    } else {
+      return ControlError.new_err("invalid Base32 character")
+    }
+    val = (val << 5) | d
+    bits = bits + 5
+    if bits >= 8 {
+      bits = bits - 8
+      buf.push_byte((val >> bits) & 255)
+      val = val & ((1 << bits) - 1)
+    }
+  }
+  out = buf.to_s().bytes
+  if out.size == 0 {
+    return ControlError.new_err("empty Base32 payload")
+  }
+  out
+}
+
+// RFC 6238 TOTP (6-digit, HMAC-SHA1, 30s step).
+pub fn totp_code(secret: Bytes, unix_sec: Int, step_sec: Int = 30): String {
+  step = if step_sec <= 0 { 30 } else { step_sec }
+  ts = if unix_sec < 0 { 0 } else { unix_sec }
+  counter = ts / step
+  msg_buf = Buf.new()
+  msg_buf.push_byte((counter >> 56) & 255)
+  msg_buf.push_byte((counter >> 48) & 255)
+  msg_buf.push_byte((counter >> 40) & 255)
+  msg_buf.push_byte((counter >> 32) & 255)
+  msg_buf.push_byte((counter >> 24) & 255)
+  msg_buf.push_byte((counter >> 16) & 255)
+  msg_buf.push_byte((counter >> 8) & 255)
+  msg_buf.push_byte(counter & 255)
+
+  mac = crypto.hmac_sha1(secret, msg_buf.to_s().bytes)
+  offset = mac[19] & 15
+  code_int = (((mac[offset] & 127) << 24) |
+    ((mac[offset + 1] & 255) << 16) |
+    ((mac[offset + 2] & 255) << 8) |
+    (mac[offset + 3] & 255)) % 1000000
+  s = code_int.to_s()
+  while s.size < 6 {
+    s = "0${s}"
+  }
+  s
+}
+
+pub fn constant_time_eq(a: String, b: String): Bool {
+  crypto.constant_time_eq(a.bytes, b.bytes)
+}
+
+pub fn totp_verify(secret: Bytes, code: String, unix_sec: Int, window: Int = 1): Bool {
+  if secret.size == 0 || window < 0 || unix_sec < 0 {
+    return false
+  }
+  c = code.strip()
+  if c.size != 6 {
+    return false
+  }
+  matched = false
+  delta = 0 - window
+  while delta <= window {
+    t = unix_sec + (delta * 30)
+    if t >= 0 {
+      if constant_time_eq(totp_code(secret, t, 30), c) {
+        matched = true
+      }
+    }
+    delta = delta + 1
+  }
+  matched
+}

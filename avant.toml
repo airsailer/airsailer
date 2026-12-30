@@ -1,0 +1,13 @@
+[package]
+name = "airsailer"
+version = "0.1.0"
+
+[dependencies]
+sail_containers = { git = "https://github.com/airsailer/sail-containers.git", tag = "v0.3.0" }
+
+[link]
+sail_containers = "source"
+
+[coverage]
+include = ["agent", "control"]
+exclude = ["deps", "tests"]

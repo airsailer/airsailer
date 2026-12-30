@@ -1,0 +1,635 @@
+// Control-plane client for calling airsailer-agent nodes over the private LAN
+// with multi-node fan-out for proxies, TLS certificates, and ACME HTTP-01 challenges.
+
+import std.http
+import std.json
+import control.crypto { ControlError }
+import control.db { NodeRow }
+
+pub struct AgentHttpReply {
+  pub status: Int
+  pub body: String
+}
+
+pub fn is_valid_agent_segment(s: String): Bool {
+  bs = s.bytes
+  if bs.size == 0 || bs.size > 96 || s.contains("..") {
+    return false
+  }
+  first = bs[0]
+  if first == 45 || first == 46 {
+    return false
+  }
+  for i in 0..bs.size {
+    b = bs[i]
+    ok = (b >= 97 && b <= 122) ||
+    (b >= 65 && b <= 90) ||
+    (b >= 48 && b <= 57) ||
+    b == 45 || b == 95 || b == 46
+    if !ok {
+      return false
+    }
+  }
+  true
+}
+
+fn to_lower_ascii(s: String): String {
+  buf = Buf.new()
+  bs = s.bytes
+  for i in 0..bs.size {
+    b = bs[i]
+    if b >= 65 && b <= 90 {
+      buf.push_byte(b + 32)
+    } else {
+      buf.push_byte(b)
+    }
+  }
+  buf.to_s()
+}
+
+fn is_all_digits(s: String): Bool {
+  bs = s.bytes
+  if bs.size == 0 { return false }
+  for i in 0..bs.size {
+    if bs[i] < 48 || bs[i] > 57 { return false }
+  }
+  true
+}
+
+fn hex_val(b: Int): Int {
+  if b >= 48 && b <= 57 { return b - 48 }
+  if b >= 97 && b <= 102 { return 10 + (b - 97) }
+  if b >= 65 && b <= 70 { return 10 + (b - 65) }
+  -1
+}
+
+// Strictly parses a dotted-decimal IPv4 literal into a 32-bit unsigned integer.
+// Rejects leading zeros (octal ambiguity), hex, empty segments, and out-of-range octets.
+pub fn parse_ipv4_u32(s: String): Int? {
+  parts = s.split(".")
+  if parts.size != 4 { return nil }
+  acc = 0
+  for p in parts {
+    if p.size == 0 || p.size > 3 || !is_all_digits(p) { return nil }
+    if p.size > 1 && p.starts_with("0") { return nil }
+    v = p.to_i() ?? -1
+    if v < 0 || v > 255 { return nil }
+    acc = (acc << 8) | v
+  }
+  acc
+}
+
+fn parse_ipv6_group(s: String): Int? {
+  bs = s.bytes
+  if bs.size == 0 || bs.size > 4 { return nil }
+  v = 0
+  for i in 0..bs.size {
+    h = hex_val(bs[i])
+    if h < 0 { return nil }
+    v = (v << 4) | h
+  }
+  v
+}
+
+// Strictly parses an IPv6 literal (including `::` compression and embedded dotted IPv4
+// such as `::ffff:169.254.169.254` or `0:0:0:0:0:ffff:127.0.0.1`) into 16 byte values.
+pub fn parse_ipv6_bytes(raw: String): Array(Int)? {
+  s = to_lower_ascii(raw.strip())
+  if s.size == 0 || s.contains(":::") { return nil }
+
+  // Split on `::` (at most one occurrence).
+  left_str = s
+  right_str = ""
+  has_compress = false
+  if idx = s.index_of("::") {
+    has_compress = true
+    left_str = s.slice(0, idx)
+    right_str = s.slice(idx + 2, s.size)
+    if right_str.contains("::") { return nil }
+  }
+
+  left_words: Array(Int) = []
+  if left_str.size > 0 {
+    lparts = left_str.split(":")
+    for i in 0..lparts.size {
+      p = lparts[i]
+      if !has_compress && i == lparts.size - 1 && p.contains(".") {
+        v4 = switch parse_ipv4_u32(p) {
+          case n: Int { n }
+          case nil { return nil }
+        }
+        left_words.push((v4 >> 16) & 65535)
+        left_words.push(v4 & 65535)
+      } else {
+        w = switch parse_ipv6_group(p) {
+          case n: Int { n }
+          case nil { return nil }
+        }
+        left_words.push(w)
+      }
+    }
+  }
+
+  right_words: Array(Int) = []
+  if right_str.size > 0 {
+    rparts = right_str.split(":")
+    for i in 0..rparts.size {
+      p = rparts[i]
+      if i == rparts.size - 1 && p.contains(".") {
+        v4 = switch parse_ipv4_u32(p) {
+          case n: Int { n }
+          case nil { return nil }
+        }
+        right_words.push((v4 >> 16) & 65535)
+        right_words.push(v4 & 65535)
+      } else {
+        w = switch parse_ipv6_group(p) {
+          case n: Int { n }
+          case nil { return nil }
+        }
+        right_words.push(w)
+      }
+    }
+  }
+
+  total = left_words.size + right_words.size
+  if has_compress {
+    if total >= 8 { return nil }
+  } else {
+    if total != 8 { return nil }
+  }
+
+  words: Array(Int) = []
+  for w in left_words { words.push(w) }
+  zeros = 8 - total
+  for z in 0..zeros {
+    _ = z
+    words.push(0)
+  }
+  for w in right_words { words.push(w) }
+
+  out: Array(Int) = []
+  for w in words {
+    out.push((w >> 8) & 255)
+    out.push(w & 255)
+  }
+  out
+}
+
+fn ipv6_is_v4_mapped(bs: Array(Int)): Bool {
+  if bs.size != 16 { return false }
+  for i in 0..10 {
+    if bs[i] != 0 { return false }
+  }
+  bs[10] == 255 && bs[11] == 255
+}
+
+fn ipv6_is_all_zero(bs: Array(Int)): Bool {
+  if bs.size != 16 { return false }
+  for i in 0..16 {
+    if bs[i] != 0 { return false }
+  }
+  true
+}
+
+fn ipv6_is_loopback(bs: Array(Int)): Bool {
+  if bs.size != 16 { return false }
+  for i in 0..15 {
+    if bs[i] != 0 { return false }
+  }
+  bs[15] == 1
+}
+
+// Returns true if `host` is a link-local, cloud-metadata, or unspecified IP
+// (IPv4 169.254.0.0/16, 0.0.0.0/8; IPv6 ::, fe80::/10, and IPv4-mapped forms).
+pub fn is_link_local_or_meta_ip(host: String): Bool {
+  if v4 = parse_ipv4_u32(host) {
+    o0 = (v4 >> 24) & 255
+    o1 = (v4 >> 16) & 255
+    return o0 == 0 || (o0 == 169 && o1 == 254)
+  }
+  if bs = parse_ipv6_bytes(host) {
+    if ipv6_is_all_zero(bs) { return true }
+    // fe80::/10 (fe80..febf)
+    if bs[0] == 254 && (bs[1] & 192) == 128 { return true }
+    if ipv6_is_v4_mapped(bs) {
+      o0 = bs[12]
+      o1 = bs[13]
+      return o0 == 0 || (o0 == 169 && o1 == 254)
+    }
+  }
+  false
+}
+
+// Returns true if `host` is a loopback IP (127.0.0.0/8, ::1, or ::ffff:127.0.0.0/104).
+pub fn is_loopback_ip(host: String): Bool {
+  if v4 = parse_ipv4_u32(host) {
+    return ((v4 >> 24) & 255) == 127
+  }
+  if bs = parse_ipv6_bytes(host) {
+    if ipv6_is_loopback(bs) { return true }
+    if ipv6_is_v4_mapped(bs) { return bs[12] == 127 }
+  }
+  false
+}
+
+// Returns true if `host` is disallowed as a non-admin tenant proxy backend IP.
+pub fn is_disallowed_tenant_ip(host: String): Bool {
+  s = to_lower_ascii(host.strip())
+  if s.size == 0 { return true }
+  if is_link_local_or_meta_ip(s) || is_loopback_ip(s) { return true }
+  // Reject malformed IPv6 or non-canonical numeric IPv4 literals outright.
+  if s.contains(":") {
+    return switch parse_ipv6_bytes(s) {
+      case Array(Int) { false }
+      case nil { true }
+    }
+  }
+  switch parse_ipv4_u32(s) {
+    case Int { false }
+    case nil { true }
+  }
+}
+
+// Validates a canonical IPv4 or IPv6 literal.
+pub fn is_valid_canonical_ip(ip: String): Bool {
+  s = ip.strip()
+  if s.size == 0 { return false }
+  if s.contains(":") {
+    return switch parse_ipv6_bytes(s) {
+      case Array(Int) { true }
+      case nil { false }
+    }
+  }
+  switch parse_ipv4_u32(s) {
+    case Int { true }
+    case nil { false }
+  }
+}
+
+// Validates a canonical IPv4 CIDR with prefix length in 8..30.
+pub fn is_valid_ipv4_cidr(cidr: String): Bool {
+  parts = cidr.strip().split("/")
+  if parts.size != 2 { return false }
+  switch parse_ipv4_u32(parts[0]) {
+    case Int { }
+    case nil { return false }
+  }
+  prefix = parts[1].to_i() ?? -1
+  prefix >= 8 && prefix <= 30
+}
+
+// Validates that `ip` is a canonical host IPv4 address strictly inside `cidr`
+// (excluding network/broadcast, loopback 127.0.0.0/8, link-local 169.254.0.0/16, and 0.0.0.0/8).
+pub fn is_ipv4_host_in_cidr(ip: String, cidr: String): Bool {
+  ip_u32 = switch parse_ipv4_u32(ip.strip()) {
+    case n: Int { n }
+    case nil { return false }
+  }
+  if is_link_local_or_meta_ip(ip.strip()) || is_loopback_ip(ip.strip()) {
+    return false
+  }
+  parts = cidr.strip().split("/")
+  if parts.size != 2 { return false }
+  net_u32 = switch parse_ipv4_u32(parts[0]) {
+    case n: Int { n }
+    case nil { return false }
+  }
+  prefix = parts[1].to_i() ?? -1
+  if prefix < 8 || prefix > 30 { return false }
+  host_bits = 32 - prefix
+  host_mask = (1 << host_bits) - 1
+  net_mask = 4294967295 - host_mask
+  net_addr = net_u32 & net_mask
+  if (ip_u32 & net_mask) != net_addr { return false }
+  bcast_addr = net_addr | host_mask
+  ip_u32 != net_addr && ip_u32 != bcast_addr
+}
+
+// Strict agent_url validator preventing SSRF, metadata access, alternate IP encodings,
+// and cleartext Bearer token exposure over non-loopback networks.
+pub fn is_valid_agent_url(url: String): Bool {
+  s = url.strip()
+  is_https = s.starts_with("https://")
+  rest = if is_https {
+    s.slice(8, s.size)
+  } else if s.starts_with("http://") {
+    s.slice(7, s.size)
+  } else {
+    return false
+  }
+  if rest.size == 0 || rest.size > 256 {
+    return false
+  }
+  // Reject paths, queries, fragments, userinfo, whitespace, or control chars.
+  bs = rest.bytes
+  for i in 0..bs.size {
+    b = bs[i]
+    if b <= 32 || b == 47 || b == 63 || b == 35 || b == 64 || b == 92 {
+      return false
+    }
+  }
+  // Extract host and optional port.
+  host_raw = ""
+  is_bracketed = false
+  if rest.starts_with("[") {
+    is_bracketed = true
+    cb = switch rest.index_of("]") {
+      case idx: Int { idx }
+      case nil { return false }
+    }
+    host_raw = rest.slice(1, cb)
+    after = rest.slice(cb + 1, rest.size)
+    if after.size > 0 {
+      if !after.starts_with(":") { return false }
+      p = after.slice(1, after.size).to_i() ?? 0
+      if p <= 0 || p > 65535 { return false }
+    }
+  } else {
+    if colon = rest.index_of(":") {
+      if colon != (rest.last_index_of(":") ?? -1) { return false }
+      host_raw = rest.slice(0, colon)
+      p = rest.slice(colon + 1, rest.size).to_i() ?? 0
+      if p <= 0 || p > 65535 { return false }
+    } else {
+      host_raw = rest
+    }
+  }
+  host = to_lower_ascii(host_raw)
+  if host.size == 0 {
+    return false
+  }
+  // Reject single-integer decimal or hex IP encodings (e.g. 2852039166, 0xa9fea9fe).
+  if is_all_digits(host) || host.starts_with("0x") {
+    return false
+  }
+  // If bracketed or contains `:`, require valid IPv6 and reject link-local / metadata / unspecified.
+  if is_bracketed || host.contains(":") {
+    switch parse_ipv6_bytes(host) {
+      case Array(Int) { }
+      case nil { return false }
+    }
+    if is_link_local_or_meta_ip(host) { return false }
+  } else if host.contains(".") {
+    // Reject octal/hex dotted IPv4 octets (e.g. 0251.0376.0251.0376) and
+    // shorthand 2-part/3-part numeric IPv4 literals (e.g. 169.254.43518, 0.0).
+    parts = host.split(".")
+    all_numeric = true
+    for part in parts {
+      if part.size == 0 { return false }
+      if part.starts_with("0x") || (part.size > 1 && part.starts_with("0") && is_all_digits(part)) {
+        return false
+      }
+      if !is_all_digits(part) {
+        all_numeric = false
+      }
+    }
+    if all_numeric {
+      switch parse_ipv4_u32(host) {
+        case Int { }
+        case nil { return false }
+      }
+    }
+    if is_link_local_or_meta_ip(host) { return false }
+  }
+  // Require HTTPS for any non-loopback host to protect AIRSAILER_AGENT_TOKEN in transit.
+  is_loopback = host == "127.0.0.1" || host == "localhost" || host == "::1"
+  if !is_https && !is_loopback {
+    return false
+  }
+  true
+}
+
+pub class AgentClient {
+  call_fn: fn(String, String, String, String): AgentHttpReply | ControlError
+  long_call_fn: (fn(String, String, String, String): AgentHttpReply | ControlError)?
+
+  pub fn initialize(
+    self.call_fn,
+    self.long_call_fn = nil
+  ) {
+  }
+
+  pub fn self.http_client(timeout_ms: Int = 15000, create_timeout_ms: Int = 300000): AgentClient {
+    make_fn = (t_ms: Int): fn(String, String, String, String): AgentHttpReply | ControlError {
+      (method, url, body, bearer_token) {
+        headers = Hash(String, String).new()
+        headers["Content-Type"] = "application/json"
+        if bearer_token.size > 0 {
+          headers["Authorization"] = "Bearer ${bearer_token}"
+        }
+        resp = switch http.request(method, url, body, headers, false, t_ms) {
+          case r: http.Response { r }
+          case err: http.HttpError { return ControlError.new_err("agent request ${method} ${url} failed: ${err.message}") }
+        }
+        AgentHttpReply { status: resp.status, body: resp.body_text() ?? "" }
+      }
+    }
+    AgentClient.new(make_fn(timeout_ms), make_fn(create_timeout_ms))
+  }
+
+  fn call_ok_with(
+    fn_to_use: fn(String, String, String, String): AgentHttpReply | ControlError,
+    method: String,
+    base_url: String,
+    path: String,
+    body: String,
+    token: String
+  ): String | ControlError {
+    if !is_valid_agent_url(base_url) {
+      return ControlError.new_err("invalid or disallowed agent_url: '${base_url}'")
+    }
+    url = "${base_url}${path}"
+    rep = fn_to_use(method, url, body, token)?
+    if rep.status < 200 || rep.status >= 300 {
+      return ControlError.new_err("agent ${method} ${url} returned HTTP ${rep.status}: ${rep.body}")
+    }
+    rep.body
+  }
+
+  fn call_ok(method: String, base_url: String, path: String, body: String, token: String): String | ControlError {
+    self.call_ok_with(self.call_fn, method, base_url, path, body, token)
+  }
+
+  pub fn health(node: NodeRow, token: String = ""): String | ControlError {
+    self.call_ok("GET", node.agent_url, "/v1/health", "", token)
+  }
+
+  pub fn create_container(node: NodeRow, spec_json: String, token: String = ""): String | ControlError {
+    fn_use = self.long_call_fn ?? self.call_fn
+    self.call_ok_with(fn_use, "POST", node.agent_url, "/v1/containers", spec_json, token)
+  }
+
+  pub fn container_action(node: NodeRow, name: String, action: String, token: String = ""): String | ControlError {
+    if !is_valid_agent_segment(name) {
+      return ControlError.new_err("invalid container name: '${name}'")
+    }
+    if action != "start" && action != "stop" && action != "restart" {
+      return ControlError.new_err("invalid container action: '${action}'")
+    }
+    self.call_ok("POST", node.agent_url, "/v1/containers/${name}/${action}", "", token)
+  }
+
+  pub fn destroy_container(node: NodeRow, name: String, token: String = ""): String | ControlError {
+    if !is_valid_agent_segment(name) {
+      return ControlError.new_err("invalid container name: '${name}'")
+    }
+    self.call_ok("DELETE", node.agent_url, "/v1/containers/${name}", "", token)
+  }
+
+  pub fn reconcile_proxy(node: NodeRow, proxy_json: String, token: String = ""): String | ControlError {
+    self.call_ok("POST", node.agent_url, "/v1/proxies/reconcile", proxy_json, token)
+  }
+
+  pub fn remove_proxy(node: NodeRow, proxy_id: String, kind: String, token: String = ""): String | ControlError {
+    if !is_valid_agent_segment(proxy_id) {
+      return ControlError.new_err("invalid proxy id: '${proxy_id}'")
+    }
+    b = json.Json.object()
+    b.set("kind", kind)
+    self.call_ok("DELETE", node.agent_url, "/v1/proxies/${proxy_id}", b.end().to_s(), token)
+  }
+
+  pub fn sync_certificate(
+    node: NodeRow,
+    cert_id: String,
+    fullchain_pem: String,
+    privkey_pem: String,
+    token: String = ""
+  ): String | ControlError {
+    if !is_valid_agent_segment(cert_id) {
+      return ControlError.new_err("invalid cert_id: '${cert_id}'")
+    }
+    b = json.Json.object()
+    b.set("cert_id", cert_id)
+    b.set("fullchain_pem", fullchain_pem)
+    b.set("privkey_pem", privkey_pem)
+    self.call_ok("POST", node.agent_url, "/v1/certs/sync", b.end().to_s(), token)
+  }
+
+  pub fn remove_certificate(node: NodeRow, cert_id: String, token: String = ""): String | ControlError {
+    if !is_valid_agent_segment(cert_id) {
+      return ControlError.new_err("invalid cert_id: '${cert_id}'")
+    }
+    self.call_ok("DELETE", node.agent_url, "/v1/certs/${cert_id}", "", token)
+  }
+
+  pub fn write_acme_challenge(
+    node: NodeRow,
+    chal_token: String,
+    key_authorization: String,
+    auth_token: String = ""
+  ): String | ControlError {
+    b = json.Json.object()
+    b.set("token", chal_token)
+    b.set("key_authorization", key_authorization)
+    self.call_ok("POST", node.agent_url, "/v1/acme/challenge", b.end().to_s(), auth_token)
+  }
+
+  pub fn remove_acme_challenge(node: NodeRow, chal_token: String, auth_token: String = ""): String | ControlError {
+    b = json.Json.object()
+    b.set("token", chal_token)
+    self.call_ok("DELETE", node.agent_url, "/v1/acme/challenge", b.end().to_s(), auth_token)
+  }
+
+  pub fn fanout_reconcile_proxy(
+    nodes: Array(NodeRow),
+    proxy_json: String,
+    token: String = ""
+  ): Void | ControlError {
+    succeeded: Array(NodeRow) = []
+    errs: Array(String) = []
+    for n in nodes {
+      switch self.reconcile_proxy(n, proxy_json, token) {
+        case err: ControlError { errs.push("${n.name}: ${err.message()}") }
+        case String { succeeded.push(n) }
+      }
+    }
+    if errs.size > 0 {
+      // Compensating rollback on nodes that already applied this proxy.
+      if doc = json.Json.parse(proxy_json) {
+        pid = doc.str("id") ?? ""
+        kind = doc.str("kind") ?? "http"
+        if pid.size > 0 {
+          for sn in succeeded {
+            _ = self.remove_proxy(sn, pid, kind, token)
+          }
+        }
+      }
+      return ControlError.new_err("proxy fanout errors: ${errs.join("; ")}")
+    }
+  }
+
+  pub fn fanout_remove_proxy(
+    nodes: Array(NodeRow),
+    proxy_id: String,
+    kind: String,
+    token: String = "",
+    rollback_proxy_json: String = ""
+  ): Void | ControlError {
+    removed: Array(NodeRow) = []
+    errs: Array(String) = []
+    for n in nodes {
+      switch self.remove_proxy(n, proxy_id, kind, token) {
+        case err: ControlError { errs.push("${n.name}: ${err.message()}") }
+        case String { removed.push(n) }
+      }
+    }
+    if errs.size > 0 {
+      if rollback_proxy_json.size > 0 {
+        for rn in removed {
+          _ = self.reconcile_proxy(rn, rollback_proxy_json, token)
+        }
+      }
+      return ControlError.new_err("proxy remove fanout errors: ${errs.join("; ")}")
+    }
+  }
+
+  pub fn fanout_sync_certificate(
+    nodes: Array(NodeRow),
+    cert_id: String,
+    fullchain_pem: String,
+    privkey_pem: String,
+    token: String = ""
+  ): Void | ControlError {
+    succeeded: Array(NodeRow) = []
+    errs: Array(String) = []
+    for n in nodes {
+      switch self.sync_certificate(n, cert_id, fullchain_pem, privkey_pem, token) {
+        case err: ControlError { errs.push("${n.name}: ${err.message()}") }
+        case String { succeeded.push(n) }
+      }
+    }
+    if errs.size > 0 {
+      for sn in succeeded {
+        _ = self.remove_certificate(sn, cert_id, token)
+      }
+      return ControlError.new_err("certificate sync errors: ${errs.join("; ")}")
+    }
+  }
+
+  pub fn fanout_remove_certificate(
+    nodes: Array(NodeRow),
+    cert_id: String,
+    token: String = "",
+    rollback_fullchain_pem: String = "",
+    rollback_privkey_pem: String = ""
+  ): Void | ControlError {
+    removed: Array(NodeRow) = []
+    errs: Array(String) = []
+    for n in nodes {
+      switch self.remove_certificate(n, cert_id, token) {
+        case err: ControlError { errs.push("${n.name}: ${err.message()}") }
+        case String { removed.push(n) }
+      }
+    }
+    if errs.size > 0 {
+      if rollback_fullchain_pem.size > 0 && rollback_privkey_pem.size > 0 {
+        for rn in removed {
+          _ = self.sync_certificate(rn, cert_id, rollback_fullchain_pem, rollback_privkey_pem, token)
+        }
+      }
+      return ControlError.new_err("certificate remove errors: ${errs.join("; ")}")
+    }
+  }
+}

@@ -1,0 +1,192 @@
+name: Airsailer CI
+
+on:
+  pull_request:
+    branches:
+      - master
+  push:
+    branches:
+      - master
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  AVANT_VERSION: "v0.89.0"
+  AVANT_SHA256: "dae3df1a5f272c7bd6fe595476713cccf34fb690433569224dc3fcb75b732114"
+
+jobs:
+  test-coverage-and-build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential pkg-config libssl-dev libsqlite3-dev
+
+      - name: Install Avant
+        run: |
+          curl -fsSL --retry 5 --retry-all-errors "https://github.com/avant-lang/avant/releases/download/${AVANT_VERSION}/avant-linux-x86_64.tar.gz" -o /tmp/avant.tar.gz
+          echo "${AVANT_SHA256}  /tmp/avant.tar.gz" | sha256sum -c -
+          mkdir -p /tmp/avant
+          tar -xzf /tmp/avant.tar.gz -C /tmp/avant --strip-components=1
+          echo "/tmp/avant" >> "$GITHUB_PATH"
+          /tmp/avant/avant version
+
+      - name: Fetch dependencies
+        run: avant fetch
+
+      - name: Format & typecheck
+        run: |
+          avant format --check agent control tests
+          avant check agent/main.av control/main.av
+
+      - name: Unit tests coverage & JUnit (agent + control)
+        run: |
+          set -o pipefail
+          avant test --coverage --coverage-full-lines --junit junit-unit.xml tests/test_agent.av tests/test_control.av | tee /tmp/cov-unit.txt
+          cp coverage/lcov.info coverage/unit.lcov
+          {
+            echo "## Airsailer — Unit Test Coverage"
+            echo '```'
+            grep -A 40 "^---" /tmp/cov-unit.txt || tail -30 /tmp/cov-unit.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Integration & API tests coverage & JUnit
+        run: |
+          set -o pipefail
+          avant test --coverage --coverage-full-lines --junit junit-integration.xml tests/test_control_api.av tests/test_agent_client.av tests/test_login_lockout.av | tee /tmp/cov-api.txt
+          cp coverage/lcov.info coverage/integration.lcov
+          {
+            echo "## Airsailer — Integration & API Test Coverage"
+            echo '```'
+            grep -A 40 "^---" /tmp/cov-api.txt || tail -30 /tmp/cov-api.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Combined full-suite coverage
+        run: |
+          set -o pipefail
+          avant test --coverage --coverage-full-lines | tee /tmp/cov-combined.txt
+          {
+            echo "## Airsailer — Combined Test Coverage"
+            echo '```'
+            grep -A 40 "^---" /tmp/cov-combined.txt || tail -30 /tmp/cov-combined.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Compile release binaries (baseline x86-64)
+        run: |
+          avant compile agent/main.av /tmp/airsailer-agent --release --cpu=baseline
+          avant compile control/main.av /tmp/airsailer-control --release --cpu=baseline
+          ls -lh /tmp/airsailer-agent /tmp/airsailer-control
+
+      - name: Upload unit coverage to Codecov (soft)
+        if: always() && hashFiles('coverage/unit.lcov') != ''
+        continue-on-error: true
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: coverage/unit.lcov
+          flags: unit
+          fail_ci_if_error: false
+          disable_search: true
+
+      - name: Upload integration coverage to Codecov (soft)
+        if: always() && hashFiles('coverage/integration.lcov') != ''
+        continue-on-error: true
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: coverage/integration.lcov
+          flags: integration
+          fail_ci_if_error: false
+          disable_search: true
+
+      - name: Upload unit test analytics to Codecov (soft)
+        if: always() && hashFiles('junit-unit.xml') != ''
+        continue-on-error: true
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: junit-unit.xml
+          flags: unit
+          report_type: test_results
+          fail_ci_if_error: false
+          disable_search: true
+
+      - name: Upload integration test analytics to Codecov (soft)
+        if: always() && hashFiles('junit-integration.xml') != ''
+        continue-on-error: true
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: junit-integration.xml
+          flags: integration
+          report_type: test_results
+          fail_ci_if_error: false
+          disable_search: true
+
+      - name: Upload coverage artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: airsailer-coverage
+          path: |
+            coverage/lcov.info
+            coverage/unit.lcov
+            coverage/integration.lcov
+            junit-unit.xml
+            junit-integration.xml
+            /tmp/cov-unit.txt
+            /tmp/cov-api.txt
+            /tmp/cov-combined.txt
+
+  mutation-testing:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential pkg-config libssl-dev libsqlite3-dev
+
+      - name: Install Avant
+        run: |
+          curl -fsSL --retry 5 --retry-all-errors "https://github.com/avant-lang/avant/releases/download/${AVANT_VERSION}/avant-linux-x86_64.tar.gz" -o /tmp/avant.tar.gz
+          echo "${AVANT_SHA256}  /tmp/avant.tar.gz" | sha256sum -c -
+          mkdir -p /tmp/avant
+          tar -xzf /tmp/avant.tar.gz -C /tmp/avant --strip-components=1
+          echo "/tmp/avant" >> "$GITHUB_PATH"
+          /tmp/avant/avant version
+
+      - name: Fetch dependencies
+        run: avant fetch
+
+      - name: Run mutation testing
+        run: |
+          set -o pipefail
+          avant test --mutate | tee /tmp/mutation-report.txt
+          {
+            echo "## Airsailer — Mutation Testing"
+            echo '```'
+            grep -E "^(mutate |Mutation score:)" /tmp/mutation-report.txt || head -20 /tmp/mutation-report.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload mutation testing report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: airsailer-mutation-report
+          path: /tmp/mutation-report.txt

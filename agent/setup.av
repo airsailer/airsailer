@@ -1,0 +1,573 @@
+// Idempotent check-and-converge host setup pipeline (`airsailer setup`).
+//
+// Each step inspects current host state first:
+// - `already_ok`: desired state is already in place; skip cleanly and continue.
+// - `applied`:    converged host to desired state.
+// - `skipped`:    not applicable to selected mode (e.g., LVM thin-pool in local mode).
+// - `failed`:     actionable error surfaced to the operator.
+
+import std.fs
+import std.json
+import std.process
+import std.random
+import sail_containers { CommandRunner, LxcfsChecker, NetworkMode, SailError, StorageMode }
+import sail_containers.lxc_ffi { atomic_write_file }
+import sail_containers.storage { is_valid_lvm_ident }
+import agent.config { AgentConfig, AgentMode }
+import agent.net_reconciler { NetReconciler }
+import agent.nginx_reconciler { is_valid_ip_literal }
+
+pub enum StepStatus {
+  already_ok
+  applied
+  skipped
+  failed
+}
+
+pub struct StepReport {
+  pub name: String
+  pub status: StepStatus
+  pub detail: String
+}
+
+pub fn render_sysctl_conf(is_10g: Bool): String {
+  lines: Array(String) = [
+    "# Managed by Airsailer setup",
+    "fs.aio-max-nr=524288",
+    "fs.inotify.max_queued_events=1048576",
+    "fs.inotify.max_user_instances=1048576",
+    "fs.inotify.max_user_watches=1048576",
+    "kernel.dmesg_restrict=1",
+    "net.core.bpf_jit_limit=1000000000",
+    "net.ipv4.ip_forward=1",
+    "net.ipv4.neigh.default.gc_thresh3=8192",
+    "net.ipv6.neigh.default.gc_thresh3=8192",
+    "vm.max_map_count=262144",
+    "net.core.somaxconn=1048576",
+    "net.ipv4.tcp_max_syn_backlog=1048576",
+    "net.core.netdev_max_backlog=1048576"
+  ]
+  if is_10g {
+    lines.push("net.ipv4.tcp_rmem=4096 87380 8388608")
+    lines.push("net.ipv4.tcp_wmem=4096 65536 8388608")
+    lines.push("net.core.rmem_max=8388608")
+    lines.push("net.core.wmem_max=8388608")
+    lines.push("net.ipv4.tcp_congestion_control=bbr")
+    lines.push("net.ipv4.tcp_mtu_probing=1")
+  }
+  lines.push("")
+  lines.join("\n")
+}
+
+// Serializes an AgentConfig to JSON suitable for /etc/airsailer/agent.json (0600).
+pub fn render_agent_config_json(cfg: AgentConfig): String {
+  b = json.Json.object()
+  b.set("node_id", cfg.node_id)
+  b.set("mode", if cfg.mode == AgentMode.production { "production" } else { "local" })
+  b.set("storage_mode", if cfg.storage_mode == StorageMode.lvm_thin { "lvm_thin" } else { "dir" })
+  b.set("network_mode", if cfg.network_mode == NetworkMode.ipvlan_l3s { "ipvlan_l3s" } else { "veth_routed" })
+  lxcfs_s = switch cfg.lxcfs_policy {
+    case required { "required" }
+    case disabled { "disabled" }
+    case optional { "optional" }
+  }
+  b.set("lxcfs_policy", lxcfs_s)
+  b.set("lxc_base_path", cfg.lxc_base_path)
+  b.set("lvm_vg", cfg.lvm_vg)
+  b.set("lvm_thinpool", cfg.lvm_thinpool)
+  b.set("listen_addr", cfg.listen_addr)
+  b.set("auth_token", cfg.auth_token)
+  b.set("private_ip", cfg.private_ip)
+  b.set("container_subnet", cfg.container_subnet)
+  b.set("public_iface", cfg.public_iface)
+  b.set("private_iface", cfg.private_iface)
+  b.set("reserved_cores", cfg.reserved_cores)
+  b.set("shared_pool_cores", cfg.shared_pool_cores)
+  b.set("shared_overcommit_pct", cfg.shared_overcommit_pct)
+  b.set("reserved_ram_mb", cfg.reserved_ram_mb)
+  b.set("nginx_http_dir", cfg.nginx_http_dir)
+  b.set("nginx_stream_dir", cfg.nginx_stream_dir)
+  b.set("certs_dir", cfg.certs_dir)
+  b.set("acme_webroot", cfg.acme_webroot)
+  _ = b.key("peer_routes").arr()
+  for pr in cfg.peer_routes {
+    _ = b.obj()
+    b.set("subnet_cidr", pr.subnet_cidr)
+    b.set("via_ip", pr.via_ip)
+    b.set("dev", pr.dev)
+    _ = b.end()
+  }
+  _ = b.end()
+  b.end().to_s()
+}
+
+fn is_safe_abs_path(p: String): Bool {
+  bs = p.bytes
+  if bs.size < 2 || bs.size > 512 || bs[0] != 47 || p.contains("..") {
+    return false
+  }
+  for i in 0..bs.size {
+    b = bs[i]
+    ok = (b >= 97 && b <= 122) ||
+    (b >= 65 && b <= 90) ||
+    (b >= 48 && b <= 57) ||
+    b == 47 || b == 45 || b == 95 || b == 46
+    if !ok {
+      return false
+    }
+  }
+  true
+}
+
+fn is_valid_upstream_addr(addr: String): Bool {
+  colon = addr.last_index_of(":")
+  if c = colon {
+    if c <= 0 || c >= addr.size - 1 {
+      return false
+    }
+    host = addr.slice(0, c)
+    if host.starts_with("[") && host.ends_with("]") && host.size > 2 {
+      host = host.slice(1, host.size - 1)
+    }
+    port = addr.slice(c + 1, addr.size).to_i() ?? -1
+    return is_valid_ip_literal(host) && port >= 1 && port <= 65535
+  }
+  false
+}
+
+// Renders a hardened Nginx mTLS reverse-proxy snippet on the node's private LAN IP
+// forwarding authenticated control-plane requests to the loopback airsailer-agent.
+pub fn render_agent_nginx_mtls_conf(
+  private_ip: String,
+  listen_port: Int = 9444,
+  upstream_addr: String = "127.0.0.1:9443",
+  cert_path: String = "/etc/airsailer/mtls/agent.crt",
+  key_path: String = "/etc/airsailer/mtls/agent.key",
+  ca_path: String = "/etc/airsailer/mtls/ca.crt"
+): String | SailError {
+  if !is_valid_ip_literal(private_ip) {
+    return SailError.invalid_config("invalid private_ip for Nginx mTLS config: '${private_ip}'")
+  }
+  if listen_port <= 0 || listen_port > 65535 {
+    return SailError.invalid_config("invalid listen_port: ${listen_port}")
+  }
+  if !is_valid_upstream_addr(upstream_addr) {
+    return SailError.invalid_config("invalid upstream_addr: '${upstream_addr}'")
+  }
+  if !is_safe_abs_path(cert_path) || !is_safe_abs_path(key_path) || !is_safe_abs_path(ca_path) {
+    return SailError.invalid_config("invalid TLS certificate, key, or CA path")
+  }
+  bind = if private_ip.contains(":") { "[${private_ip}]:${listen_port}" } else { "${private_ip}:${listen_port}" }
+  lines: Array(String) = [
+    "# Managed by Airsailer setup — Private-LAN mTLS gateway for airsailer-agent",
+    "server {",
+    "  listen ${bind} ssl;",
+    "  ssl_protocols TLSv1.3 TLSv1.2;",
+    "  ssl_certificate ${cert_path};",
+    "  ssl_certificate_key ${key_path};",
+    "  ssl_client_certificate ${ca_path};",
+    "  ssl_verify_client on;",
+    "  location / {",
+    "    proxy_pass http://${upstream_addr};",
+    "    proxy_http_version 1.1;",
+    "    proxy_set_header Host $host;",
+    "    proxy_set_header X-Real-IP $remote_addr;",
+    "  }",
+    "}",
+    ""
+  ]
+  lines.join("\n")
+}
+
+pub struct WizardPlan {
+  pub config: AgentConfig
+  pub is_10g: Bool
+  pub thinpool_gb: Int
+}
+
+fn gen_auth_token_hex: String {
+  bs = random.bytes(32)
+  hex = "0123456789abcdef".bytes
+  buf = Buf.new()
+  for i in 0..bs.size {
+    b = bs[i]
+    buf.push_byte(hex[(b >> 4) & 15])
+    buf.push_byte(hex[b & 15])
+  }
+  buf.to_s()
+}
+
+fn ask_with_default(prompt_fn: fn(String): String, label: String, def: String): String {
+  ans = prompt_fn("${label} [${def}]: ").strip()
+  if ans.size == 0 { def } else { ans }
+}
+
+// Interactive check-and-converge setup wizard:
+// 1. Minimal questions first: mode (`local` vs `production`) and style (`quick` vs `custom`).
+// 2. `quick` applies recommended defaults immediately; `custom` lets the operator tune each option.
+fn to_ascii_lower(s: String): String {
+  buf = Buf.new()
+  bs = s.bytes
+  for i in 0..bs.size {
+    b = bs[i]
+    if b >= 65 && b <= 90 {
+      buf.push_byte(b + 32)
+    } else {
+      buf.push_byte(b)
+    }
+  }
+  buf.to_s()
+}
+
+pub fn run_setup_wizard(prompt_fn: fn(String): String): WizardPlan {
+  mode_ans = to_ascii_lower(ask_with_default(prompt_fn, "Deployment mode (local / production)", "local"))
+  is_prod = mode_ans == "production" || mode_ans == "prod" || mode_ans == "p"
+  style_ans = to_ascii_lower(ask_with_default(prompt_fn, "Setup style (quick = recommended defaults / custom)", "quick"))
+  is_custom = style_ans == "custom" || style_ans == "c"
+
+  tok = gen_auth_token_hex()
+  if !is_custom {
+    cfg = if is_prod {
+      c = AgentConfig.production_defaults("node-1", "10.10.0.1", "eth0", "", "vg", "airsailer")
+      AgentConfig {
+        node_id: c.node_id,
+        mode: c.mode,
+        storage_mode: c.storage_mode,
+        network_mode: c.network_mode,
+        lxcfs_policy: c.lxcfs_policy,
+        lvm_vg: c.lvm_vg,
+        lvm_thinpool: c.lvm_thinpool,
+        listen_addr: c.listen_addr,
+        auth_token: tok,
+        private_ip: c.private_ip,
+        public_iface: c.public_iface,
+        reserved_cores: c.reserved_cores,
+        shared_pool_cores: c.shared_pool_cores,
+        reserved_ram_mb: c.reserved_ram_mb
+      }
+    } else {
+      c = AgentConfig.local_defaults("local-1")
+      AgentConfig {
+        node_id: c.node_id,
+        mode: c.mode,
+        storage_mode: c.storage_mode,
+        network_mode: c.network_mode,
+        lxcfs_policy: c.lxcfs_policy,
+        listen_addr: c.listen_addr,
+        auth_token: tok,
+        private_ip: c.private_ip,
+        container_subnet: c.container_subnet,
+        reserved_cores: c.reserved_cores,
+        shared_pool_cores: c.shared_pool_cores,
+        reserved_ram_mb: c.reserved_ram_mb
+      }
+    }
+    return WizardPlan { config: cfg, is_10g: false, thinpool_gb: 0 }
+  }
+
+  // Custom prompt flow
+  node_id = ask_with_default(prompt_fn, "Node ID", if is_prod { "node-1" } else { "local-1" })
+  stg_def = if is_prod { "lvm_thin" } else { "dir" }
+  stg_ans = to_ascii_lower(ask_with_default(prompt_fn, "Storage mode (dir / lvm_thin)", stg_def))
+  stg_mode = if stg_ans == "lvm_thin" || stg_ans == "lvm" { StorageMode.lvm_thin } else { StorageMode.dir }
+
+  net_def = if is_prod { "ipvlan_l3s" } else { "veth_routed" }
+  net_ans = to_ascii_lower(ask_with_default(prompt_fn, "Network mode (veth_routed / ipvlan_l3s)", net_def))
+  net_mode = if net_ans == "ipvlan_l3s" || net_ans == "ipvlan" { NetworkMode.ipvlan_l3s } else { NetworkMode.veth_routed }
+
+  vg = "vg"
+  thinpool = "airsailer"
+  tp_gb = 0
+  if stg_mode == StorageMode.lvm_thin {
+    vg = ask_with_default(prompt_fn, "LVM Volume Group", "vg")
+    thinpool = ask_with_default(prompt_fn, "LVM Thin-Pool name", "airsailer")
+    tp_gb = ask_with_default(prompt_fn, "Thin-Pool size in GiB (0 = 100%FREE)", "0").to_i() ?? 0
+  }
+
+  priv_ip = ask_with_default(prompt_fn, "Node private LAN IP", if is_prod { "10.10.0.1" } else { "127.0.0.1" })
+  subnet = ask_with_default(prompt_fn, "Container subnet CIDR", "10.0.0.0/23")
+  pub_if = ask_with_default(prompt_fn, "Public network interface", "eth0")
+  is_10g_ans = to_ascii_lower(ask_with_default(prompt_fn, "Enable 10G TCP/BBR sysctl tuning? (yes / no)", "no"))
+  is_10g = is_10g_ans == "yes" || is_10g_ans == "y"
+
+  base = if is_prod {
+    AgentConfig.production_defaults(node_id, priv_ip, pub_if, "", vg, thinpool)
+  } else {
+    AgentConfig.local_defaults(node_id)
+  }
+  cfg = AgentConfig {
+    node_id: node_id,
+    mode: base.mode,
+    storage_mode: stg_mode,
+    network_mode: net_mode,
+    lxcfs_policy: base.lxcfs_policy,
+    lvm_vg: vg,
+    lvm_thinpool: thinpool,
+    listen_addr: base.listen_addr,
+    auth_token: tok,
+    private_ip: priv_ip,
+    container_subnet: subnet,
+    public_iface: pub_if,
+    reserved_cores: base.reserved_cores,
+    shared_pool_cores: base.shared_pool_cores,
+    reserved_ram_mb: base.reserved_ram_mb
+  }
+  WizardPlan { config: cfg, is_10g: is_10g, thinpool_gb: tp_gb }
+}
+
+// Writes agent.json atomically with 0600 permissions (preserving existing config unless force == true).
+// Always generates a 256-bit auth_token when cfg.auth_token is empty so Bearer auth is never disabled.
+pub fn write_agent_config_file(path: String, cfg: AgentConfig, force: Bool = false): StepReport {
+  if !force {
+    switch fs.size(path) {
+      case Int {
+        return StepReport {
+          name: "agent_config",
+          status: StepStatus.already_ok,
+          detail: "${path} already exists (pass --force-config to overwrite)"
+        }
+      }
+      case IoError { }
+    }
+  }
+  if slash = path.last_index_of("/") {
+    if slash > 0 {
+      dir = path.slice(0, slash)
+      if !fs.is_dir(dir) {
+        _ = fs.make_dir(dir)
+      }
+    }
+  }
+  eff_cfg = if cfg.auth_token.size == 0 {
+    AgentConfig {
+      node_id: cfg.node_id,
+      mode: cfg.mode,
+      storage_mode: cfg.storage_mode,
+      network_mode: cfg.network_mode,
+      lxcfs_policy: cfg.lxcfs_policy,
+      lxc_base_path: cfg.lxc_base_path,
+      lvm_vg: cfg.lvm_vg,
+      lvm_thinpool: cfg.lvm_thinpool,
+      listen_addr: cfg.listen_addr,
+      auth_token: gen_auth_token_hex(),
+      private_ip: cfg.private_ip,
+      container_subnet: cfg.container_subnet,
+      public_iface: cfg.public_iface,
+      private_iface: cfg.private_iface,
+      reserved_cores: cfg.reserved_cores,
+      shared_pool_cores: cfg.shared_pool_cores,
+      shared_overcommit_pct: cfg.shared_overcommit_pct,
+      reserved_ram_mb: cfg.reserved_ram_mb,
+      nginx_http_dir: cfg.nginx_http_dir,
+      nginx_stream_dir: cfg.nginx_stream_dir,
+      certs_dir: cfg.certs_dir,
+      acme_webroot: cfg.acme_webroot,
+      tls_cert_path: cfg.tls_cert_path,
+      tls_key_path: cfg.tls_key_path,
+      tls_ca_path: cfg.tls_ca_path,
+      peer_routes: cfg.peer_routes
+    }
+  } else {
+    cfg
+  }
+  body = "${render_agent_config_json(eff_cfg)}\n"
+  // 0600 (384 decimal) because agent.json holds auth_token.
+  switch atomic_write_file(path, body, 384) {
+    case err: SailError {
+      StepReport { name: "agent_config", status: StepStatus.failed, detail: err.message() }
+    }
+    else {
+      StepReport { name: "agent_config", status: StepStatus.applied, detail: "wrote ${path} (mode 0600)" }
+    }
+  }
+}
+
+pub fn write_agent_nginx_mtls_file(path: String, private_ip: String): StepReport {
+  conf = switch render_agent_nginx_mtls_conf(private_ip) {
+    case c: String { c }
+    case err: SailError {
+      return StepReport { name: "nginx_mtls", status: StepStatus.failed, detail: err.message() }
+    }
+  }
+  switch atomic_write_file(path, conf, 420) {
+    case err: SailError {
+      StepReport { name: "nginx_mtls", status: StepStatus.failed, detail: err.message() }
+    }
+    else {
+      StepReport { name: "nginx_mtls", status: StepStatus.applied, detail: "wrote ${path}" }
+    }
+  }
+}
+
+pub class SetupRunner {
+  pub config: AgentConfig
+  pub sysctl_path: String
+  runner: CommandRunner
+  lxcfs: LxcfsChecker
+
+  pub fn initialize(
+    self.config,
+    self.sysctl_path,
+    self.runner,
+    self.lxcfs
+  ) {
+  }
+
+  pub fn self.create(
+    config: AgentConfig,
+    sysctl_path: String = "/etc/sysctl.d/100-airsailer.conf",
+    runner: CommandRunner? = nil,
+    lxcfs: LxcfsChecker? = nil
+  ): SetupRunner {
+    SetupRunner.new(
+      config,
+      sysctl_path,
+      runner ?? CommandRunner.system(),
+      lxcfs ?? LxcfsChecker.host()
+    )
+  }
+
+  pub fn step_sysctl(is_10g: Bool = false): StepReport {
+    want = render_sysctl_conf(is_10g)
+    cur = switch fs.read(self.sysctl_path) {
+      case s: String { s }
+      case IoError { "" }
+    }
+    if cur == want {
+      return StepReport {
+        name: "sysctl",
+        status: StepStatus.already_ok,
+        detail: "${self.sysctl_path} already matches desired kernel parameters"
+      }
+    }
+    prev_sysctl: String? = switch fs.read(self.sysctl_path) {
+      case s: String { s }
+      case IoError { nil }
+    }
+    switch atomic_write_file(self.sysctl_path, want, 420) {
+      case err: SailError {
+        return StepReport { name: "sysctl", status: StepStatus.failed, detail: err.message() }
+      }
+      else { }
+    }
+    switch self.runner.run("sysctl", ["-p", self.sysctl_path]) {
+      case out: process.Output {
+        if out.status != 0 {
+          if old = prev_sysctl {
+            _ = atomic_write_file(self.sysctl_path, old, 420)
+          } else {
+            _ = fs.delete(self.sysctl_path)
+          }
+          return StepReport { name: "sysctl", status: StepStatus.failed, detail: out.stderr.strip() }
+        }
+      }
+      case err: SailError {
+        if old = prev_sysctl {
+          _ = atomic_write_file(self.sysctl_path, old, 420)
+        } else {
+          _ = fs.delete(self.sysctl_path)
+        }
+        return StepReport { name: "sysctl", status: StepStatus.failed, detail: err.message() }
+      }
+    }
+    StepReport { name: "sysctl", status: StepStatus.applied, detail: "wrote and applied ${self.sysctl_path}" }
+  }
+
+  pub fn step_lxcfs: StepReport {
+    h = self.lxcfs.check()
+    if h.healthy {
+      return StepReport { name: "lxcfs", status: StepStatus.already_ok, detail: "lxcfs mounted and hooks installed" }
+    }
+    if self.config.mode == AgentMode.local {
+      return StepReport { name: "lxcfs", status: StepStatus.skipped, detail: "optional in local mode (${h.detail})" }
+    }
+    StepReport { name: "lxcfs", status: StepStatus.failed, detail: "lxcfs unhealthy in production mode: ${h.detail}" }
+  }
+
+  pub fn step_lvm_thinpool(create_size_gb: Int = 0): StepReport {
+    if self.config.storage_mode != StorageMode.lvm_thin {
+      return StepReport { name: "lvm_thinpool", status: StepStatus.skipped, detail: "storage mode is dir" }
+    }
+    if create_size_gb < 0 {
+      return StepReport { name: "lvm_thinpool", status: StepStatus.failed, detail: "create_size_gb cannot be negative" }
+    }
+    if !is_valid_lvm_ident(self.config.lvm_vg) || !is_valid_lvm_ident(self.config.lvm_thinpool) {
+      return StepReport {
+        name: "lvm_thinpool",
+        status: StepStatus.failed,
+        detail: "invalid LVM vg or thinpool identifier: '${self.config.lvm_vg}/${self.config.lvm_thinpool}'"
+      }
+    }
+    target = "${self.config.lvm_vg}/${self.config.lvm_thinpool}"
+    chk = switch self.runner.run("lvs", ["--noheadings", "-o", "lv_name", "--", target]) {
+      case out: process.Output { out }
+      case err: SailError {
+        return StepReport { name: "lvm_thinpool", status: StepStatus.failed, detail: err.message() }
+      }
+    }
+    if chk.status == 0 {
+      return StepReport {
+        name: "lvm_thinpool",
+        status: StepStatus.already_ok,
+        detail: "thin-pool '${target}' already exists"
+      }
+    }
+    args: Array(String) = [
+      "-n", self.config.lvm_thinpool,
+      "--type", "thin-pool",
+      "--chunksize", "256k",
+      "-Zn"
+    ]
+    if create_size_gb > 0 {
+      args.push("-L")
+      args.push("${create_size_gb}G")
+    } else {
+      args.push("-l")
+      args.push("100%FREE")
+    }
+    args.push("--")
+    args.push(self.config.lvm_vg)
+
+    cr = switch self.runner.run("lvcreate", args) {
+      case out: process.Output { out }
+      case err: SailError {
+        return StepReport { name: "lvm_thinpool", status: StepStatus.failed, detail: err.message() }
+      }
+    }
+    if cr.status != 0 {
+      return StepReport { name: "lvm_thinpool", status: StepStatus.failed, detail: cr.stderr.strip() }
+    }
+    switch self.runner.run("lvchange", ["--discards", "passdown", "--", target]) {
+      case out: process.Output {
+        if out.status != 0 && !out.stderr.contains("already uses") {
+          return StepReport { name: "lvm_thinpool", status: StepStatus.failed, detail: "lvchange discards failed: ${out.stderr.strip()}" }
+        }
+      }
+      case err: SailError {
+        return StepReport { name: "lvm_thinpool", status: StepStatus.failed, detail: err.message() }
+      }
+    }
+    StepReport { name: "lvm_thinpool", status: StepStatus.applied, detail: "created thin-pool '${target}'" }
+  }
+
+  pub fn step_network: StepReport {
+    nr = NetReconciler.new(self.runner)
+    switch nr.reconcile(self.config.container_subnet, self.config.peer_routes) {
+      case err: SailError {
+        return StepReport { name: "network", status: StepStatus.failed, detail: err.message() }
+      }
+      else {
+        StepReport { name: "network", status: StepStatus.applied, detail: "reconciled ip_forward, NAT, and peer routes" }
+      }
+    }
+  }
+
+  pub fn run_all(is_10g: Bool = false, thinpool_gb: Int = 0): Array(StepReport) {
+    [
+      self.step_sysctl(is_10g),
+      self.step_lxcfs(),
+      self.step_lvm_thinpool(thinpool_gb),
+      self.step_network()
+    ]
+  }
+}

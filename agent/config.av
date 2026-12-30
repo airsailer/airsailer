@@ -1,0 +1,159 @@
+// Configuration for airsailer-agent (supports local dev and production modes).
+
+import std.fs
+import std.json
+import sail_containers { LxcfsPolicy, NetworkMode, StorageMode }
+
+pub enum AgentMode {
+  local
+  production
+}
+
+pub struct PeerRoute {
+  pub subnet_cidr: String
+  pub via_ip: String
+  pub dev: String
+}
+
+pub struct AgentConfig {
+  pub node_id: String = "node-1"
+  pub mode: AgentMode = AgentMode.local
+  pub storage_mode: StorageMode = StorageMode.dir
+  pub network_mode: NetworkMode = NetworkMode.veth_routed
+  pub lxcfs_policy: LxcfsPolicy = LxcfsPolicy.optional
+  pub lxc_base_path: String = "/var/lib/lxc"
+  pub lvm_vg: String = "vg"
+  pub lvm_thinpool: String = "airsailer"
+  pub listen_addr: String = "127.0.0.1:9443"
+  pub auth_token: String = ""
+  pub private_ip: String = "127.0.0.1"
+  pub container_subnet: String = "10.0.0.0/23"
+  pub public_iface: String = "eth0"
+  pub private_iface: String = ""
+  pub reserved_cores: Int = 1
+  pub shared_pool_cores: Int = 2
+  pub shared_overcommit_pct: Int = 100
+  pub reserved_ram_mb: Int = 1024
+  pub nginx_http_dir: String = "/etc/nginx/sites-enabled"
+  pub nginx_stream_dir: String = "/etc/nginx/stream.d"
+  pub certs_dir: String = "/etc/airsailer/certs"
+  pub acme_webroot: String = "/var/lib/airsailer/acme-challenges"
+  pub tls_cert_path: String = ""
+  pub tls_key_path: String = ""
+  pub tls_ca_path: String = ""
+  pub peer_routes: Array(PeerRoute) = []
+
+  pub fn self.local_defaults(node_id: String = "local-1"): AgentConfig {
+    AgentConfig {
+      node_id: node_id,
+      mode: AgentMode.local,
+      storage_mode: StorageMode.dir,
+      network_mode: NetworkMode.veth_routed,
+      lxcfs_policy: LxcfsPolicy.optional,
+      listen_addr: "127.0.0.1:9443",
+      private_ip: "127.0.0.1",
+      container_subnet: "10.0.0.0/23",
+      reserved_cores: 0,
+      shared_pool_cores: 1,
+      reserved_ram_mb: 512
+    }
+  }
+
+  // Defaults to loopback 127.0.0.1:9443 (intended to sit behind host Nginx mTLS on private_ip)
+  // so the agent is never accidentally exposed unauthenticated on a network interface.
+  pub fn self.production_defaults(
+    node_id: String,
+    private_ip: String,
+    public_iface: String,
+    private_iface: String = "",
+    lvm_vg: String = "vg",
+    lvm_thinpool: String = "airsailer"
+  ): AgentConfig {
+    AgentConfig {
+      node_id: node_id,
+      mode: AgentMode.production,
+      storage_mode: StorageMode.lvm_thin,
+      network_mode: NetworkMode.ipvlan_l3s,
+      lxcfs_policy: LxcfsPolicy.required,
+      lvm_vg: lvm_vg,
+      lvm_thinpool: lvm_thinpool,
+      listen_addr: "127.0.0.1:9443",
+      private_ip: private_ip,
+      public_iface: public_iface,
+      private_iface: private_iface,
+      reserved_cores: 1,
+      shared_pool_cores: 2,
+      reserved_ram_mb: 2048
+    }
+  }
+}
+
+pub fn is_loopback_host(host: String): Bool {
+  h = host.strip()
+  h == "127.0.0.1" || h == "localhost" || h == "::1" || h == "[::1]"
+}
+
+pub fn load_agent_config(path: String): AgentConfig | String {
+  text = switch fs.read(path) {
+    case s: String { s }
+    case err: IoError { return "failed to read '${path}': ${err.message()}" }
+  }
+  doc = switch json.Json.parse(text) {
+    case v: json.Json { v }
+    case err: json.JsonError { return "invalid JSON in '${path}': ${err.message}" }
+  }
+  mode_str = doc.str("mode") ?? "local"
+  mode = if mode_str == "production" { AgentMode.production } else { AgentMode.local }
+  stg_str = doc.str("storage_mode") ?? if mode == AgentMode.production { "lvm_thin" } else { "dir" }
+  stg = if stg_str == "lvm_thin" { StorageMode.lvm_thin } else { StorageMode.dir }
+  net_str = doc.str("network_mode") ?? if mode == AgentMode.production { "ipvlan_l3s" } else { "veth_routed" }
+  net = if net_str == "ipvlan_l3s" { NetworkMode.ipvlan_l3s } else { NetworkMode.veth_routed }
+  lxcfs_str = doc.str("lxcfs_policy") ?? if mode == AgentMode.production { "required" } else { "optional" }
+  lxcfs_pol = if lxcfs_str == "required" {
+    LxcfsPolicy.required
+  } else if lxcfs_str == "disabled" {
+    LxcfsPolicy.disabled
+  } else {
+    LxcfsPolicy.optional
+  }
+
+  routes: Array(PeerRoute) = []
+  if r_iter = doc.arr("peer_routes") {
+    for item in r_iter {
+      routes.push(PeerRoute {
+        subnet_cidr: item.str("subnet_cidr") ?? "",
+        via_ip: item.str("via_ip") ?? "",
+        dev: item.str("dev") ?? ""
+      })
+    }
+  }
+
+  AgentConfig {
+    node_id: doc.str("node_id") ?? "node-1",
+    mode: mode,
+    storage_mode: stg,
+    network_mode: net,
+    lxcfs_policy: lxcfs_pol,
+    lxc_base_path: doc.str("lxc_base_path") ?? "/var/lib/lxc",
+    lvm_vg: doc.str("lvm_vg") ?? "vg",
+    lvm_thinpool: doc.str("lvm_thinpool") ?? "airsailer",
+    listen_addr: doc.str("listen_addr") ?? "127.0.0.1:9443",
+    auth_token: doc.str("auth_token") ?? "",
+    private_ip: doc.str("private_ip") ?? "127.0.0.1",
+    container_subnet: doc.str("container_subnet") ?? "10.0.0.0/23",
+    public_iface: doc.str("public_iface") ?? "eth0",
+    private_iface: doc.str("private_iface") ?? "",
+    reserved_cores: doc.int("reserved_cores") ?? 1,
+    shared_pool_cores: doc.int("shared_pool_cores") ?? 2,
+    shared_overcommit_pct: doc.int("shared_overcommit_pct") ?? 100,
+    reserved_ram_mb: doc.int("reserved_ram_mb") ?? 1024,
+    nginx_http_dir: doc.str("nginx_http_dir") ?? "/etc/nginx/sites-enabled",
+    nginx_stream_dir: doc.str("nginx_stream_dir") ?? "/etc/nginx/stream.d",
+    certs_dir: doc.str("certs_dir") ?? "/etc/airsailer/certs",
+    acme_webroot: doc.str("acme_webroot") ?? "/var/lib/airsailer/acme-challenges",
+    tls_cert_path: doc.str("tls_cert_path") ?? "",
+    tls_key_path: doc.str("tls_key_path") ?? "",
+    tls_ca_path: doc.str("tls_ca_path") ?? "",
+    peer_routes: routes
+  }
+}

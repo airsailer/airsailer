@@ -1,0 +1,216 @@
+// airsailer-agent CLI entrypoint: `setup`, `serve`, and `trim`.
+
+import std.http
+import std.process
+import std.sync { Mutex }
+import agent.config { AgentConfig, AgentMode, is_loopback_host, load_agent_config }
+import agent.net_reconciler { NetReconciler }
+import agent.server { AgentService }
+import agent.setup {
+  SetupRunner,
+  StepStatus,
+  WizardPlan,
+  run_setup_wizard,
+  write_agent_config_file,
+  write_agent_nginx_mtls_file
+}
+import sail_containers { SailError }
+
+fn print_usage {
+  puts("airsailer-agent — Airsailer single-node LXC + Nginx agent")
+  puts("")
+  puts("Usage:")
+  puts("  airsailer-agent setup [--interactive] [--mode=local|production] [--10g] [--vg=vg] [--thinpool=airsailer] [--thinpool-gb=0] [--write-config=/etc/airsailer/agent.json] [--write-nginx-mtls=/etc/nginx/sites-enabled/airsailer-agent-mtls.conf]")
+  puts("  airsailer-agent serve [--config=/etc/airsailer/agent.json]")
+  puts("  airsailer-agent trim  [--config=/etc/airsailer/agent.json]")
+}
+
+fn main {
+  args = process.args()
+  if args.size < 2 {
+    print_usage()
+    return
+  }
+  cmd = args[1]
+
+  if cmd == "setup" {
+    interactive = false
+    mode = "local"
+    is_10g = false
+    vg = "vg"
+    thinpool = "airsailer"
+    thinpool_gb = 0
+    write_cfg = ""
+    write_mtls = ""
+    force_cfg = false
+    for i in 2..args.size {
+      a = args[i]
+      if a == "--interactive" || a == "-i" { interactive = true }
+      if a.starts_with("--mode=") { mode = a.slice(7, a.size) }
+      if a == "--10g" { is_10g = true }
+      if a.starts_with("--vg=") { vg = a.slice(5, a.size) }
+      if a.starts_with("--thinpool=") { thinpool = a.slice(11, a.size) }
+      if a.starts_with("--thinpool-gb=") { thinpool_gb = a.slice(14, a.size).to_i() ?? 0 }
+      if a.starts_with("--write-config=") { write_cfg = a.slice(15, a.size) }
+      if a.starts_with("--write-nginx-mtls=") { write_mtls = a.slice(19, a.size) }
+      if a == "--force-config" { force_cfg = true }
+    }
+
+    plan = if interactive {
+      puts("=== Airsailer Interactive Setup Wizard ===")
+      run_setup_wizard((prompt: String): String {
+        print(prompt)
+        switch read_line() {
+          case line: String { line }
+          else { "" }
+        }
+      })
+    } else {
+      c = if mode == "production" {
+        AgentConfig.production_defaults("node-1", "127.0.0.1", "eth0", "", vg, thinpool)
+      } else {
+        AgentConfig.local_defaults("local-1")
+      }
+      WizardPlan { config: c, is_10g: is_10g, thinpool_gb: thinpool_gb }
+    }
+
+    runner = SetupRunner.create(plan.config)
+    reports = runner.run_all(plan.is_10g, plan.thinpool_gb)
+    if write_cfg.size > 0 {
+      reports.push(write_agent_config_file(write_cfg, plan.config, force_cfg))
+    }
+    if write_mtls.size > 0 {
+      reports.push(write_agent_nginx_mtls_file(write_mtls, plan.config.private_ip))
+    }
+    failed = false
+    for r in reports {
+      tag = switch r.status {
+        case already_ok { "[OK]" }
+        case applied { "[APPLIED]" }
+        case skipped { "[SKIP]" }
+        case failed {
+          failed = true
+          "[FAIL]"
+        }
+      }
+      puts("${tag} ${r.name}: ${r.detail}")
+    }
+    if failed {
+      exit(1)
+    }
+    return
+  }
+
+  cfg_path = ""
+  for i in 2..args.size {
+    a = args[i]
+    if a.starts_with("--config=") { cfg_path = a.slice(9, a.size) }
+  }
+  cfg = if cfg_path.size == 0 {
+    AgentConfig.local_defaults()
+  } else {
+    switch load_agent_config(cfg_path) {
+      case c: AgentConfig { c }
+      case err: String {
+        puts("error: failed to load config '${cfg_path}': ${err}")
+        exit(1)
+        return
+      }
+    }
+  }
+
+  if cmd == "trim" {
+    svc = AgentService.new(cfg)
+    n = svc.trim_running_containers()
+    puts("Trimmed ${n} running container(s).")
+    return
+  }
+
+  if cmd == "serve" {
+    if cfg.tls_cert_path.size > 0 || cfg.tls_key_path.size > 0 || cfg.tls_ca_path.size > 0 {
+      puts("error: direct TLS paths configured; terminate mTLS via local Nginx on private_ip and bind agent listen_addr to 127.0.0.1:9443")
+      exit(1)
+    }
+
+    host = "127.0.0.1"
+    port = 9443
+    addr = cfg.listen_addr.strip()
+    if addr.starts_with("[") {
+      if close_b = addr.index_of("]") {
+        host = addr.slice(1, close_b)
+        rest = addr.slice(close_b + 1, addr.size)
+        if rest.starts_with(":") {
+          port = rest.slice(1, rest.size).to_i() ?? 9443
+        }
+      }
+    } else if (addr.index_of(":") ?? -1) == (addr.last_index_of(":") ?? -1) {
+      if colon = addr.index_of(":") {
+        host = addr.slice(0, colon)
+        port = addr.slice(colon + 1, addr.size).to_i() ?? 9443
+      } else if addr.size > 0 {
+        host = addr
+      }
+    } else {
+      // Bare IPv6 literal without port (e.g. "::1").
+      host = addr
+    }
+    if !is_loopback_host(host) {
+      puts("error: refusing to bind plaintext agent on non-loopback host '${host}'; bind 127.0.0.1:9443 and terminate mTLS via local Nginx on private_ip")
+      exit(1)
+    }
+    if cfg.auth_token.size == 0 {
+      puts("error: refusing to start airsailer-agent with empty auth_token; configure auth_token in '${cfg_path}'")
+      exit(1)
+    }
+
+    // Reconcile host routes/NAT idempotently on startup (init-system agnostic).
+    switch NetReconciler.system().reconcile(cfg.container_subnet, cfg.peer_routes) {
+      case err: SailError {
+        puts("network reconciliation failed: ${err.message()}")
+        if cfg.mode == AgentMode.production {
+          exit(1)
+        }
+      }
+      else { }
+    }
+
+    puts("airsailer-agent listening on ${host}:${port} (node=${cfg.node_id})")
+    srv = switch http.listen(port, host) {
+      case s: http.Server { s }
+      case err: http.HttpError {
+        puts("failed to listen: ${err.message}")
+        exit(1)
+        return
+      }
+    }
+    // Scope mutexes by subsystem so slow container creation or fstrim never blocks
+    // /v1/health or Nginx/cert/ACME reconciliation across worker threads.
+    nginx_gate = Mutex(Int).new(0)
+    container_gate = Mutex(Int).new(0)
+    _ = srv.fallback((req: http.Request): http.Response {
+      p = req.path
+      run_req = (): http.Response {
+        req_cfg = if cfg_path.size > 0 {
+          switch load_agent_config(cfg_path) {
+            case c: AgentConfig { c }
+            case String { return http.Response.json("{\"error\":\"agent config reload failed\"}", 500) }
+          }
+        } else {
+          cfg
+        }
+        AgentService.new(req_cfg).handle_request(req)
+      }
+      if p.starts_with("/v1/proxies") || p.starts_with("/v1/certs") || p.starts_with("/v1/acme") {
+        return nginx_gate.with((_g): http.Response { run_req() })
+      }
+      if p.starts_with("/v1/containers") {
+        return container_gate.with((_g): http.Response { run_req() })
+      }
+      run_req()
+    })
+    srv.serve()
+    return
+  }
+
+  print_usage()
+}

@@ -1,0 +1,6 @@
+deps/
+*.db
+*.db-shm
+*.db-wal
+*.bin
+/tmp/

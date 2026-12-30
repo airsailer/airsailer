@@ -1,0 +1,12 @@
+// Embedded Admin Web UI compiled directly into the airsailer-control binary.
+
+const dashboard_html = embed_string("../ui/index.html")
+const dashboard_js = embed_string("../ui/app.js")
+
+pub fn render_dashboard_html: String {
+  dashboard_html
+}
+
+pub fn render_dashboard_js: String {
+  dashboard_js
+}

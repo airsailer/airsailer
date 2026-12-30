@@ -1,0 +1,310 @@
+import control.crypto {
+  ControlError,
+  base32_decode,
+  base32_encode,
+  decrypt_secret,
+  encrypt_secret,
+  hash_password,
+  totp_code,
+  totp_verify,
+  verify_password
+}
+import control.db { ControlDb, NodeRow, ProjectRow, UserRow }
+import control.tls_engine {
+  CertBundle,
+  generate_self_signed,
+  import_origin_certificate,
+  is_valid_cert_domain,
+  select_http01_target_nodes
+}
+import std.fs
+import std.testing
+
+fn main {
+  t = testing.Test.new()
+
+  t.test("crypto: AES-256-GCM round-trip, tamper rejection, bcrypt, and RFC 6238 TOTP", () {
+    key32 = "0123456789abcdef0123456789abcdef".bytes
+    enc = switch encrypt_secret(key32, "-----BEGIN PRIVATE KEY-----secret") {
+      case s: String { s }
+      case err: ControlError {
+        t.fail(err.message())
+        return nil
+      }
+    }
+    t.check(enc.starts_with("v1:"), "v1 prefix")
+    dec = switch decrypt_secret(key32, enc) {
+      case s: String { s }
+      case err: ControlError {
+        t.fail(err.message())
+        return nil
+      }
+    }
+    t.check_eq(dec, "-----BEGIN PRIVATE KEY-----secret", "gcm round-trip")
+
+    // Wrong key must fail authentication tag
+    wrong_key = "ffffffffffffffffffffffffffffffff".bytes
+    switch decrypt_secret(wrong_key, enc) {
+      case ControlError { t.check(true, "wrong key rejected") }
+      case String { t.fail("must reject wrong key") }
+    }
+
+    // bcrypt
+    h = switch hash_password("SuperSecret123!") {
+      case s: String { s }
+      case err: ControlError {
+        t.fail(err.message())
+        return nil
+      }
+    }
+    t.check(verify_password("SuperSecret123!", h), "bcrypt verify ok")
+    t.check(!verify_password("WrongPassword", h), "bcrypt reject wrong")
+
+    // Base32 + TOTP (RFC 6238 SHA1 vector: secret "12345678901234567890", T=59s -> 287082)
+    b32 = base32_encode("12345678901234567890".bytes)
+    t.check_eq(b32, "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", "base32 encode")
+    raw_sec = switch base32_decode(b32) {
+      case b: Bytes { b }
+      case err: ControlError {
+        t.fail(err.message())
+        return nil
+      }
+    }
+    code = totp_code(raw_sec, 59, 30)
+    t.check_eq(code, "287082", "RFC 6238 TOTP vector")
+    t.check(totp_verify(raw_sec, "287082", 59, 1), "totp verify exact")
+    t.check(totp_verify(raw_sec, "287082", 89, 1), "totp verify +1 step window")
+    t.check(!totp_verify(raw_sec, "000000", 59, 1), "totp reject wrong code")
+    nil
+  })
+
+  t.test("db: multi-tenant-ready schema, transparent default project, super_admin invariants, IP conflict", () {
+    db_path = "/tmp/airsailer-ctrl-test-${now_ms()}.db"
+    cdb = switch ControlDb.open(db_path) {
+      case d: ControlDb { d }
+      case err: ControlError {
+        t.fail(err.message())
+        return nil
+      }
+    }
+
+    // Create initial super_admin -> automatically creates Personal Account + Default Project
+    sa1 = switch cdb.create_user("root@airsailer.io", "RootPass123!", "super_admin") {
+      case u: UserRow { u }
+      case err: ControlError {
+        t.fail(err.message())
+        cdb.close()
+        return nil
+      }
+    }
+    projects = switch cdb.list_projects_for_user(sa1.id) {
+      case ps: Array(ProjectRow) { ps }
+      case err: ControlError {
+        t.fail(err.message())
+        cdb.close()
+        return nil
+      }
+    }
+    t.check_eq(projects.size, 1, "1 default project created")
+    t.check(projects[0].is_default, "project is_default")
+    t.check_eq(projects[0].name, "default", "project named default")
+
+    // Last super_admin cannot delete itself
+    switch cdb.delete_user(sa1.id, sa1.id) {
+      case err: ControlError { t.check(err.message().contains("last remaining"), "last super_admin protected") }
+      else { t.fail("must block deleting last super_admin") }
+    }
+
+    // Secondary admin cannot delete super_admin
+    adm = switch cdb.create_user("ops@airsailer.io", "OpsPass123!", "admin") {
+      case u: UserRow { u }
+      case err: ControlError {
+        t.fail(err.message())
+        cdb.close()
+        return nil
+      }
+    }
+    switch cdb.delete_user(adm.id, sa1.id) {
+      case err: ControlError { t.check(err.message().contains("admin cannot delete"), "admin cannot delete super_admin") }
+      else { t.fail("admin must not delete super_admin") }
+    }
+
+    // CLI reset-superadmin creates a 2nd super_admin, after which sa1 can be deleted
+    sa2 = switch cdb.reset_superadmin("recovery@airsailer.io", "Recovery123!") {
+      case u: UserRow { u }
+      case err: ControlError {
+        t.fail(err.message())
+        cdb.close()
+        return nil
+      }
+    }
+    t.check_eq(sa2.role, "super_admin", "recovery created super_admin")
+    switch cdb.delete_user(sa2.id, sa1.id) {
+      case err: ControlError { t.fail(err.message()) }
+      else { t.check(true, "second super_admin can delete first") }
+    }
+
+    // Node registration + IP conflict validation
+    node = switch cdb.register_node("wing1", "10.10.0.1", "147.135.39.208", "https://10.10.0.1:9443", "10.0.0.0/23") {
+      case n: NodeRow { n }
+      case err: ControlError {
+        t.fail(err.message())
+        cdb.close()
+        return nil
+      }
+    }
+    sa2_projects = switch cdb.list_projects_for_user(sa2.id) {
+      case ps: Array(ProjectRow) { ps }
+      case err: ControlError {
+        t.fail(err.message())
+        cdb.close()
+        return nil
+      }
+    }
+    _ = switch cdb.record_container(sa2_projects[0].id, node.id, "vdb-api-1", "debian", "trixie", 2, 2000, false, 2048, 20, "10.0.0.10") {
+      case s: String { s }
+      case err: ControlError {
+        t.fail(err.message())
+        cdb.close()
+        return nil
+      }
+    }
+    switch cdb.record_container(sa2_projects[0].id, node.id, "vdb-api-2", "debian", "trixie", 2, 2000, false, 2048, 20, "10.0.0.10") {
+      case err: ControlError { t.check(err.message().contains("already assigned"), "duplicate IP rejected") }
+      case String { t.fail("must reject duplicate container IP") }
+    }
+
+    cdb.close()
+    _ = fs.delete(db_path)
+    _ = fs.delete("${db_path}-wal")
+    _ = fs.delete("${db_path}-shm")
+    nil
+  })
+
+  t.test("tls_engine: origin import, self-signed ECDSA generation, targeted HTTP-01 nodes", () {
+    key32 = "0123456789abcdef0123456789abcdef".bytes
+    // Origin import validation
+    switch import_origin_certificate(key32, "not-a-cert", "not-a-key") {
+      case ControlError { t.check(true, "invalid PEM rejected") }
+      case CertBundle { t.fail("must reject invalid PEM") }
+    }
+    orig = switch import_origin_certificate(
+      key32,
+      "-----BEGIN CERTIFICATE-----\nFAKE\n-----END CERTIFICATE-----\n",
+      "-----BEGIN PRIVATE KEY-----\nSECRET\n-----END PRIVATE KEY-----\n"
+    ) {
+      case b: CertBundle { b }
+      case err: ControlError {
+        t.fail(err.message())
+        return nil
+      }
+    }
+    t.check(orig.privkey_enc.starts_with("v1:"), "origin key encrypted at rest")
+
+    // Self-signed ECDSA P-256 via openssl
+    ss = switch generate_self_signed(key32, "staging.vaideblack.com.br", 30) {
+      case b: CertBundle { b }
+      case err: ControlError {
+        t.fail(err.message())
+        return nil
+      }
+    }
+    t.check(ss.fullchain_pem.contains("-----BEGIN CERTIFICATE-----"), "self-signed cert valid PEM")
+    t.check(ss.privkey_enc.starts_with("v1:"), "self-signed key encrypted at rest")
+
+    // Targeted multi-node ACME HTTP-01 selection (deduplicated, only nodes hosting the domain)
+    targets = select_http01_target_nodes(["node-1", "node-2", "node-1"])
+    t.check_eq(targets.size, 2, "2 unique target nodes")
+    t.check_eq(targets[0], "node-1", "target 0")
+    t.check_eq(targets[1], "node-2", "target 1")
+
+    // Security regressions: OpenSSL SAN injection, invalid days, empty Base32, empty TOTP secret
+    switch generate_self_signed(key32, "a.example.com,DNS:*.internal.local,IP:127.0.0.1", 30) {
+      case ControlError { t.check(true, "OpenSSL SAN injection rejected") }
+      case CertBundle { t.fail("must reject comma/SAN injection in domain") }
+    }
+    switch generate_self_signed(key32, "valid.example.com", 0) {
+      case ControlError { t.check(true, "zero days rejected") }
+      case CertBundle { t.fail("must reject days <= 0") }
+    }
+    switch base32_decode("====") {
+      case ControlError { t.check(true, "padding-only base32 rejected") }
+      case Bytes { t.fail("must reject empty/padding-only base32") }
+    }
+    t.check(!totp_verify("".bytes, "000000", 59, 1), "empty TOTP secret rejected")
+
+    // Additional crypto & tls_engine edge cases
+    switch hash_password("short") {
+      case ControlError { t.check(true, "short password rejected") }
+      case String { t.fail("short password must fail") }
+    }
+    switch decrypt_secret(key32, "bad-prefix") {
+      case ControlError { t.check(true, "bad enc prefix rejected") }
+      case String { t.fail("bad prefix must fail") }
+    }
+    switch decrypt_secret(key32, "v1:zz") {
+      case ControlError { t.check(true, "bad hex rejected") }
+      case String { t.fail("bad hex must fail") }
+    }
+    switch base32_decode("jbsw-y3dp") {
+      case bs: Bytes { t.check(bs.size > 0, "lowercase+hyphen base32 decoded") }
+      case err: ControlError { t.fail(err.message()) }
+    }
+    switch base32_decode("AB=C") {
+      case ControlError { t.check(true, "char after base32 padding rejected") }
+      case Bytes { t.fail("post-padding char must fail") }
+    }
+    switch base32_decode("!!!invalid!!!") {
+      case ControlError { t.check(true, "invalid base32 char rejected") }
+      case Bytes { t.fail("invalid base32 char must fail") }
+    }
+    t.check(is_valid_cert_domain("*.example.com"), "wildcard cert domain valid")
+    t.check(!is_valid_cert_domain(""), "empty cert domain rejected")
+    t.check(!is_valid_cert_domain(".leading.com"), "leading dot rejected")
+    t.check(!is_valid_cert_domain("-bad.example.com"), "leading hyphen rejected")
+    switch generate_self_signed(key32, "valid.example.com", 4000) {
+      case ControlError { t.check(true, "days > 3650 rejected") }
+      case CertBundle { t.fail("days > 3650 must fail") }
+    }
+    switch import_origin_certificate(key32, "-----BEGIN CERTIFICATE-----\nX\n-----END CERTIFICATE-----\n", "not-a-key") {
+      case ControlError { t.check(true, "invalid private key PEM rejected") }
+      case CertBundle { t.fail("invalid key PEM must fail") }
+    }
+
+    // RFC 4648 base32 non-multiple lengths, boundary chars, -1 TOTP window, cert domain boundaries
+    t.check_eq(base32_encode("f".bytes), "MY", "base32 1-byte remainder")
+    t.check_eq(base32_encode("fo".bytes), "MZXQ", "base32 2-byte remainder")
+    t.check_eq(base32_encode("foo".bytes), "MZXW6", "base32 3-byte remainder")
+    switch base32_decode("AZ az 27") {
+      case bs: Bytes { t.check(bs.size > 0, "base32 boundary chars AZaz27 decoded") }
+      case err: ControlError { t.fail(err.message()) }
+    }
+    raw_rfc = switch base32_decode("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ") {
+      case bs: Bytes { bs }
+      case ControlError { "".bytes }
+    }
+    t.check(totp_verify(raw_rfc, "287082", 29, 1), "totp verify -1 step window")
+    t.check(is_valid_cert_domain("a0-z9.A0-Z9.example.com"), "cert domain boundary chars valid")
+    t.check(!is_valid_cert_domain("bad-.example.com"), "cert domain trailing hyphen rejected")
+
+    // Certificate private key AES-256-GCM AAD binds ciphertext to its owning project
+    cert_pem = "-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----\n"
+    key_pem = "-----BEGIN PRIVATE KEY-----\nTESTKEY\n-----END PRIVATE KEY-----\n"
+    switch import_origin_certificate(key32, cert_pem, key_pem, "cert:prj_alpha") {
+      case b: CertBundle {
+        switch decrypt_secret(key32, b.privkey_enc, "cert:prj_alpha") {
+          case plain: String { t.check_eq(plain, key_pem, "cert key decrypts with matching project AAD") }
+          case err: ControlError { t.fail(err.message()) }
+        }
+        switch decrypt_secret(key32, b.privkey_enc, "cert:prj_beta") {
+          case ControlError { t.check(true, "cert key rejected with mismatched project AAD") }
+          case String { t.fail("mismatched project AAD must fail decryption") }
+        }
+      }
+      case err: ControlError { t.fail(err.message()) }
+    }
+    nil
+  })
+
+  _ = t.finish()
+}

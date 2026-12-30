@@ -1,0 +1,135 @@
+// airsailer-control CLI entrypoint: `serve` and `reset-superadmin`.
+
+import std.http
+import std.process
+import control.agent_client { AgentClient }
+import control.api { ControlApi }
+import control.crypto { ControlError, derive_master_key }
+import control.db { ControlDb, UserRow }
+
+fn print_usage {
+  puts("airsailer-control — Airsailer multi-node control plane")
+  puts("")
+  puts("Usage:")
+  puts("  airsailer-control serve [--host=127.0.0.1] [--port=8080] [--db=/var/lib/airsailer/control.db]")
+  puts("  airsailer-control reset-superadmin --email=ADMIN_EMAIL [--password=NEW_PASS | env AIRSAILER_SUPERADMIN_PASSWORD] [--db=/var/lib/airsailer/control.db]")
+  puts("")
+  puts("Environment:")
+  puts("  AIRSAILER_MASTER_KEY    Secret passphrase used to derive the 32-byte AES-256-GCM key at rest")
+  puts("  AIRSAILER_AGENT_TOKEN   Bearer token sent when calling airsailer-agent nodes")
+}
+
+fn is_loopback(h: String): Bool {
+  s = h.strip()
+  s == "127.0.0.1" || s == "localhost" || s == "::1" || s == "[::1]"
+}
+
+fn restrict_db_permissions(db_path: String) {
+  _ = process.output("chmod", ["600", "--", db_path])
+  _ = process.output("chmod", ["600", "--", "${db_path}-wal"])
+  _ = process.output("chmod", ["600", "--", "${db_path}-shm"])
+}
+
+fn main {
+  args = process.args()
+  if args.size < 2 {
+    print_usage()
+    return
+  }
+  cmd = args[1]
+
+  db_path = "/var/lib/airsailer/control.db"
+  host = "127.0.0.1"
+  port = 8080
+  email = ""
+  password = ""
+
+  for i in 2..args.size {
+    a = args[i]
+    if a.starts_with("--db=") { db_path = a.slice(5, a.size) }
+    if a.starts_with("--host=") { host = a.slice(7, a.size) }
+    if a.starts_with("--port=") { port = a.slice(7, a.size).to_i() ?? 8080 }
+    if a.starts_with("--email=") { email = a.slice(8, a.size) }
+    if a.starts_with("--password=") { password = a.slice(11, a.size) }
+  }
+
+  if cmd == "reset-superadmin" {
+    if password.size == 0 {
+      password = process.env("AIRSAILER_SUPERADMIN_PASSWORD") ?? ""
+    }
+    if email.size == 0 || password.size == 0 {
+      puts("error: --email and password (--password or AIRSAILER_SUPERADMIN_PASSWORD) are required")
+      exit(1)
+    }
+    cdb = switch ControlDb.open(db_path) {
+      case d: ControlDb { d }
+      case err: ControlError {
+        puts("error: ${err.message()}")
+        exit(1)
+        return
+      }
+    }
+    defer cdb.close()
+    restrict_db_permissions(db_path)
+    switch cdb.reset_superadmin(email, password) {
+      case u: UserRow {
+        puts("super_admin ready: id=${u.id} email=${u.email} (TOTP reset)")
+      }
+      case err: ControlError {
+        puts("error: ${err.message()}")
+        exit(1)
+      }
+    }
+    return
+  }
+
+  if cmd == "serve" {
+    master_key = process.env("AIRSAILER_MASTER_KEY") ?? ""
+    if master_key.size < 16 {
+      puts("error: AIRSAILER_MASTER_KEY must be set (at least 16 characters) to encrypt secrets at rest")
+      exit(1)
+    }
+    agent_token = process.env("AIRSAILER_AGENT_TOKEN") ?? ""
+    key32 = switch derive_master_key(master_key) {
+      case k: Bytes { k }
+      case err: ControlError {
+        puts("error: ${err.message()}")
+        exit(1)
+        return
+      }
+    }
+
+    // Initialize schema once on startup and restrict database file permissions to 0600.
+    switch ControlDb.open(db_path, true) {
+      case d: ControlDb { d.close() }
+      case err: ControlError {
+        puts("failed to initialize database '${db_path}': ${err.message()}")
+        exit(1)
+      }
+    }
+    restrict_db_permissions(db_path)
+
+    if !is_loopback(host) {
+      puts("warning: binding plaintext HTTP control plane on non-loopback host '${host}'; terminate TLS via reverse proxy")
+    }
+    puts("airsailer-control listening on http://${host}:${port} (db=${db_path})")
+    srv = switch http.listen(port, host) {
+      case s: http.Server { s }
+      case err: http.HttpError {
+        puts("failed to listen: ${err.message}")
+        exit(1)
+        return
+      }
+    }
+    // Per-request SQLite WAL connections with busy_timeout=5000 + BEGIN IMMEDIATE
+    // allow concurrent requests without blocking /health or UI behind slow agent fan-outs.
+    _ = srv.fallback((req: http.Request): http.Response {
+      api = ControlApi.new(db_path, key32, agent_token, AgentClient.http_client())
+      api.handle(req)
+    })
+    srv.serve()
+    return
+  }
+
+  print_usage()
+}
