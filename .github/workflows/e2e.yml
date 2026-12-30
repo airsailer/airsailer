@@ -1,0 +1,72 @@
+name: Airsailer Live E2E (LXC 7.0, LXCFS 7.0, LVM Thin-Pool & Nginx)
+
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [labeled, synchronize, opened, reopened]
+
+permissions:
+  contents: read
+
+env:
+  AVANT_VERSION: "v0.88.0"
+
+jobs:
+  e2e-live:
+    if: >
+      github.event_name == 'workflow_dispatch' ||
+      github.event.label.name == 'run-e2e' ||
+      contains(github.event.pull_request.labels.*.name, 'run-e2e')
+
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system dependencies & LXC 7.0 + LXCFS 7.0
+        run: |
+          curl -fsSL https://repo.airsailer.io/airsailer-archive-keyring.asc | sudo gpg --dearmor -o /usr/share/keyrings/airsailer-archive-keyring.gpg
+          echo "deb [arch=amd64 signed-by=/usr/share/keyrings/airsailer-archive-keyring.gpg] https://repo.airsailer.io $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/airsailer.list > /dev/null
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            build-essential pkg-config libssl-dev libsqlite3-dev \
+            lxc lxc-templates lxcfs lvm2 thin-provisioning-tools fuse3 uidmap nginx python3
+          sudo systemctl enable --now lxcfs nginx
+
+      - name: Install Avant
+        run: |
+          curl -fsSL "https://github.com/avant-lang/avant/releases/download/${AVANT_VERSION}/avant-${AVANT_VERSION}-linux-x86_64.tar.gz" -o /tmp/avant.tar.gz
+          mkdir -p /tmp/avant
+          tar -xzf /tmp/avant.tar.gz -C /tmp/avant --strip-components=1
+          echo "/tmp/avant/bin" >> "$GITHUB_PATH"
+
+      - name: Setup LVM Loop Thin-Pool (vg/airsailer)
+        run: |
+          truncate -s 16G /tmp/lvm_disk.img
+          LOOP=$(sudo losetup -f --show /tmp/lvm_disk.img)
+          sudo pvcreate "$LOOP"
+          sudo vgcreate vg "$LOOP"
+          sudo lvcreate -n airsailer -l 100%FREE --type thin-pool --chunksize 256k -Zn vg
+          sudo lvchange --discards passdown vg/airsailer || true
+
+      - name: Build airsailer-agent and airsailer-control
+        run: |
+          avant fetch
+          avant compile agent/main.av /tmp/airsailer-agent-e2e --release --cpu=baseline
+          avant compile control/main.av /tmp/airsailer-control-e2e --release --cpu=baseline
+
+      - name: Run Live E2E Suite
+        run: |
+          sudo /tmp/airsailer-agent-e2e setup --mode=production --vg=vg --thinpool=airsailer --write-config=/tmp/airsailer-agent-e2e.json --force-config
+          sudo python3 tests/e2e_live.py \
+            --agent-bin=/tmp/airsailer-agent-e2e \
+            --control-bin=/tmp/airsailer-control-e2e \
+            --agent-cfg=/tmp/airsailer-agent-e2e.json \
+            --control-db=/tmp/airsailer-control-e2e.db
+
+      - name: Dump Diagnostics on Failure
+        if: failure()
+        run: |
+          sudo lvs -a || true
+          sudo lxc-ls -f || true
+          sudo nginx -t || true
+          sudo tail -50 /tmp/airsailer-e2e-agent.log /tmp/airsailer-e2e-control.log 2>/dev/null || true

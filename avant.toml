@@ -3,8 +3,7 @@ name = "airsailer"
 version = "0.1.0"
 
 [dependencies]
-sail_containers = { git = "../sail-containers", branch = "avant-rewrite" }
-alumna = { git = "../avant-alumna", branch = "master" }
+sail_containers = { git = "https://github.com/airsailer/sail-containers.git", branch = "master" }
 
 [link]
 sail_containers = "source"

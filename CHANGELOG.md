@@ -1,0 +1,12 @@
+# Airsailer changelog
+
+## 0.1.0 - 2026-12-30
+
+### Added
+* **agent:** Initial release of `airsailer-agent` — single-node LXC + Nginx agent supporting both local development (`dir` + `veth-routed`) and production (`lvm_thin` + `ipvlan_l3s` + required LXCFS) modes, with Bearer token authentication, container lifecycle/stats/resize APIs, host telemetry, and container `fstrim`.
+* **setup wizard:** Added `airsailer-agent setup` with both non-interactive flags and an interactive wizard (`--interactive` / `-i`) supporting Quick Local, Quick Production, and Custom setup paths, plus idempotent config writers (`--write-config`, `--write-nginx-mtls`, `--force-config`) that auto-generate 256-bit auth tokens with `0600` permissions.
+* **networking & nginx:** Added `NetReconciler` (idempotent kernel `sysctl`, `ip_forward`, NAT, and peer routes) and `NginxReconciler` (same-host-first HA upstreams, namespaced `$airsailer_connection_upgrade` WebSocket map, targeted ACME HTTP-01 challenge webroot, TLS cert sync, and atomic `nginx -t` validation with rollback on failure).
+* **control plane:** Initial release of `airsailer-control` — multi-node REST API and SQLite WAL persistence layer (`users`, `accounts`, transparent default `projects`, `sessions`, `nodes`, `containers`, `certificates`, `proxies`, `audit_log`) with `BEGIN IMMEDIATE` transactions, AES-256-GCM secret encryption at rest, bcrypt password hashing, RFC 6238 TOTP 2FA with replay protection and session rotation, strict multi-tenant project isolation, RBAC (`super_admin`, `admin`, `user`), and `reset-superadmin` recovery CLI.
+* **tls & acme:** Added self-signed and imported origin certificate management, targeted multi-node ACME HTTP-01 challenge orchestration, and Cloudflare DNS-01 TXT client.
+* **admin web ui:** Added embedded single-binary Admin Web UI (`ui/index.html`) with strict security headers (`X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, CSP) and interactive modals for node registration, container provisioning (with `0.25` / `2x0.25` shared and `1/2/4` exclusive CPU plans), HA proxy creation, TLS certificates, users, projects, and TOTP 2FA enrollment.
+* **ci & e2e:** Added GitHub Actions CI (`ci.yml` + `e2e.yml`) running format/typecheck, separate unit, API/integration, and combined coverage reports (`lcov.info`), mutation testing (`avant test --mutate`), release binary builds, and live E2E verification (`tests/e2e_live.py`) against LXC 7.0, LXCFS 7.0, LVM thin-pools, and Nginx.

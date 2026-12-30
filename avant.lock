@@ -3,10 +3,5 @@ version = 1
 
 [[package]]
 name = "sail_containers"
-source = "git+../sail-containers#ed9d66566ed49e61c375c088eb55868671fcacfe"
-rev = "avant-rewrite"
-
-[[package]]
-name = "alumna"
-source = "git+../avant-alumna#9ac9656b8abd22da8f7579d049824512b01f9b47"
+source = "git+https://github.com/airsailer/sail-containers.git#4d05a3b6b1d5bf933d621c751aa4a8577e02c081"
 rev = "master"

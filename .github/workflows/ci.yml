@@ -1,0 +1,136 @@
+name: Airsailer CI
+
+on:
+  pull_request:
+    branches:
+      - master
+  push:
+    branches:
+      - master
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  AVANT_VERSION: "v0.88.0"
+
+jobs:
+  test-coverage-and-build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential pkg-config libssl-dev libsqlite3-dev
+
+      - name: Install Avant
+        run: |
+          curl -fsSL "https://github.com/avant-lang/avant/releases/download/${AVANT_VERSION}/avant-${AVANT_VERSION}-linux-x86_64.tar.gz" -o /tmp/avant.tar.gz
+          mkdir -p /tmp/avant
+          tar -xzf /tmp/avant.tar.gz -C /tmp/avant --strip-components=1
+          echo "/tmp/avant/bin" >> "$GITHUB_PATH"
+          /tmp/avant/bin/avant version
+
+      - name: Fetch dependencies
+        run: avant fetch
+
+      - name: Format & typecheck
+        run: |
+          avant format --check agent control tests
+          avant check agent/main.av control/main.av
+
+      - name: Unit tests coverage (agent + control)
+        run: |
+          avant test --coverage --coverage-full-lines tests/test_agent.av tests/test_control.av | tee /tmp/cov-unit.txt
+          cp coverage/lcov.info /tmp/lcov-unit.info
+          {
+            echo "## Airsailer — Unit Test Coverage"
+            echo '```'
+            grep -A 40 "^---" /tmp/cov-unit.txt || tail -30 /tmp/cov-unit.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Integration & API tests coverage
+        run: |
+          avant test --coverage --coverage-full-lines tests/test_control_api.av | tee /tmp/cov-api.txt
+          cp coverage/lcov.info /tmp/lcov-api.info
+          {
+            echo "## Airsailer — Integration & API Test Coverage"
+            echo '```'
+            grep -A 40 "^---" /tmp/cov-api.txt || tail -30 /tmp/cov-api.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Combined full-suite coverage
+        run: |
+          avant test --coverage --coverage-full-lines | tee /tmp/cov-combined.txt
+          {
+            echo "## Airsailer — Combined Test Coverage"
+            echo '```'
+            grep -A 40 "^---" /tmp/cov-combined.txt || tail -30 /tmp/cov-combined.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Compile release binaries (baseline x86-64)
+        run: |
+          avant compile agent/main.av /tmp/airsailer-agent --release --cpu=baseline
+          avant compile control/main.av /tmp/airsailer-control --release --cpu=baseline
+          ls -lh /tmp/airsailer-agent /tmp/airsailer-control
+
+      - name: Upload coverage artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: airsailer-coverage
+          path: |
+            coverage/lcov.info
+            /tmp/lcov-unit.info
+            /tmp/lcov-api.info
+            /tmp/cov-unit.txt
+            /tmp/cov-api.txt
+            /tmp/cov-combined.txt
+
+  mutation-testing:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential pkg-config libssl-dev libsqlite3-dev
+
+      - name: Install Avant
+        run: |
+          curl -fsSL "https://github.com/avant-lang/avant/releases/download/${AVANT_VERSION}/avant-${AVANT_VERSION}-linux-x86_64.tar.gz" -o /tmp/avant.tar.gz
+          mkdir -p /tmp/avant
+          tar -xzf /tmp/avant.tar.gz -C /tmp/avant --strip-components=1
+          echo "/tmp/avant/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch dependencies
+        run: avant fetch
+
+      - name: Run mutation testing
+        run: |
+          avant test --mutate | tee /tmp/mutation-report.txt
+          {
+            echo "## Airsailer — Mutation Testing"
+            echo '```'
+            grep -E "^(mutate |Mutation score:)" /tmp/mutation-report.txt || head -20 /tmp/mutation-report.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload mutation testing report
+        uses: actions/upload-artifact@v4
+        with:
+          name: airsailer-mutation-report
+          path: /tmp/mutation-report.txt
