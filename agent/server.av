@@ -401,7 +401,7 @@ pub class AgentService {
       delta_mb = ram_mb - old_mb
       if delta_mb > 0 {
         hs = self.sail.host_status()
-        avail_mb = hs.capacity.total_ram_mb - hs.capacity.used_ram_mb
+        avail_mb = hs.capacity.total_ram_mb - hs.capacity.reserved_ram_mb - hs.capacity.used_ram_mb
         if delta_mb > avail_mb {
           return json_err(400, "insufficient host RAM for resize (need +${delta_mb}M, available ${avail_mb}M)")
         }
@@ -469,7 +469,7 @@ pub class AgentService {
     }
     mem_str = src_ed.get("lxc.cgroup2.memory.max") ?? "512M"
     ram_mb = if mem_str.ends_with("M") { mem_str.slice(0, mem_str.size - 1).to_i() ?? 512 } else { 512 }
-    alloc = switch self.sail.resources.allocate(target, CpuSpec.shared(250, 1), ram_mb) {
+    alloc = switch self.sail.resources.allocate(target, CpuSpec.shared(1, 250), ram_mb) {
       case a: Allocation { a }
       case err: SailError { return json_err(400, "insufficient resources for clone: ${err.message()}") }
     }
