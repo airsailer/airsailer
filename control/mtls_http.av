@@ -1,0 +1,231 @@
+// Native HTTP/1.1 client over std.tls with full mutual TLS (client_cert + client_key + ca_file).
+// Used by airsailer-control when calling joined airsailer-agent nodes on port 9443,
+// and by `airsailer-agent join` when calling the ephemeral join port 9444 with CA pinning.
+
+import std.time
+import std.tls
+import control.crypto { ControlError }
+
+pub struct MtlsHttpReply {
+  pub status: Int
+  pub body: String
+}
+
+struct MtlsUrl {
+  host: String
+  port: Int
+  path: String
+}
+
+fn has_ctl_or_space(s: String): Bool {
+  bs = s.bytes
+  for i in 0..bs.size {
+    b = bs[i]
+    if b <= 32 || b == 127 { return true }
+  }
+  false
+}
+
+fn has_crlf_or_ctl(s: String): Bool {
+  bs = s.bytes
+  for i in 0..bs.size {
+    b = bs[i]
+    if b < 32 || b == 127 { return true }
+  }
+  false
+}
+
+fn to_lower_ascii(s: String): String {
+  buf = Buf.new()
+  bs = s.bytes
+  for i in 0..bs.size {
+    b = bs[i]
+    if b >= 65 && b <= 90 {
+      buf.push_byte(b + 32)
+    } else {
+      buf.push_byte(b)
+    }
+  }
+  buf.to_s()
+}
+
+fn parse_https_url(url: String): MtlsUrl | ControlError {
+  if !url.starts_with("https://") {
+    return ControlError.new_err("mTLS client requires https:// URL, got '${url}'")
+  }
+  rest = url.slice(8, url.size)
+  slash = rest.index_of("/") ?? rest.size
+  authority = rest.slice(0, slash)
+  path = if slash < rest.size { rest.slice(slash, rest.size) } else { "/" }
+  if authority.size == 0 || has_ctl_or_space(authority) || has_ctl_or_space(path) {
+    return ControlError.new_err("malformed https URL '${url}'")
+  }
+
+  host = ""
+  port = 443
+  if authority.starts_with("[") {
+    cb = switch authority.index_of("]") {
+      case i: Int { i }
+      case nil { return ControlError.new_err("malformed IPv6 host in '${url}'") }
+    }
+    host = authority.slice(1, cb)
+    after = authority.slice(cb + 1, authority.size)
+    if after.size > 0 {
+      if !after.starts_with(":") { return ControlError.new_err("malformed authority in '${url}'") }
+      port = after.slice(1, after.size).to_i() ?? 0
+    }
+  } else if col = authority.index_of(":") {
+    host = authority.slice(0, col)
+    port = authority.slice(col + 1, authority.size).to_i() ?? 0
+  } else {
+    host = authority
+  }
+  if host.size == 0 || has_ctl_or_space(host) || port < 1 || port > 65535 {
+    return ControlError.new_err("invalid host or port in '${url}'")
+  }
+  MtlsUrl { host: host, port: port, path: path }
+}
+
+fn find_crlf2(raw: Bytes): Int? {
+  if raw.size < 4 { return nil }
+  for i in 0..(raw.size - 3) {
+    if raw[i] == 13 && raw[i + 1] == 10 && raw[i + 2] == 13 && raw[i + 3] == 10 {
+      return i
+    }
+  }
+  nil
+}
+
+// Performs an HTTP/1.1 request over a verified TLS (or mTLS) connection with strict
+// header validation, total deadline enforcement, response size cap, and framing checks.
+pub fn mtls_http_request(
+  method: String,
+  url: String,
+  body: String,
+  bearer_token: String,
+  ca_file: String,
+  client_cert: String = "",
+  client_key: String = "",
+  timeout_ms: Int = 15000,
+  max_response: Int = 4194304
+): MtlsHttpReply | ControlError {
+  if method.size == 0 || has_ctl_or_space(method) {
+    return ControlError.new_err("invalid HTTP method '${method}'")
+  }
+  if bearer_token.size > 0 && has_crlf_or_ctl(bearer_token) {
+    return ControlError.new_err("invalid control character in bearer_token")
+  }
+  u = parse_https_url(url)?
+  if ca_file.size == 0 {
+    return ControlError.new_err("ca_file is required for verified TLS/mTLS requests")
+  }
+  deadline = if timeout_ms > 0 { time.now().unix_ms() + timeout_ms } else { 0 }
+
+  conn = switch tls.connect(u.host, u.port, false, ca_file, timeout_ms, client_cert, client_key) {
+    case c: tls.Conn { c }
+    case err: tls.TlsError { return ControlError.new_err("mTLS connect ${u.host}:${u.port} failed: ${err.message()}") }
+  }
+  defer conn.close()
+
+  body_bytes = body.bytes
+  host_hdr = if u.host.contains(":") { "[${u.host}]:${u.port}" } else { "${u.host}:${u.port}" }
+  req = Buf.new()
+  req.push_str("${method} ${u.path} HTTP/1.1\r\n")
+  req.push_str("Host: ${host_hdr}\r\n")
+  req.push_str("Content-Type: application/json\r\n")
+  if bearer_token.size > 0 {
+    req.push_str("Authorization: Bearer ${bearer_token}\r\n")
+  }
+  req.push_str("Content-Length: ${body_bytes.size}\r\n")
+  req.push_str("Connection: close\r\n\r\n")
+  req.push_bytes(body_bytes)
+
+  switch conn.write(req.to_bytes()) {
+    case err: tls.TlsError { return ControlError.new_err("mTLS write failed: ${err.message()}") }
+    else { }
+  }
+
+  resp_buf = Buf.new()
+  while true {
+    if deadline > 0 {
+      rem = deadline - time.now().unix_ms()
+      if rem <= 0 {
+        return ControlError.new_err("mTLS response deadline exceeded")
+      }
+      _ = conn.set_read_timeout(rem)
+    }
+    chunk = switch conn.read(8192) {
+      case bs: Bytes { bs }
+      case err: tls.TlsError { return ControlError.new_err("mTLS read failed: ${err.message()}") }
+    }
+    if chunk.size == 0 { break }
+    if resp_buf.size + chunk.size > max_response {
+      return ControlError.new_err("mTLS response exceeded maximum size of ${max_response} bytes")
+    }
+    resp_buf.push_bytes(chunk)
+  }
+
+  raw = resp_buf.to_bytes()
+  hend = switch find_crlf2(raw) {
+    case idx: Int { idx }
+    case nil { return ControlError.new_err("incomplete HTTP response over mTLS") }
+  }
+  head_str = String.from_utf8(raw.slice(0, hend)) ?? ""
+  lines = head_str.split("\r\n")
+  if lines.size == 0 {
+    return ControlError.new_err("empty HTTP response over mTLS")
+  }
+  status_parts = lines[0].split(" ")
+  if status_parts.size < 2 {
+    return ControlError.new_err("malformed HTTP status line: '${lines[0]}'")
+  }
+  status = status_parts[1].to_i() ?? 0
+  if status < 100 || status > 599 {
+    return ControlError.new_err("invalid HTTP status code: '${status_parts[1]}'")
+  }
+
+  is_chunked = false
+  seen_te = false
+  seen_cl = false
+  content_len = 0
+  for i in 1..lines.size {
+    ln = lines[i]
+    if col = ln.index_of(":") {
+      k = ln.slice(0, col).strip()
+      v = ln.slice(col + 1, ln.size).strip()
+      if k.eq_ignore_ascii_case("transfer-encoding") {
+        seen_te = true
+        if to_lower_ascii(v).contains("chunked") {
+          is_chunked = true
+        }
+      } else if k.eq_ignore_ascii_case("content-length") {
+        cl = v.to_i() ?? -1
+        if cl < 0 {
+          return ControlError.new_err("invalid Content-Length header '${v}'")
+        }
+        if seen_cl && cl != content_len {
+          return ControlError.new_err("conflicting Content-Length headers")
+        }
+        seen_cl = true
+        content_len = cl
+      }
+    }
+  }
+  if seen_te && seen_cl {
+    return ControlError.new_err("ambiguous HTTP response with both Transfer-Encoding and Content-Length")
+  }
+
+  body_raw = raw.slice(hend + 4, raw.size)
+  final_body = if is_chunked {
+    switch tls.decode_chunked(body_raw, max_response) {
+      case dec: Bytes { dec }
+      case err: tls.TlsError { return ControlError.new_err("chunked decode failed: ${err.message()}") }
+    }
+  } else {
+    if seen_cl && body_raw.size != content_len {
+      return ControlError.new_err("truncated or mismatched HTTP response body (expected ${content_len} bytes, got ${body_raw.size})")
+    }
+    body_raw
+  }
+  MtlsHttpReply { status: status, body: String.from_utf8(final_body) ?? "" }
+}

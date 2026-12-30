@@ -1,0 +1,442 @@
+// Internal Cluster Root CA & node mTLS certificate lifecycle.
+// Uses shell-free `openssl` argv inside 0700 temporary directories.
+// Private CA key is encrypted at rest with AES-256-GCM (AAD = "cluster-ca").
+
+import std.fs
+import std.process
+import std.time
+import control.agent_client { is_valid_agent_segment, parse_ipv4_u32, parse_ipv6_bytes }
+import control.crypto { ControlError, decrypt_secret, encrypt_secret, random_token_hex }
+import control.tls_engine { is_valid_cert_domain }
+
+pub struct ClusterCaBundle {
+  pub ca_cert_pem: String
+  pub ca_key_enc: String
+  pub ca_fingerprint_sha256: String
+}
+
+pub struct NodeCsrBundle {
+  pub key_pem: String
+  pub csr_pem: String
+}
+
+pub struct SignedNodeCert {
+  pub cert_pem: String
+  pub serial_hex: String
+  pub expires_at: Int
+}
+
+pub struct ControlCertBundle {
+  pub cert_pem: String
+  pub key_pem: String
+  pub serial_hex: String
+  pub expires_at: Int
+}
+
+// Safely writes a secret file (e.g. private key) with mode 0600 enforced BEFORE any secret bytes hit disk.
+pub fn write_secret_file_0600(dir: String, path: String, content: String): Void | ControlError {
+  mk = switch process.output("mkdir", ["-p", "--", dir]) {
+    case o: process.Output { o }
+    case err: ProcessError { return ControlError.new_err("mkdir failed for '${dir}': ${err.message()}") }
+  }
+  if mk.status != 0 {
+    return ControlError.new_err("mkdir failed for '${dir}': ${mk.stderr.strip()}")
+  }
+  cd = switch process.output("chmod", ["700", "--", dir]) {
+    case o: process.Output { o }
+    case err: ProcessError { return ControlError.new_err("chmod 700 failed for '${dir}': ${err.message()}") }
+  }
+  if cd.status != 0 {
+    return ControlError.new_err("chmod 700 failed for '${dir}': ${cd.stderr.strip()}")
+  }
+  // Create empty file first and restrict to 0600 before writing secret bytes.
+  switch fs.write(path, "") {
+    case err: IoError { return ControlError.new_err("failed to create '${path}': ${err.message()}") }
+    else { }
+  }
+  cf = switch process.output("chmod", ["600", "--", path]) {
+    case o: process.Output { o }
+    case err: ProcessError { return ControlError.new_err("chmod 600 failed for '${path}': ${err.message()}") }
+  }
+  if cf.status != 0 {
+    return ControlError.new_err("chmod 600 failed for '${path}': ${cf.stderr.strip()}")
+  }
+  switch fs.write(path, content) {
+    case err: IoError { return ControlError.new_err("failed to write '${path}': ${err.message()}") }
+    else { }
+  }
+}
+
+// Writes a non-secret certificate/CA file with explicit error checking and mode 0644.
+pub fn write_public_file_0644(dir: String, path: String, content: String): Void | ControlError {
+  mk = switch process.output("mkdir", ["-p", "--", dir]) {
+    case o: process.Output { o }
+    case err: ProcessError { return ControlError.new_err("mkdir failed for '${dir}': ${err.message()}") }
+  }
+  if mk.status != 0 {
+    return ControlError.new_err("mkdir failed for '${dir}': ${mk.stderr.strip()}")
+  }
+  switch fs.write(path, content) {
+    case err: IoError { return ControlError.new_err("failed to write '${path}': ${err.message()}") }
+    else { }
+  }
+  cf = switch process.output("chmod", ["644", "--", path]) {
+    case o: process.Output { o }
+    case err: ProcessError { return ControlError.new_err("chmod 644 failed for '${path}': ${err.message()}") }
+  }
+  if cf.status != 0 {
+    return ControlError.new_err("chmod 644 failed for '${path}': ${cf.stderr.strip()}")
+  }
+}
+
+fn make_private_tmpdir(prefix: String): String | ControlError {
+  tmp = "/tmp/${prefix}-${random_token_hex(8)}"
+  switch fs.make_dir(tmp) {
+    case err: IoError { return ControlError.new_err("failed to create temp dir: ${err.message()}") }
+    else { }
+  }
+  ch = switch process.output("chmod", ["700", "--", tmp]) {
+    case o: process.Output { o }
+    case err: ProcessError {
+      _ = fs.remove_dir_all(tmp)
+      return ControlError.new_err("chmod 700 failed: ${err.message()}")
+    }
+  }
+  if ch.status != 0 {
+    _ = fs.remove_dir_all(tmp)
+    return ControlError.new_err("chmod 700 failed: ${ch.stderr.strip()}")
+  }
+  tmp
+}
+
+fn is_valid_ip_literal(s: String): Bool {
+  t = s.strip()
+  if t.size == 0 || t.size > 64 { return false }
+  if _ = parse_ipv4_u32(t) { return true }
+  if _ = parse_ipv6_bytes(t) { return true }
+  false
+}
+
+fn to_lower_hex_clean(raw: String): String {
+  buf = Buf.new()
+  bs = raw.bytes
+  for i in 0..bs.size {
+    b = bs[i]
+    if b >= 48 && b <= 57 {
+      buf.push_byte(b)
+    } else if b >= 97 && b <= 102 {
+      buf.push_byte(b)
+    } else if b >= 65 && b <= 70 {
+      buf.push_byte(b + 32)
+    }
+  }
+  buf.to_s()
+}
+
+// Normalizes a user-supplied SHA-256 fingerprint (with or without `sha256:` prefix or colons)
+// into a canonical 64-char lowercase hex string, or returns nil if malformed.
+pub fn normalize_sha256_fingerprint(raw: String): String? {
+  s = raw.strip()
+  if s.starts_with("sha256:") || s.starts_with("SHA256:") {
+    s = s.slice(7, s.size)
+  }
+  cleaned = to_lower_hex_clean(s)
+  if cleaned.size != 64 { return nil }
+  // Reject unexpected characters outside hex/colons/whitespace.
+  bs = s.bytes
+  for i in 0..bs.size {
+    b = bs[i]
+    ok = (b >= 48 && b <= 57) || (b >= 97 && b <= 102) || (b >= 65 && b <= 70) || b == 58 || b == 32
+    if !ok { return nil }
+  }
+  cleaned
+}
+
+// Computes the canonical 64-char lowercase hex SHA-256 fingerprint of a PEM certificate.
+pub fn cert_fingerprint_sha256(cert_pem: String): String | ControlError {
+  if !cert_pem.contains("-----BEGIN CERTIFICATE-----") {
+    return ControlError.new_err("cert_pem missing BEGIN CERTIFICATE header")
+  }
+  tmp = make_private_tmpdir("airsailer-fp")?
+  defer { _ = fs.remove_dir_all(tmp) }
+  crt_p = "${tmp}/cert.pem"
+  switch fs.write(crt_p, cert_pem) {
+    case err: IoError { return ControlError.new_err("failed to write cert: ${err.message()}") }
+    else { }
+  }
+  out = switch process.output("openssl", ["x509", "-in", crt_p, "-noout", "-fingerprint", "-sha256"]) {
+    case o: process.Output { o }
+    case err: ProcessError { return ControlError.new_err("openssl x509 failed: ${err.message()}") }
+  }
+  if out.status != 0 {
+    return ControlError.new_err("openssl fingerprint failed: ${out.stderr.strip()}")
+  }
+  line = out.stdout.strip()
+  hex_part = if eq = line.index_of("=") {
+    line.slice(eq + 1, line.size)
+  } else {
+    line
+  }
+  switch normalize_sha256_fingerprint(hex_part) {
+    case fp: String { fp }
+    case nil { ControlError.new_err("unexpected openssl fingerprint output: '${line}'") }
+  }
+}
+
+// Extracts the uppercase/lowercase hex serial number of a PEM certificate.
+fn cert_serial_hex(crt_path: String): String | ControlError {
+  out = switch process.output("openssl", ["x509", "-in", crt_path, "-noout", "-serial"]) {
+    case o: process.Output { o }
+    case err: ProcessError { return ControlError.new_err("openssl serial failed: ${err.message()}") }
+  }
+  if out.status != 0 {
+    return ControlError.new_err("openssl serial failed: ${out.stderr.strip()}")
+  }
+  line = out.stdout.strip()
+  raw = if eq = line.index_of("=") { line.slice(eq + 1, line.size) } else { line }
+  s = to_lower_hex_clean(raw)
+  if s.size == 0 {
+    return ControlError.new_err("empty certificate serial")
+  }
+  s
+}
+
+// Generates a new ECDSA P-256 Cluster Root CA and encrypts its private key at rest.
+pub fn init_cluster_ca(
+  key32: Bytes,
+  common_name: String = "Airsailer Cluster Root CA",
+  days: Int = 3650
+): ClusterCaBundle | ControlError {
+  cn = common_name.strip()
+  if cn.size == 0 || cn.size > 64 || cn.contains("/") || cn.contains("\n") || cn.contains("\r") {
+    return ControlError.new_err("invalid CA common_name")
+  }
+  if days < 30 || days > 7300 {
+    return ControlError.new_err("CA validity days must be between 30 and 7300")
+  }
+  tmp = make_private_tmpdir("airsailer-ca")?
+  defer { _ = fs.remove_dir_all(tmp) }
+
+  key_p = "${tmp}/ca.key"
+  crt_p = "${tmp}/ca.crt"
+  out = switch process.output("openssl", [
+    "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+    "-nodes", "-keyout", key_p, "-out", crt_p,
+    "-days", days.to_s(),
+    "-subj", "/CN=${cn}",
+    "-addext", "basicConstraints=critical,CA:TRUE,pathlen:0",
+    "-addext", "keyUsage=critical,keyCertSign,cRLSign"
+  ]) {
+    case o: process.Output { o }
+    case err: ProcessError { return ControlError.new_err("openssl ca req failed: ${err.message()}") }
+  }
+  if out.status != 0 {
+    return ControlError.new_err("openssl ca req failed: ${out.stderr.strip()}")
+  }
+  cert = switch fs.read(crt_p) {
+    case s: String { s }
+    case err: IoError { return ControlError.new_err("failed to read CA cert: ${err.message()}") }
+  }
+  key = switch fs.read(key_p) {
+    case s: String { s }
+    case err: IoError { return ControlError.new_err("failed to read CA key: ${err.message()}") }
+  }
+  fp = cert_fingerprint_sha256(cert)?
+  enc = encrypt_secret(key32, key, "cluster-ca")?
+  ClusterCaBundle {
+    ca_cert_pem: cert,
+    ca_key_enc: enc,
+    ca_fingerprint_sha256: fp
+  }
+}
+
+// Builds a safe OpenSSL subjectAltName extension line for a node or control cert.
+fn build_san_line(dns_name: String, san_ips: Array(String), extra_dns: Array(String) = []): String | ControlError {
+  parts: Array(String) = []
+  if dns_name.size > 0 {
+    parts.push("DNS:${dns_name}")
+  }
+  for raw_d in extra_dns {
+    d = raw_d.strip()
+    if d.size == 0 { continue }
+    if !is_valid_cert_domain(d) {
+      return ControlError.new_err("invalid SAN DNS hostname '${d}'")
+    }
+    parts.push("DNS:${d}")
+  }
+  for raw_ip in san_ips {
+    ip = raw_ip.strip()
+    if ip.size == 0 { continue }
+    if !is_valid_ip_literal(ip) {
+      return ControlError.new_err("invalid SAN IP literal '${ip}'")
+    }
+    parts.push("IP:${ip}")
+  }
+  if parts.size == 0 {
+    return ControlError.new_err("at least one SAN DNS or IP is required")
+  }
+  buf = Buf.new()
+  for i in 0..parts.size {
+    if i > 0 { buf.push_str(",") }
+    buf.push_str(parts[i])
+  }
+  buf.to_s()
+}
+
+// Generates a local ECDSA P-256 keypair and CSR on the joining node (private key stays local).
+pub fn generate_node_csr(node_name: String, san_ips: Array(String)): NodeCsrBundle | ControlError {
+  n = node_name.strip()
+  if !is_valid_agent_segment(n) {
+    return ControlError.new_err("invalid node_name '${n}' for CSR")
+  }
+  san = build_san_line("${n}.airsailer.internal", san_ips)?
+  tmp = make_private_tmpdir("airsailer-csr")?
+  defer { _ = fs.remove_dir_all(tmp) }
+
+  key_p = "${tmp}/node.key"
+  csr_p = "${tmp}/node.csr"
+  out = switch process.output("openssl", [
+    "req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+    "-nodes", "-keyout", key_p, "-out", csr_p,
+    "-subj", "/CN=airsailer-node-${n}",
+    "-addext", "subjectAltName=${san}"
+  ]) {
+    case o: process.Output { o }
+    case err: ProcessError { return ControlError.new_err("openssl csr failed: ${err.message()}") }
+  }
+  if out.status != 0 {
+    return ControlError.new_err("openssl csr failed: ${out.stderr.strip()}")
+  }
+  key = switch fs.read(key_p) {
+    case s: String { s }
+    case err: IoError { return ControlError.new_err("failed to read node key: ${err.message()}") }
+  }
+  csr = switch fs.read(csr_p) {
+    case s: String { s }
+    case err: IoError { return ControlError.new_err("failed to read node csr: ${err.message()}") }
+  }
+  NodeCsrBundle { key_pem: key, csr_pem: csr }
+}
+
+// Signs a node CSR using the encrypted Cluster Root CA key.
+// Enforces explicit v3 extensions (CA:FALSE, serverAuth + clientAuth, validated SANs).
+pub fn sign_node_csr(
+  key32: Bytes,
+  ca_cert_pem: String,
+  ca_key_enc: String,
+  csr_pem: String,
+  node_id: String,
+  san_ips: Array(String),
+  days: Int = 90,
+  san_dns: Array(String) = []
+): SignedNodeCert | ControlError {
+  nid = node_id.strip()
+  if !is_valid_agent_segment(nid) {
+    return ControlError.new_err("invalid node_id '${nid}'")
+  }
+  if !csr_pem.contains("-----BEGIN CERTIFICATE REQUEST-----") {
+    return ControlError.new_err("csr_pem missing BEGIN CERTIFICATE REQUEST header")
+  }
+  if days < 1 || days > 825 {
+    return ControlError.new_err("leaf certificate validity days must be between 1 and 825")
+  }
+  san = build_san_line("${nid}.airsailer.internal", san_ips, san_dns)?
+  ca_key_pem = decrypt_secret(key32, ca_key_enc, "cluster-ca")?
+
+  tmp = make_private_tmpdir("airsailer-sign")?
+  defer { _ = fs.remove_dir_all(tmp) }
+
+  ca_crt_p = "${tmp}/ca.crt"
+  ca_key_p = "${tmp}/ca.key"
+  csr_p = "${tmp}/node.csr"
+  ext_p = "${tmp}/ext.cnf"
+  out_p = "${tmp}/node.crt"
+
+  switch fs.write(ca_crt_p, ca_cert_pem) {
+    case err: IoError { return ControlError.new_err("failed to write ca.crt: ${err.message()}") }
+    else { }
+  }
+  switch fs.write(ca_key_p, ca_key_pem) {
+    case err: IoError { return ControlError.new_err("failed to write ca.key: ${err.message()}") }
+    else { }
+  }
+  switch fs.write(csr_p, csr_pem) {
+    case err: IoError { return ControlError.new_err("failed to write node.csr: ${err.message()}") }
+    else { }
+  }
+  ext_body = "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth,clientAuth\nsubjectAltName=${san}\n"
+  switch fs.write(ext_p, ext_body) {
+    case err: IoError { return ControlError.new_err("failed to write ext.cnf: ${err.message()}") }
+    else { }
+  }
+
+  out = switch process.output("openssl", [
+    "x509", "-req",
+    "-in", csr_p,
+    "-CA", ca_crt_p,
+    "-CAkey", ca_key_p,
+    "-CAcreateserial",
+    "-out", out_p,
+    "-days", days.to_s(),
+    "-sha256",
+    "-extfile", ext_p
+  ]) {
+    case o: process.Output { o }
+    case err: ProcessError { return ControlError.new_err("openssl sign failed: ${err.message()}") }
+  }
+  if out.status != 0 {
+    return ControlError.new_err("openssl sign failed: ${out.stderr.strip()}")
+  }
+  cert = switch fs.read(out_p) {
+    case s: String { s }
+    case err: IoError { return ControlError.new_err("failed to read signed cert: ${err.message()}") }
+  }
+  serial = cert_serial_hex(out_p)?
+  expires = time.now().unix_ms() + days * 86400 * 1000
+  SignedNodeCert { cert_pem: cert, serial_hex: serial, expires_at: expires }
+}
+
+// Issues a Cluster-CA-signed certificate & private key for airsailer-control itself
+// (used both as mTLS client cert when calling agents on 9443 and as server cert on join port 9444).
+pub fn issue_control_cert(
+  key32: Bytes,
+  ca_cert_pem: String,
+  ca_key_enc: String,
+  san_ips: Array(String),
+  days: Int = 90,
+  san_dns: Array(String) = []
+): ControlCertBundle | ControlError {
+  csr = generate_node_csr("airsailer-control", san_ips)?
+  signed = sign_node_csr(key32, ca_cert_pem, ca_key_enc, csr.csr_pem, "airsailer-control", san_ips, days, san_dns)?
+  ControlCertBundle {
+    cert_pem: signed.cert_pem,
+    key_pem: csr.key_pem,
+    serial_hex: signed.serial_hex,
+    expires_at: signed.expires_at
+  }
+}
+
+// Verifies that a leaf certificate is signed exclusively by the given Cluster CA PEM
+// (disabling system CA stores via -no-CApath -no-CAstore).
+pub fn verify_cert_against_ca(ca_cert_pem: String, leaf_cert_pem: String): Bool | ControlError {
+  if !ca_cert_pem.contains("-----BEGIN CERTIFICATE-----") || !leaf_cert_pem.contains("-----BEGIN CERTIFICATE-----") {
+    return false
+  }
+  tmp = make_private_tmpdir("airsailer-verify")?
+  defer { _ = fs.remove_dir_all(tmp) }
+  ca_p = "${tmp}/ca.crt"
+  leaf_p = "${tmp}/leaf.crt"
+  switch fs.write(ca_p, ca_cert_pem) {
+    case err: IoError { return ControlError.new_err("failed to write ca.crt: ${err.message()}") }
+    else { }
+  }
+  switch fs.write(leaf_p, leaf_cert_pem) {
+    case err: IoError { return ControlError.new_err("failed to write leaf.crt: ${err.message()}") }
+    else { }
+  }
+  out = switch process.output("openssl", ["verify", "-no-CApath", "-no-CAstore", "-CAfile", ca_p, leaf_p]) {
+    case o: process.Output { o }
+    case err: ProcessError { return ControlError.new_err("openssl verify failed: ${err.message()}") }
+  }
+  out.status == 0
+}

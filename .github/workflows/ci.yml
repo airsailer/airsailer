@@ -66,7 +66,7 @@ jobs:
       - name: Integration & API tests coverage & JUnit
         run: |
           set -o pipefail
-          avant test --coverage --coverage-full-lines --junit junit-integration.xml tests/test_control_api.av tests/test_agent_client.av tests/test_login_lockout.av | tee /tmp/cov-api.txt
+          avant test --coverage --coverage-full-lines --junit junit-integration.xml tests/test_control_api.av tests/test_agent_client.av tests/test_login_lockout.av tests/test_cluster_join.av | tee /tmp/cov-api.txt
           cp coverage/lcov.info coverage/integration.lcov
           {
             echo "## Airsailer — Integration & API Test Coverage"

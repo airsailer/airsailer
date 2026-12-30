@@ -1,0 +1,506 @@
+// Unit, integration, and live native mTLS tests for Cluster CA, ephemeral
+// IP-whitelisted join tickets, nftables join firewall, and mTLS HTTP transport.
+
+import std.fs
+import std.http
+import std.json
+import std.process
+import std.sync { Channel }
+import std.tls
+import control.agent_client { AgentClient, AgentHttpReply }
+import control.api { ControlApi }
+import control.cluster_ca {
+  ClusterCaBundle,
+  ControlCertBundle,
+  NodeCsrBundle,
+  SignedNodeCert,
+  cert_fingerprint_sha256,
+  generate_node_csr,
+  init_cluster_ca,
+  issue_control_cert,
+  normalize_sha256_fingerprint,
+  sign_node_csr,
+  verify_cert_against_ca
+}
+import control.crypto { ControlError, derive_master_key, random_token_hex }
+import control.db { ClusterCaRow, ControlDb, JoinTicketIssued, JoinTicketRow, NodeCertRow, NodeRow, UserRow }
+import control.join_firewall { JoinFirewall, NftExecResult }
+import control.join_service { JoinService, ensure_cluster_ca }
+import control.mtls_http { MtlsHttpReply, mtls_http_request }
+
+fn assert_true(cond: Bool, name: String) {
+  if cond {
+    puts("PASS ${name}")
+  } else {
+    puts("FAIL ${name}")
+    exit(1)
+  }
+}
+
+fn test_cluster_ca_and_certs {
+  key32 = switch derive_master_key("test-cluster-ca-master-key-0123456789") {
+    case k: Bytes { k }
+    case err: ControlError {
+      puts("FAIL derive_master_key: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+
+  // Fingerprint normalizer
+  fp_ok = normalize_sha256_fingerprint("SHA256:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99") ?? ""
+  assert_true(fp_ok.size == 64 && fp_ok.starts_with("aabbccddeeff0011"), "normalize_sha256_fingerprint canonical")
+  assert_true((normalize_sha256_fingerprint("not-hex") ?? "") == "", "normalize_sha256_fingerprint rejects non-hex")
+  assert_true((normalize_sha256_fingerprint("abcd") ?? "") == "", "normalize_sha256_fingerprint rejects short")
+
+  // Init Cluster CA
+  ca = switch init_cluster_ca(key32) {
+    case b: ClusterCaBundle { b }
+    case err: ControlError {
+      puts("FAIL init_cluster_ca: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  assert_true(ca.ca_cert_pem.contains("-----BEGIN CERTIFICATE-----"), "CA cert PEM generated")
+  assert_true(ca.ca_fingerprint_sha256.size == 64, "CA fingerprint is 64 hex chars")
+
+  // Invalid CA params rejected
+  bad_ca = switch init_cluster_ca(key32, "bad/cn", 365) {
+    case ClusterCaBundle { false }
+    case ControlError { true }
+  }
+  assert_true(bad_ca, "init_cluster_ca rejects slash in CN")
+  bad_days = switch init_cluster_ca(key32, "Good CA", 5) {
+    case ClusterCaBundle { false }
+    case ControlError { true }
+  }
+  assert_true(bad_days, "init_cluster_ca rejects days < 30")
+
+  // Generate node CSR & sign with Cluster CA
+  csr = switch generate_node_csr("wing2", ["10.99.0.2", "127.0.0.1"]) {
+    case b: NodeCsrBundle { b }
+    case err: ControlError {
+      puts("FAIL generate_node_csr: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  assert_true(csr.key_pem.contains("PRIVATE KEY-----"), "node key PEM generated locally")
+  assert_true(csr.csr_pem.contains("BEGIN CERTIFICATE REQUEST"), "node CSR PEM generated")
+
+  signed = switch sign_node_csr(key32, ca.ca_cert_pem, ca.ca_key_enc, csr.csr_pem, "nod_wing2", ["10.99.0.2", "127.0.0.1"], 90) {
+    case s: SignedNodeCert { s }
+    case err: ControlError {
+      puts("FAIL sign_node_csr: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  assert_true(signed.cert_pem.contains("-----BEGIN CERTIFICATE-----"), "signed node cert PEM")
+  assert_true(signed.serial_hex.size > 0, "signed node cert has serial")
+
+  verified = switch verify_cert_against_ca(ca.ca_cert_pem, signed.cert_pem) {
+    case b: Bool { b }
+    case ControlError { false }
+  }
+  assert_true(verified, "signed node cert verifies against Cluster CA")
+
+  // Foreign CA must fail verification
+  other_ca = switch init_cluster_ca(key32, "Foreign CA") {
+    case b: ClusterCaBundle { b }
+    case err: ControlError {
+      puts("FAIL foreign CA: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  foreign_ok = switch verify_cert_against_ca(other_ca.ca_cert_pem, signed.cert_pem) {
+    case b: Bool { b }
+    case ControlError { true }
+  }
+  assert_true(!foreign_ok, "node cert rejected by foreign CA")
+
+  // Invalid SAN IP rejected
+  bad_san = switch sign_node_csr(key32, ca.ca_cert_pem, ca.ca_key_enc, csr.csr_pem, "nod_wing2", ["10.0.0.1;bad"], 90) {
+    case SignedNodeCert { false }
+    case ControlError { true }
+  }
+  assert_true(bad_san, "sign_node_csr rejects invalid SAN IP")
+
+  // Issue control cert
+  ctrl_cert = switch issue_control_cert(key32, ca.ca_cert_pem, ca.ca_key_enc, ["127.0.0.1"], 90) {
+    case b: ControlCertBundle { b }
+    case err: ControlError {
+      puts("FAIL issue_control_cert: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  ctrl_ok = switch verify_cert_against_ca(ca.ca_cert_pem, ctrl_cert.cert_pem) {
+    case b: Bool { b }
+    case ControlError { false }
+  }
+  assert_true(ctrl_ok, "control cert verifies against Cluster CA")
+}
+
+fn test_join_firewall {
+  // Empty IP list still renders default-drop ruleset so join port stays closed
+  empty_rs = switch JoinFirewall.render_ruleset(9444, []) {
+    case s: String { s }
+    case ControlError { "" }
+  }
+  assert_true(empty_rs.contains("table inet airsailer_join") && empty_rs.contains("tcp dport 9444 drop") && !empty_rs.contains("accept\n"), "empty allowed_ips renders default-drop ruleset")
+
+  // Valid IPv4 + IPv6 + deduplication
+  rs = switch JoinFirewall.render_ruleset(9444, ["147.135.39.204", "147.135.39.204", "2001:db8::1"]) {
+    case s: String { s }
+    case ControlError { "" }
+  }
+  assert_true(rs.contains("table inet airsailer_join"), "ruleset owns isolated inet airsailer_join table")
+  assert_true(rs.contains("ip saddr 147.135.39.204 tcp dport 9444 accept"), "ruleset allows whitelisted IPv4")
+  assert_true(rs.contains("ip6 saddr 2001:db8::1 tcp dport 9444 accept"), "ruleset allows whitelisted IPv6")
+  assert_true(rs.contains("tcp dport 9444 drop"), "ruleset drops all other IPs on join port")
+
+  // Injection IP rejected
+  bad_ip = switch JoinFirewall.render_ruleset(9444, ["1.2.3.4; flush ruleset"]) {
+    case String { false }
+    case ControlError { true }
+  }
+  assert_true(bad_ip, "render_ruleset rejects nft injection in IP")
+
+  // Mocked sync_allowed_ips verifies exact commands for apply, empty default-drop, and explicit teardown
+  cmds: Array(String) = []
+  fw = JoinFirewall.with_runner((cmd: String, args: Array(String)): NftExecResult {
+    cmds.push("${cmd} ${args.join(" ")}")
+    NftExecResult { status: 0, stderr: "" }
+  })
+  switch fw.sync_allowed_ips(9444, ["147.135.39.204"]) {
+    case err: ControlError {
+      puts("FAIL sync apply: ${err.message()}")
+      exit(1)
+    }
+    else { }
+  }
+  assert_true(cmds.size == 1 && cmds[0].starts_with("nft -f /tmp/airsailer-nft-"), "sync_allowed_ips applies via nft -f")
+
+  switch fw.sync_allowed_ips(9444, []) {
+    case err: ControlError {
+      puts("FAIL sync default-drop: ${err.message()}")
+      exit(1)
+    }
+    else { }
+  }
+  assert_true(cmds.size == 2 && cmds[1].starts_with("nft -f /tmp/airsailer-nft-"), "empty sync keeps default-drop active via nft -f")
+
+  switch fw.teardown() {
+    case err: ControlError {
+      puts("FAIL teardown: ${err.message()}")
+      exit(1)
+    }
+    else { }
+  }
+  assert_true(cmds.size == 3 && cmds[2] == "nft delete table inet airsailer_join", "explicit teardown deletes airsailer_join table")
+}
+
+fn test_join_db_and_service_flow {
+  tmp_db = "/tmp/airsailer-test-join-${random_token_hex(6)}.db"
+  defer {
+    _ = fs.delete(tmp_db)
+    _ = fs.delete("${tmp_db}-wal")
+    _ = fs.delete("${tmp_db}-shm")
+  }
+  key32 = switch derive_master_key("test-join-service-master-key-9876543210") {
+    case k: Bytes { k }
+    case err: ControlError {
+      puts("FAIL key: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+
+  cdb = switch ControlDb.open(tmp_db, true) {
+    case d: ControlDb { d }
+    case err: ControlError {
+      puts("FAIL open db: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  defer cdb.close()
+
+  // Seed super_admin
+  admin = switch cdb.create_user("admin@airsailer.test", "SuperSecret123!", "super_admin") {
+    case u: UserRow { u }
+    case err: ControlError {
+      puts("FAIL create_user: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  sess_tok = switch cdb.create_session(admin.id, true) {
+    case t: String { t }
+    case err: ControlError {
+      puts("FAIL create_session: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+
+  // Track firewall sync calls
+  fw_ops: Array(String) = []
+  fw = JoinFirewall.with_runner((cmd: String, args: Array(String)): NftExecResult {
+    fw_ops.push("${cmd} ${args[0]}")
+    NftExecResult { status: 0, stderr: "" }
+  })
+  join_svc = JoinService.create(key32, fw, 9444, "147.135.39.208", true)
+  fake_agent = AgentClient.new((_m, _u, _b, _t) { AgentHttpReply { status: 200, body: "{\"ok\":true}" } })
+  api = ControlApi.new(tmp_db, key32, "agent-tok", fake_agent, join_svc)
+
+  // 1. GET /api/v1/cluster/ca initializes CA
+  r_ca = api.handle(http.Request.build("GET", "/api/v1/cluster/ca", [
+    http.Header { name: "Authorization", value: "Bearer ${sess_tok}" }
+  ]))
+  assert_true(r_ca.status == 200, "GET /api/v1/cluster/ca returns 200")
+  ca_doc = switch json.Json.parse(r_ca.body_text() ?? "") {
+    case v: json.Json { v }
+    case err: json.JsonError {
+      puts("FAIL parse ca json: ${err.message}")
+      exit(1)
+      return
+    }
+  }
+  ca_fp = ca_doc.str("ca_fingerprint_sha256") ?? ""
+  assert_true(ca_fp.size == 64, "CA endpoint returns 64-hex fingerprint")
+
+  // 2. POST /api/v1/nodes/join-tickets creates ticket and opens nftables whitelist
+  r_tkt = api.handle(http.Request.build("POST", "/api/v1/nodes/join-tickets", [
+    http.Header { name: "Authorization", value: "Bearer ${sess_tok}" }
+  ], "{\"node_name\":\"wing2\",\"expected_ip\":\"147.135.39.204\",\"network_mode\":\"wireguard\",\"ttl_seconds\":300}".bytes))
+  assert_true(r_tkt.status == 201, "POST /api/v1/nodes/join-tickets returns 201")
+  assert_true(fw_ops.size == 1 && fw_ops[0] == "nft -f", "ticket creation applies nftables whitelist")
+  tkt_doc = switch json.Json.parse(r_tkt.body_text() ?? "") {
+    case v: json.Json { v }
+    case err: json.JsonError {
+      puts("FAIL parse tkt json: ${err.message}")
+      exit(1)
+      return
+    }
+  }
+  raw_tok = tkt_doc.str("join_token") ?? ""
+  wg_ip = tkt_doc.str("allocated_wg_ip") ?? ""
+  join_cmd = tkt_doc.str("join_command") ?? ""
+  assert_true(raw_tok.size == 64, "join_token is 256-bit hex")
+  assert_true(wg_ip == "10.99.0.2", "first wireguard node allocated 10.99.0.2")
+  assert_true(join_cmd.contains("--ca-sha256=${ca_fp}"), "join_command pins CA SHA-256")
+
+  // 3. Join exchange from WRONG source IP is rejected (403) without consuming ticket
+  csr = switch generate_node_csr("wing2", ["10.99.0.2", "147.135.39.204"]) {
+    case b: NodeCsrBundle { b }
+    case err: ControlError {
+      puts("FAIL csr: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  jb = json.Json.object()
+  jb.set("join_token", raw_tok)
+  jb.set("csr_pem", csr.csr_pem)
+  join_body = jb.end().to_s()
+
+  r_wrong_ip = join_svc.handle_join_exchange(cdb, join_body, "198.51.100.99")
+  assert_true(r_wrong_ip.status == 403, "join from non-whitelisted IP rejected with 403")
+
+  // 4. Join exchange from EXACT whitelisted IP succeeds (201) and reverts nftables to default-drop
+  r_ok = join_svc.handle_join_exchange(cdb, join_body, "147.135.39.204")
+  assert_true(r_ok.status == 201, "join from whitelisted IP succeeds with 201")
+  assert_true(fw_ops.size == 2 && fw_ops[1] == "nft -f", "successful join immediately restores default-drop nftables ruleset")
+  ok_doc = switch json.Json.parse(r_ok.body_text() ?? "") {
+    case v: json.Json { v }
+    case err: json.JsonError {
+      puts("FAIL parse join ok: ${err.message}")
+      exit(1)
+      return
+    }
+  }
+  node_id = ok_doc.str("node_id") ?? ""
+  node_cert_pem = ok_doc.str("node_cert_pem") ?? ""
+  ca_cert_pem = ok_doc.str("ca_cert_pem") ?? ""
+  assert_true(node_id.starts_with("nod_"), "joined node registered with nod_ ID")
+  assert_true((ok_doc.str("private_ip") ?? "") == "10.99.0.2", "joined node assigned WireGuard IP")
+  assert_true(node_cert_pem.contains("BEGIN CERTIFICATE"), "joined node received signed cert")
+
+  // 5. Replay of consumed join token is rejected (401)
+  r_replay = join_svc.handle_join_exchange(cdb, join_body, "147.135.39.204")
+  assert_true(r_replay.status == 401, "replayed join token rejected with 401")
+
+  // 6. Revoke node cert via ControlApi and verify revoked node is blocked on container create & excluded from active list
+  r_rev = api.handle(http.Request.build("POST", "/api/v1/nodes/${node_id}/revoke-cert", [
+    http.Header { name: "Authorization", value: "Bearer ${sess_tok}" }
+  ]))
+  assert_true(r_rev.status == 200, "POST /api/v1/nodes/:id/revoke-cert returns 200")
+  is_rev = switch cdb.is_node_cert_revoked(node_id) {
+    case b: Bool { b }
+    case ControlError { false }
+  }
+  assert_true(is_rev, "node cert marked revoked in DB")
+
+  empty_nodes: Array(NodeRow) = []
+  active_nodes = switch cdb.list_active_nodes() {
+    case xs: Array(NodeRow) { xs }
+    case ControlError { empty_nodes }
+  }
+  assert_true(active_nodes.size == 0, "revoked node excluded from list_active_nodes (fanouts)")
+
+  r_rev_ct = api.handle(http.Request.build("POST", "/api/v1/containers", [
+    http.Header { name: "Authorization", value: "Bearer ${sess_tok}" }
+  ], "{\"node_id\":\"${node_id}\",\"name\":\"blocked-ct\",\"ram_mb\":256,\"disk_gb\":5}".bytes))
+  assert_true(r_rev_ct.status == 403, "container create on revoked node rejected with 403")
+
+  // 6b. Malformed CSR during join fails BEFORE inserting any node row (no orphan)
+  r_bad_tkt = api.handle(http.Request.build("POST", "/api/v1/nodes/join-tickets", [
+    http.Header { name: "Authorization", value: "Bearer ${sess_tok}" }
+  ], "{\"node_name\":\"orphan-check\",\"expected_ip\":\"147.135.39.210\",\"network_mode\":\"lan\",\"ttl_seconds\":120}".bytes))
+  assert_true(r_bad_tkt.status == 201, "ticket created for malformed CSR test")
+  bad_tkt_doc = switch json.Json.parse(r_bad_tkt.body_text() ?? "") {
+    case v: json.Json { v }
+    case err: json.JsonError {
+      puts("FAIL parse bad tkt: ${err.message}")
+      exit(1)
+      return
+    }
+  }
+  bad_tok = bad_tkt_doc.str("join_token") ?? ""
+  r_bad_csr = join_svc.handle_join_exchange(cdb, "{\"join_token\":\"${bad_tok}\",\"csr_pem\":\"-----BEGIN CERTIFICATE REQUEST-----\\nGARBAGE\\n-----END CERTIFICATE REQUEST-----\"}", "147.135.39.210")
+  assert_true(r_bad_csr.status == 400, "malformed CSR rejected with 400")
+  all_nodes_after = switch cdb.list_nodes() {
+    case xs: Array(NodeRow) { xs }
+    case ControlError { empty_nodes }
+  }
+  assert_true(all_nodes_after.size == 1, "failed CSR sign left zero orphaned node rows")
+
+  // 6c. mtls_http_request rejects CRLF injection in method/token
+  crlf_rej = switch mtls_http_request("GET\r\nX-Evil: 1", "https://127.0.0.1:9443/v1/health", "", "tok", "/tmp/nonexistent") {
+    case MtlsHttpReply { false }
+    case ControlError { true }
+  }
+  assert_true(crlf_rej, "mtls_http_request rejects CRLF in method")
+  tok_crlf_rej = switch mtls_http_request("GET", "https://127.0.0.1:9443/v1/health", "", "tok\r\nX-Evil: 1", "/tmp/nonexistent") {
+    case MtlsHttpReply { false }
+    case ControlError { true }
+  }
+  assert_true(tok_crlf_rej, "mtls_http_request rejects CRLF in bearer_token")
+
+  // 7. Create + revoke a pending ticket before use
+  r_tkt2 = api.handle(http.Request.build("POST", "/api/v1/nodes/join-tickets", [
+    http.Header { name: "Authorization", value: "Bearer ${sess_tok}" }
+  ], "{\"node_name\":\"wing3\",\"expected_ip\":\"147.135.39.203\",\"network_mode\":\"lan\",\"ttl_seconds\":120}".bytes))
+  assert_true(r_tkt2.status == 201, "second join ticket created")
+  tkt2_doc = switch json.Json.parse(r_tkt2.body_text() ?? "") {
+    case v: json.Json { v }
+    case err: json.JsonError {
+      puts("FAIL parse tkt2: ${err.message}")
+      exit(1)
+      return
+    }
+  }
+  tid2 = tkt2_doc.str("id") ?? ""
+  r_del = api.handle(http.Request.build("DELETE", "/api/v1/nodes/join-tickets/${tid2}", [
+    http.Header { name: "Authorization", value: "Bearer ${sess_tok}" }
+  ]))
+  assert_true(r_del.status == 200, "DELETE /api/v1/nodes/join-tickets/:id revokes pending ticket")
+
+  // 8. Live native mTLS loopback round-trip using Cluster CA + signed node cert + control client cert!
+  tmp_pki = "/tmp/airsailer-test-mtls-${random_token_hex(6)}"
+  _ = fs.make_dir(tmp_pki)
+  defer { _ = fs.remove_dir_all(tmp_pki) }
+
+  ca_row = switch ensure_cluster_ca(cdb, key32) {
+    case c: ClusterCaRow { c }
+    case err: ControlError {
+      puts("FAIL ensure ca: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  ctrl_cb = switch issue_control_cert(key32, ca_row.ca_cert_pem, ca_row.ca_key_enc, ["127.0.0.1"], 30) {
+    case b: ControlCertBundle { b }
+    case err: ControlError {
+      puts("FAIL ctrl cert: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+
+  ca_p = "${tmp_pki}/ca.crt"
+  node_crt_p = "${tmp_pki}/node.crt"
+  node_key_p = "${tmp_pki}/node.key"
+  ctrl_crt_p = "${tmp_pki}/ctrl.crt"
+  ctrl_key_p = "${tmp_pki}/ctrl.key"
+  _ = fs.write(ca_p, ca_cert_pem)
+  _ = fs.write(node_crt_p, node_cert_pem)
+  _ = fs.write(node_key_p, csr.key_pem)
+  _ = fs.write(ctrl_crt_p, ctrl_cb.cert_pem)
+  _ = fs.write(ctrl_key_p, ctrl_cb.key_pem)
+
+  // Start ephemeral native mTLS listener on port 0 (auto-assigned) requiring Cluster CA client cert!
+  mtls_port_ch = Channel(Int).new(1)
+  _ = spawn {
+    switch tls.listen(0, node_crt_p, node_key_p, "127.0.0.1", ca_p) {
+      case lst: tls.Listener {
+        defer lst.close()
+        _ = mtls_port_ch.send(lst.port())
+        // Serve 2 connections: 1 valid mTLS client, 1 unauthenticated client (fails TLS handshake).
+        for _i in 0..2 {
+          switch lst.accept() {
+            case conn: tls.Conn {
+              _ = tls.serve_https_conn(conn, (req: tls.HttpsRequest): tls.HttpsReply {
+                tls.HttpsReply {
+                  status: 200,
+                  content_type: "application/json",
+                  body: "{\"mtls\":true,\"path\":\"${req.path}\"}".bytes
+                }
+              }, 65536, 5000)
+              conn.close()
+            }
+            case tls.TlsError { }
+          }
+        }
+      }
+      case err: tls.TlsError {
+        puts("FAIL tls.listen: ${err.message()}")
+        _ = mtls_port_ch.send(0)
+      }
+    }
+  }
+
+  mport = switch mtls_port_ch.recv() {
+    case p: Int { p }
+    case nil { 0 }
+  }
+  assert_true(mport > 0, "native mTLS listener bound ephemeral port")
+
+  // Valid mTLS client succeeds!
+  mrep = switch mtls_http_request("GET", "https://127.0.0.1:${mport}/v1/health", "", "agent-tok", ca_p, ctrl_crt_p, ctrl_key_p, 5000) {
+    case r: MtlsHttpReply { r }
+    case err: ControlError {
+      puts("FAIL valid mTLS request: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  assert_true(mrep.status == 200 && mrep.body.contains("\"mtls\":true"), "native mTLS request with valid Cluster CA client cert succeeds")
+
+  // Client WITHOUT client cert is rejected at TLS handshake!
+  no_cert_rejected = switch mtls_http_request("GET", "https://127.0.0.1:${mport}/v1/health", "", "agent-tok", ca_p, "", "", 5000) {
+    case MtlsHttpReply { false }
+    case ControlError { true }
+  }
+  assert_true(no_cert_rejected, "native mTLS rejects client without Cluster CA client cert")
+}
+
+fn main {
+  test_cluster_ca_and_certs()
+  test_join_firewall()
+  test_join_db_and_service_flow()
+}

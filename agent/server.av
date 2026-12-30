@@ -80,18 +80,20 @@ pub class AgentService {
   }
 
   pub fn handle_request(req: http.Request): http.Response {
+    auth = req.headers().get("authorization") ?? ""
+    body_str = req.body_text() ?? ""
+    self.handle_parts(req.method, req.path, auth, body_str)
+  }
+
+  // Transport-agnostic dispatcher shared by both loopback HTTP and native mTLS HTTPS.
+  pub fn handle_parts(method: String, path: String, auth: String, body_str: String): http.Response {
     if self.config.auth_token.size == 0 {
       return json_err(401, "agent auth_token not configured")
     }
-    auth = req.headers().get("authorization") ?? ""
     expected = "Bearer ${self.config.auth_token}"
     if !crypto.constant_time_eq(auth.bytes, expected.bytes) {
       return json_err(401, "unauthorized")
     }
-    path = req.path
-    method = req.method
-
-    body_str = req.body_text() ?? ""
     if method == "GET" && path == "/v1/health" {
       return json_ok(self.render_host_status_json())
     }

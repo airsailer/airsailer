@@ -92,6 +92,42 @@ pub struct AuditRow {
   pub created_at: Int
 }
 
+pub struct ClusterCaRow {
+  pub ca_cert_pem: String
+  pub ca_key_enc: String
+  pub ca_fingerprint: String
+  pub created_at: Int
+}
+
+pub struct JoinTicketRow {
+  pub id: String
+  pub node_name: String
+  pub expected_ip: String
+  pub network_mode: String
+  pub allocated_wg_ip: String
+  pub allocated_subnet: String
+  pub status: String
+  pub created_by: String
+  pub created_at: Int
+  pub expires_at: Int
+  pub consumed_at: Int
+}
+
+pub struct JoinTicketIssued {
+  pub ticket: JoinTicketRow
+  pub raw_token: String
+}
+
+pub struct NodeCertRow {
+  pub node_id: String
+  pub serial_hex: String
+  pub cert_pem: String
+  pub issued_at: Int
+  pub expires_at: Int
+  pub revoked: Bool
+  pub revoked_at: Int
+}
+
 fn normalize_email(raw: String): String {
   s = raw.strip()
   buf = Buf.new()
@@ -220,6 +256,12 @@ pub class ControlDb {
     self.exec_sql("CREATE TABLE IF NOT EXISTS proxies (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, name TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('http', 'tcp')), visibility TEXT NOT NULL CHECK(visibility IN ('public', 'private')), domains_json TEXT NOT NULL DEFAULT '[]', listen_port INTEGER NOT NULL DEFAULT 80, certificate_id TEXT REFERENCES certificates(id) ON DELETE RESTRICT, backends_json TEXT NOT NULL DEFAULT '[]', created_at INTEGER NOT NULL);")?
 
     self.exec_sql("CREATE TABLE IF NOT EXISTS audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, actor_user_id TEXT NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL, created_at INTEGER NOT NULL);")?
+
+    self.exec_sql("CREATE TABLE IF NOT EXISTS cluster_ca (id INTEGER PRIMARY KEY CHECK(id = 1), ca_cert_pem TEXT NOT NULL, ca_key_enc TEXT NOT NULL, ca_fingerprint TEXT NOT NULL, created_at INTEGER NOT NULL);")?
+
+    self.exec_sql("CREATE TABLE IF NOT EXISTS join_tickets (id TEXT PRIMARY KEY, node_name TEXT NOT NULL, expected_ip TEXT NOT NULL, network_mode TEXT NOT NULL CHECK(network_mode IN ('lan', 'wireguard')), token_hash TEXT NOT NULL UNIQUE, allocated_wg_ip TEXT NOT NULL DEFAULT '', allocated_subnet TEXT NOT NULL DEFAULT '', status TEXT NOT NULL CHECK(status IN ('pending', 'consumed', 'revoked', 'expired')), created_by TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, consumed_at INTEGER NOT NULL DEFAULT 0);")?
+
+    self.exec_sql("CREATE TABLE IF NOT EXISTS node_certs (node_id TEXT PRIMARY KEY, serial_hex TEXT NOT NULL, cert_pem TEXT NOT NULL, issued_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0, revoked_at INTEGER NOT NULL DEFAULT 0);")?
   }
 
   // --- Users, Auth, Sessions & TOTP ---
@@ -1601,5 +1643,479 @@ pub class ControlDb {
       })
     }
     out
+  }
+
+  // --- Cluster CA, Ephemeral Join Tickets & Node Certificates ---
+
+  pub fn get_cluster_ca: ClusterCaRow? | ControlError {
+    st = self.prep("SELECT ca_cert_pem, ca_key_enc, ca_fingerprint, created_at FROM cluster_ca WHERE id = 1")?
+    defer { _ = st.close() }
+    if step_checked(st)? {
+      return ClusterCaRow {
+        ca_cert_pem: st.col_text(0),
+        ca_key_enc: st.col_text(1),
+        ca_fingerprint: st.col_text(2),
+        created_at: st.col_int(3)
+      }
+    }
+    nil
+  }
+
+  // Stores the singleton Cluster Root CA atomically if not already initialized.
+  // Returns the persisted row (preserving any existing CA on concurrent init).
+  pub fn save_cluster_ca_if_absent(
+    ca_cert_pem: String,
+    ca_key_enc: String,
+    ca_fingerprint: String
+  ): ClusterCaRow | ControlError {
+    self.exec_sql("BEGIN IMMEDIATE;")?
+    committed = false
+    defer {
+      if !committed { _ = self.exec_sql("ROLLBACK;") }
+    }
+    if existing = self.get_cluster_ca()? {
+      self.exec_sql("COMMIT;")?
+      committed = true
+      return existing
+    }
+    ts = time.now().unix_ms()
+    st = self.prep("INSERT INTO cluster_ca (id, ca_cert_pem, ca_key_enc, ca_fingerprint, created_at) VALUES (1, ?1, ?2, ?3, ?4)")?
+    defer { _ = st.close() }
+    bind_t(st, 1, ca_cert_pem)?
+    bind_t(st, 2, ca_key_enc)?
+    bind_t(st, 3, ca_fingerprint)?
+    bind_i(st, 4, ts)?
+    _ = step_checked(st)?
+    self.exec_sql("COMMIT;")?
+    committed = true
+    ClusterCaRow {
+      ca_cert_pem: ca_cert_pem,
+      ca_key_enc: ca_key_enc,
+      ca_fingerprint: ca_fingerprint,
+      created_at: ts
+    }
+  }
+
+  // Allocates the next unused WireGuard tunnel IP (10.99.0.2..254) and container subnet
+  // (10.100.<n>.0/24) inside an active transaction.
+  fn next_wg_and_subnet_idx: Int | ControlError {
+    used = Hash(Int, Bool).new()
+    // Reserve index 1 for the control plane (10.99.0.1, 10.100.1.0/24).
+    used[1] = true
+    st1 = self.prep("SELECT allocated_wg_ip FROM join_tickets WHERE allocated_wg_ip != '' AND status IN ('pending', 'consumed')")?
+    defer { _ = st1.close() }
+    while step_checked(st1)? {
+      ip = st1.col_text(0)
+      if ip.starts_with("10.99.0.") {
+        if n = ip.slice(8, ip.size).to_i() { used[n] = true }
+      }
+    }
+    st2 = self.prep("SELECT private_ip, container_subnet FROM nodes")?
+    defer { _ = st2.close() }
+    while step_checked(st2)? {
+      ip = st2.col_text(0)
+      if ip.starts_with("10.99.0.") {
+        if n = ip.slice(8, ip.size).to_i() { used[n] = true }
+      }
+      sub = st2.col_text(1)
+      if sub.starts_with("10.100.") {
+        rem = sub.slice(7, sub.size)
+        if dot = rem.index_of(".") {
+          if n = rem.slice(0, dot).to_i() { used[n] = true }
+        }
+      }
+    }
+    for i in 2..255 {
+      if !used.has(i) { return i }
+    }
+    ControlError.new_err("no available WireGuard node IP addresses in 10.99.0.0/24")
+  }
+
+  pub fn create_join_ticket(
+    node_name: String,
+    expected_ip: String,
+    network_mode: String,
+    ttl_seconds: Int,
+    created_by: String
+  ): JoinTicketIssued | ControlError {
+    n = node_name.strip()
+    ip = expected_ip.strip()
+    mode = network_mode.strip()
+    if n.size == 0 || n.size > 64 {
+      return ControlError.new_err("node_name must be 1..64 characters")
+    }
+    if ip.size == 0 || ip.size > 64 {
+      return ControlError.new_err("expected_ip is required")
+    }
+    if mode != "lan" && mode != "wireguard" {
+      return ControlError.new_err("network_mode must be 'lan' or 'wireguard'")
+    }
+    ttl = if ttl_seconds < 60 { 60 } else if ttl_seconds > 900 { 900 } else { ttl_seconds }
+
+    raw_token = random_token_hex(32)
+    tok_hash = hash_session_token(raw_token)
+    tid = "tkt_${random_token_hex(8)}"
+    ts = time.now().unix_ms()
+    exp = ts + ttl * 1000
+
+    self.exec_sql("BEGIN IMMEDIATE;")?
+    committed = false
+    defer {
+      if !committed { _ = self.exec_sql("ROLLBACK;") }
+    }
+
+    // Expire stale pending tickets before allocating WG/subnet indices so expired slots are reclaimed.
+    st_exp = self.prep("UPDATE join_tickets SET status = 'expired' WHERE status = 'pending' AND expires_at <= ?1")?
+    defer { _ = st_exp.close() }
+    bind_i(st_exp, 1, ts)?
+    _ = step_checked(st_exp)?
+
+    wg_ip = ""
+    subnet = ""
+    if mode == "wireguard" {
+      idx = self.next_wg_and_subnet_idx()?
+      wg_ip = "10.99.0.${idx}"
+      subnet = "10.100.${idx}.0/24"
+    }
+
+    st = self.prep("INSERT INTO join_tickets (id, node_name, expected_ip, network_mode, token_hash, allocated_wg_ip, allocated_subnet, status, created_by, created_at, expires_at, consumed_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8, ?9, ?10, 0)")?
+    defer { _ = st.close() }
+    bind_t(st, 1, tid)?
+    bind_t(st, 2, n)?
+    bind_t(st, 3, ip)?
+    bind_t(st, 4, mode)?
+    bind_t(st, 5, tok_hash)?
+    bind_t(st, 6, wg_ip)?
+    bind_t(st, 7, subnet)?
+    bind_t(st, 8, created_by)?
+    bind_i(st, 9, ts)?
+    bind_i(st, 10, exp)?
+    _ = step_checked(st)?
+
+    self.exec_sql("COMMIT;")?
+    committed = true
+    JoinTicketIssued {
+      ticket: JoinTicketRow {
+        id: tid,
+        node_name: n,
+        expected_ip: ip,
+        network_mode: mode,
+        allocated_wg_ip: wg_ip,
+        allocated_subnet: subnet,
+        status: "pending",
+        created_by: created_by,
+        created_at: ts,
+        expires_at: exp,
+        consumed_at: 0
+      },
+      raw_token: raw_token
+    }
+  }
+
+  pub fn expire_stale_join_tickets(now_ms: Int = 0): Void | ControlError {
+    ts = if now_ms > 0 { now_ms } else { time.now().unix_ms() }
+    st = self.prep("UPDATE join_tickets SET status = 'expired' WHERE status = 'pending' AND expires_at <= ?1")?
+    defer { _ = st.close() }
+    bind_i(st, 1, ts)?
+    _ = step_checked(st)?
+  }
+
+  pub fn list_join_tickets: Array(JoinTicketRow) | ControlError {
+    self.expire_stale_join_tickets()?
+    st = self.prep("SELECT id, node_name, expected_ip, network_mode, allocated_wg_ip, allocated_subnet, status, created_by, created_at, expires_at, consumed_at FROM join_tickets ORDER BY created_at DESC LIMIT 100")?
+    defer { _ = st.close() }
+    out: Array(JoinTicketRow) = []
+    while step_checked(st)? {
+      out.push(JoinTicketRow {
+        id: st.col_text(0),
+        node_name: st.col_text(1),
+        expected_ip: st.col_text(2),
+        network_mode: st.col_text(3),
+        allocated_wg_ip: st.col_text(4),
+        allocated_subnet: st.col_text(5),
+        status: st.col_text(6),
+        created_by: st.col_text(7),
+        created_at: st.col_int(8),
+        expires_at: st.col_int(9),
+        consumed_at: st.col_int(10)
+      })
+    }
+    out
+  }
+
+  pub fn active_join_allowed_ips: Array(String) | ControlError {
+    self.expire_stale_join_tickets()?
+    ts = time.now().unix_ms()
+    st = self.prep("SELECT DISTINCT expected_ip FROM join_tickets WHERE status = 'pending' AND expires_at > ?1")?
+    defer { _ = st.close() }
+    bind_i(st, 1, ts)?
+    out: Array(String) = []
+    while step_checked(st)? {
+      out.push(st.col_text(0))
+    }
+    out
+  }
+
+  pub fn revoke_join_ticket(id: String): Bool | ControlError {
+    self.exec_sql("BEGIN IMMEDIATE;")?
+    committed = false
+    defer {
+      if !committed { _ = self.exec_sql("ROLLBACK;") }
+    }
+    st_chk = self.prep("SELECT 1 FROM join_tickets WHERE id = ?1 AND status = 'pending'")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, id)?
+    found = step_checked(st_chk)?
+    if !found {
+      self.exec_sql("COMMIT;")?
+      committed = true
+      return false
+    }
+    st = self.prep("UPDATE join_tickets SET status = 'revoked' WHERE id = ?1 AND status = 'pending'")?
+    defer { _ = st.close() }
+    bind_t(st, 1, id)?
+    _ = step_checked(st)?
+    self.exec_sql("COMMIT;")?
+    committed = true
+    true
+  }
+
+  // Atomically validates and consumes a single-use join ticket.
+  // When `kernel_ip_verified` is false (default), requires `source_ip == expected_ip`.
+  // When `kernel_ip_verified` is true (ONLY when kernel nftables `inet airsailer_join`
+  // enforces `expected_ip` at L3/L4), validates token hash, pending status, and expiry.
+  pub fn consume_join_ticket(
+    raw_token: String,
+    source_ip: String,
+    now_ms: Int = 0,
+    kernel_ip_verified: Bool = false
+  ): JoinTicketRow | ControlError {
+    tok = raw_token.strip()
+    sip = source_ip.strip()
+    if tok.size == 0 || (!kernel_ip_verified && sip.size == 0) {
+      return ControlError.new_err("unauthorized: join_token and source_ip are required")
+    }
+    tok_hash = hash_session_token(tok)
+    ts = if now_ms > 0 { now_ms } else { time.now().unix_ms() }
+
+    self.exec_sql("BEGIN IMMEDIATE;")?
+    committed = false
+    defer {
+      if !committed { _ = self.exec_sql("ROLLBACK;") }
+    }
+
+    st = self.prep("SELECT id, node_name, expected_ip, network_mode, allocated_wg_ip, allocated_subnet, status, created_by, created_at, expires_at, consumed_at FROM join_tickets WHERE token_hash = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, tok_hash)?
+    if !step_checked(st)? {
+      return ControlError.new_err("unauthorized: invalid join token")
+    }
+    row = JoinTicketRow {
+      id: st.col_text(0),
+      node_name: st.col_text(1),
+      expected_ip: st.col_text(2),
+      network_mode: st.col_text(3),
+      allocated_wg_ip: st.col_text(4),
+      allocated_subnet: st.col_text(5),
+      status: st.col_text(6),
+      created_by: st.col_text(7),
+      created_at: st.col_int(8),
+      expires_at: st.col_int(9),
+      consumed_at: st.col_int(10)
+    }
+    if row.status != "pending" {
+      return ControlError.new_err("unauthorized: join ticket is ${row.status}")
+    }
+    if row.expires_at <= ts {
+      st_exp = self.prep("UPDATE join_tickets SET status = 'expired' WHERE id = ?1")?
+      defer { _ = st_exp.close() }
+      bind_t(st_exp, 1, row.id)?
+      _ = step_checked(st_exp)?
+      self.exec_sql("COMMIT;")?
+      committed = true
+      return ControlError.new_err("unauthorized: join ticket expired")
+    }
+    if !kernel_ip_verified && row.expected_ip != sip {
+      return ControlError.new_err("forbidden: source IP '${sip}' does not match whitelisted expected_ip")
+    }
+
+    st_upd = self.prep("UPDATE join_tickets SET status = 'consumed', consumed_at = ?1 WHERE id = ?2 AND status = 'pending'")?
+    defer { _ = st_upd.close() }
+    bind_i(st_upd, 1, ts)?
+    bind_t(st_upd, 2, row.id)?
+    _ = step_checked(st_upd)?
+
+    self.exec_sql("COMMIT;")?
+    committed = true
+    JoinTicketRow {
+      id: row.id,
+      node_name: row.node_name,
+      expected_ip: row.expected_ip,
+      network_mode: row.network_mode,
+      allocated_wg_ip: row.allocated_wg_ip,
+      allocated_subnet: row.allocated_subnet,
+      status: "consumed",
+      created_by: row.created_by,
+      created_at: row.created_at,
+      expires_at: row.expires_at,
+      consumed_at: ts
+    }
+  }
+
+  pub fn upsert_node_cert(
+    node_id: String,
+    serial_hex: String,
+    cert_pem: String,
+    expires_at: Int
+  ): NodeCertRow | ControlError {
+    ts = time.now().unix_ms()
+    st = self.prep("INSERT INTO node_certs (node_id, serial_hex, cert_pem, issued_at, expires_at, revoked, revoked_at) VALUES (?1, ?2, ?3, ?4, ?5, 0, 0) ON CONFLICT(node_id) DO UPDATE SET serial_hex = excluded.serial_hex, cert_pem = excluded.cert_pem, issued_at = excluded.issued_at, expires_at = excluded.expires_at, revoked = 0, revoked_at = 0")?
+    defer { _ = st.close() }
+    bind_t(st, 1, node_id)?
+    bind_t(st, 2, serial_hex)?
+    bind_t(st, 3, cert_pem)?
+    bind_i(st, 4, ts)?
+    bind_i(st, 5, expires_at)?
+    _ = step_checked(st)?
+    NodeCertRow {
+      node_id: node_id,
+      serial_hex: serial_hex,
+      cert_pem: cert_pem,
+      issued_at: ts,
+      expires_at: expires_at,
+      revoked: false,
+      revoked_at: 0
+    }
+  }
+
+  pub fn get_node_cert(node_id: String): NodeCertRow? | ControlError {
+    st = self.prep("SELECT node_id, serial_hex, cert_pem, issued_at, expires_at, revoked, revoked_at FROM node_certs WHERE node_id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, node_id)?
+    if step_checked(st)? {
+      return NodeCertRow {
+        node_id: st.col_text(0),
+        serial_hex: st.col_text(1),
+        cert_pem: st.col_text(2),
+        issued_at: st.col_int(3),
+        expires_at: st.col_int(4),
+        revoked: st.col_int(5) != 0,
+        revoked_at: st.col_int(6)
+      }
+    }
+    nil
+  }
+
+  // Atomically registers a joined node with a pre-assigned ID and persists its signed mTLS cert
+  // inside a single BEGIN IMMEDIATE transaction so partial failures never leave orphaned nodes.
+  pub fn register_joined_node_with_cert(
+    node_id: String,
+    name: String,
+    private_ip: String,
+    public_ip: String,
+    agent_url: String,
+    container_subnet: String,
+    serial_hex: String,
+    cert_pem: String,
+    expires_at: Int
+  ): NodeRow | ControlError {
+    ts = time.now().unix_ms()
+    self.exec_sql("BEGIN IMMEDIATE;")?
+    committed = false
+    defer {
+      if !committed { _ = self.exec_sql("ROLLBACK;") }
+    }
+    st_n = self.prep("INSERT INTO nodes (id, name, private_ip, public_ip, agent_url, container_subnet, status, lxcfs_healthy, last_seen_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'online', 1, ?7)")?
+    defer { _ = st_n.close() }
+    bind_t(st_n, 1, node_id)?
+    bind_t(st_n, 2, name.strip())?
+    bind_t(st_n, 3, private_ip.strip())?
+    bind_t(st_n, 4, public_ip.strip())?
+    bind_t(st_n, 5, agent_url.strip())?
+    bind_t(st_n, 6, container_subnet.strip())?
+    bind_i(st_n, 7, ts)?
+    _ = step_checked(st_n)?
+
+    st_c = self.prep("INSERT INTO node_certs (node_id, serial_hex, cert_pem, issued_at, expires_at, revoked, revoked_at) VALUES (?1, ?2, ?3, ?4, ?5, 0, 0) ON CONFLICT(node_id) DO UPDATE SET serial_hex = excluded.serial_hex, cert_pem = excluded.cert_pem, issued_at = excluded.issued_at, expires_at = excluded.expires_at, revoked = 0, revoked_at = 0")?
+    defer { _ = st_c.close() }
+    bind_t(st_c, 1, node_id)?
+    bind_t(st_c, 2, serial_hex)?
+    bind_t(st_c, 3, cert_pem)?
+    bind_i(st_c, 4, ts)?
+    bind_i(st_c, 5, expires_at)?
+    _ = step_checked(st_c)?
+
+    self.exec_sql("COMMIT;")?
+    committed = true
+    NodeRow {
+      id: node_id,
+      name: name.strip(),
+      private_ip: private_ip.strip(),
+      public_ip: public_ip.strip(),
+      agent_url: agent_url.strip(),
+      container_subnet: container_subnet.strip(),
+      status: "online",
+      lxcfs_healthy: true,
+      last_seen_at: ts
+    }
+  }
+
+  pub fn list_active_nodes: Array(NodeRow) | ControlError {
+    st = self.prep("SELECT n.id, n.name, n.private_ip, n.public_ip, n.agent_url, n.container_subnet, n.status, n.lxcfs_healthy, n.last_seen_at FROM nodes n LEFT JOIN node_certs nc ON nc.node_id = n.id WHERE n.status != 'revoked' AND COALESCE(nc.revoked, 0) = 0 ORDER BY n.name ASC")?
+    defer { _ = st.close() }
+    out: Array(NodeRow) = []
+    while step_checked(st)? {
+      out.push(NodeRow {
+        id: st.col_text(0),
+        name: st.col_text(1),
+        private_ip: st.col_text(2),
+        public_ip: st.col_text(3),
+        agent_url: st.col_text(4),
+        container_subnet: st.col_text(5),
+        status: st.col_text(6),
+        lxcfs_healthy: st.col_int(7) != 0,
+        last_seen_at: st.col_int(8)
+      })
+    }
+    out
+  }
+
+  pub fn revoke_node_cert(node_id: String): Bool | ControlError {
+    self.exec_sql("BEGIN IMMEDIATE;")?
+    committed = false
+    defer {
+      if !committed { _ = self.exec_sql("ROLLBACK;") }
+    }
+    st_chk = self.prep("SELECT 1 FROM node_certs WHERE node_id = ?1")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, node_id)?
+    if !step_checked(st_chk)? {
+      self.exec_sql("COMMIT;")?
+      committed = true
+      return false
+    }
+    ts = time.now().unix_ms()
+    st = self.prep("UPDATE node_certs SET revoked = 1, revoked_at = ?1 WHERE node_id = ?2")?
+    defer { _ = st.close() }
+    bind_i(st, 1, ts)?
+    bind_t(st, 2, node_id)?
+    _ = step_checked(st)?
+    st_n = self.prep("UPDATE nodes SET status = 'revoked' WHERE id = ?1")?
+    defer { _ = st_n.close() }
+    bind_t(st_n, 1, node_id)?
+    _ = step_checked(st_n)?
+    self.exec_sql("COMMIT;")?
+    committed = true
+    true
+  }
+
+  pub fn is_node_cert_revoked(node_id: String): Bool | ControlError {
+    st = self.prep("SELECT revoked FROM node_certs WHERE node_id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, node_id)?
+    if step_checked(st)? {
+      return st.col_int(0) != 0
+    }
+    false
   }
 }

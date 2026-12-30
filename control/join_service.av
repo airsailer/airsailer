@@ -1,0 +1,298 @@
+// Zero-trust ephemeral cluster join orchestration and Cluster CA management.
+// Separates admin ticket management (port 8080, authenticated admin) from the
+// dedicated ephemeral join exchange (port 9444, IP-whitelisted via nftables +
+// single-use CSPRNG token + Cluster CA SHA-256 pinning).
+
+import std.http
+import std.json
+import std.sync { Mutex }
+import control.agent_client { is_valid_agent_segment, is_valid_canonical_ip }
+import control.cluster_ca { SignedNodeCert, init_cluster_ca, sign_node_csr }
+import control.crypto { ControlError, random_token_hex }
+import control.db { ClusterCaRow, ControlDb, JoinTicketIssued, JoinTicketRow, NodeRow, SessionRow }
+import control.join_firewall { JoinFirewall }
+
+fn join_ok_json(body: String, status: Int = 200): http.Response {
+  http.Response.text(body, status)
+    .header("Content-Type", "application/json")
+    .header("Cache-Control", "no-store")
+}
+
+fn join_err_json(status: Int, msg: String): http.Response {
+  b = json.Json.object()
+  b.set("error", msg)
+  join_ok_json(b.end().to_s(), status)
+}
+
+// Ensures the singleton Cluster Root CA exists in SQLite (initializing it once on first use).
+pub fn ensure_cluster_ca(cdb: ControlDb, key32: Bytes): ClusterCaRow | ControlError {
+  if existing = cdb.get_cluster_ca()? {
+    return existing
+  }
+  bundle = init_cluster_ca(key32)?
+  cdb.save_cluster_ca_if_absent(bundle.ca_cert_pem, bundle.ca_key_enc, bundle.ca_fingerprint_sha256)
+}
+
+pub class JoinService {
+  pub enc_key32: Bytes
+  pub firewall: JoinFirewall
+  pub join_port: Int
+  pub control_join_host: String
+  pub sync_firewall: Bool
+  pub fw_gate: Mutex(Int)?
+
+  pub fn self.create(
+    enc_key32: Bytes,
+    firewall: JoinFirewall,
+    join_port: Int = 9444,
+    control_join_host: String = "127.0.0.1",
+    sync_firewall: Bool = false,
+    fw_gate: Mutex(Int)? = nil
+  ): JoinService {
+    JoinService.new(enc_key32, firewall, join_port, control_join_host, sync_firewall, fw_gate)
+  }
+
+  fn initialize(self.enc_key32, self.firewall, self.join_port, self.control_join_host, self.sync_firewall, self.fw_gate) {
+  }
+
+  // Synchronizes `table inet airsailer_join` with all currently active pending join IPs,
+  // serialized by `fw_gate` when provided so concurrent 8080/9444 handlers cannot race.
+  pub fn sync_active_firewall(cdb: ControlDb): Void | ControlError {
+    if !self.sync_firewall {
+      return
+    }
+    do_sync = (): Void | ControlError {
+      ips = cdb.active_join_allowed_ips()?
+      self.firewall.sync_allowed_ips(self.join_port, ips)
+    }
+    if gate = self.fw_gate {
+      return gate.with((_g): Void | ControlError { do_sync() })
+    }
+    do_sync()
+  }
+
+  // GET /api/v1/cluster/ca (admin)
+  pub fn handle_get_ca(cdb: ControlDb): http.Response {
+    ca = switch ensure_cluster_ca(cdb, self.enc_key32) {
+      case c: ClusterCaRow { c }
+      case err: ControlError { return join_err_json(500, err.message()) }
+    }
+    b = json.Json.object()
+    b.set("ca_fingerprint_sha256", ca.ca_fingerprint)
+    b.set("ca_cert_pem", ca.ca_cert_pem)
+    b.set("created_at", ca.created_at)
+    join_ok_json(b.end().to_s())
+  }
+
+  // POST /api/v1/nodes/join-tickets (admin)
+  pub fn handle_create_ticket(cdb: ControlDb, sess: SessionRow, body: String): http.Response {
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return join_err_json(400, "invalid JSON: ${err.message}") }
+    }
+    node_name = (doc.str("node_name") ?? "").strip()
+    expected_ip = (doc.str("expected_ip") ?? "").strip()
+    network_mode = (doc.str("network_mode") ?? "wireguard").strip()
+    ttl_seconds = doc.int("ttl_seconds") ?? 300
+
+    if !is_valid_agent_segment(node_name) {
+      return join_err_json(400, "invalid node_name '${node_name}'")
+    }
+    if !is_valid_canonical_ip(expected_ip) {
+      return join_err_json(400, "expected_ip must be a valid canonical IPv4 or IPv6 literal")
+    }
+    if network_mode != "lan" && network_mode != "wireguard" {
+      return join_err_json(400, "network_mode must be 'lan' or 'wireguard'")
+    }
+
+    ca = switch ensure_cluster_ca(cdb, self.enc_key32) {
+      case c: ClusterCaRow { c }
+      case err: ControlError { return join_err_json(500, err.message()) }
+    }
+    issued = switch cdb.create_join_ticket(node_name, expected_ip, network_mode, ttl_seconds, sess.user_id) {
+      case it: JoinTicketIssued { it }
+      case err: ControlError { return join_err_json(400, err.message()) }
+    }
+    switch self.sync_active_firewall(cdb) {
+      case err: ControlError {
+        _ = cdb.revoke_join_ticket(issued.ticket.id)
+        return join_err_json(500, "failed to apply join firewall whitelist: ${err.message()}")
+      }
+      else { }
+    }
+    _ = cdb.record_audit(sess.user_id, "node.join_ticket_create", "${issued.ticket.id}:${node_name}:${expected_ip}")
+
+    host_disp = if self.control_join_host.contains(":") && !self.control_join_host.starts_with("[") {
+      "[${self.control_join_host}]"
+    } else {
+      self.control_join_host
+    }
+    join_cmd = "sudo airsailer-agent join --control=https://${host_disp}:${self.join_port} --token=${issued.raw_token} --ca-sha256=${ca.ca_fingerprint}"
+
+    b = json.Json.object()
+    b.set("id", issued.ticket.id)
+    b.set("node_name", issued.ticket.node_name)
+    b.set("expected_ip", issued.ticket.expected_ip)
+    b.set("network_mode", issued.ticket.network_mode)
+    b.set("allocated_wg_ip", issued.ticket.allocated_wg_ip)
+    b.set("allocated_subnet", issued.ticket.allocated_subnet)
+    b.set("status", issued.ticket.status)
+    b.set("expires_at", issued.ticket.expires_at)
+    b.set("join_token", issued.raw_token)
+    b.set("ca_sha256", ca.ca_fingerprint)
+    b.set("join_command", join_cmd)
+    join_ok_json(b.end().to_s(), 201)
+  }
+
+  // GET /api/v1/nodes/join-tickets (admin)
+  pub fn handle_list_tickets(cdb: ControlDb): http.Response {
+    rows = switch cdb.list_join_tickets() {
+      case xs: Array(JoinTicketRow) { xs }
+      case err: ControlError { return join_err_json(500, err.message()) }
+    }
+    _ = self.sync_active_firewall(cdb)
+    parts: Array(String) = []
+    for r in rows {
+      b = json.Json.object()
+      b.set("id", r.id)
+      b.set("node_name", r.node_name)
+      b.set("expected_ip", r.expected_ip)
+      b.set("network_mode", r.network_mode)
+      b.set("allocated_wg_ip", r.allocated_wg_ip)
+      b.set("allocated_subnet", r.allocated_subnet)
+      b.set("status", r.status)
+      b.set("expires_at", r.expires_at)
+      b.set("consumed_at", r.consumed_at)
+      parts.push(b.end().to_s())
+    }
+    join_ok_json("[${parts.join(",")}]")
+  }
+
+  // DELETE /api/v1/nodes/join-tickets/:id (admin)
+  pub fn handle_revoke_ticket(cdb: ControlDb, sess: SessionRow, ticket_id: String): http.Response {
+    revoked = switch cdb.revoke_join_ticket(ticket_id) {
+      case b: Bool { b }
+      case err: ControlError { return join_err_json(500, err.message()) }
+    }
+    if !revoked {
+      return join_err_json(404, "pending join ticket not found")
+    }
+    _ = self.sync_active_firewall(cdb)
+    _ = cdb.record_audit(sess.user_id, "node.join_ticket_revoke", ticket_id)
+    join_ok_json("{\"ok\":true}")
+  }
+
+  // POST /api/v1/nodes/:id/revoke-cert (admin)
+  pub fn handle_revoke_node_cert(cdb: ControlDb, sess: SessionRow, node_id: String): http.Response {
+    revoked = switch cdb.revoke_node_cert(node_id) {
+      case b: Bool { b }
+      case err: ControlError { return join_err_json(500, err.message()) }
+    }
+    if !revoked {
+      return join_err_json(404, "node certificate not found")
+    }
+    _ = cdb.record_audit(sess.user_id, "node.cert_revoke", node_id)
+    join_ok_json("{\"ok\":true,\"node_id\":\"${node_id}\",\"revoked\":true}")
+  }
+
+  // POST /v1/join (dedicated ephemeral join endpoint on port 9444).
+  // `source_ip` MUST come from a verified TCP peer address (never from untrusted JSON).
+  // `kernel_ip_verified` may ONLY be true when the Linux kernel `inet airsailer_join`
+  // nftables whitelist is active on the join port.
+  pub fn handle_join_exchange(
+    cdb: ControlDb,
+    body: String,
+    source_ip: String,
+    kernel_ip_verified: Bool = false
+  ): http.Response {
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return join_err_json(400, "invalid JSON: ${err.message}") }
+    }
+    join_token = (doc.str("join_token") ?? "").strip()
+    csr_pem = doc.str("csr_pem") ?? ""
+    if join_token.size == 0 || csr_pem.size == 0 {
+      return join_err_json(400, "join_token and csr_pem are required")
+    }
+    if !csr_pem.contains("-----BEGIN CERTIFICATE REQUEST-----") {
+      return join_err_json(400, "csr_pem missing BEGIN CERTIFICATE REQUEST header")
+    }
+
+    ticket = switch cdb.consume_join_ticket(join_token, source_ip, 0, kernel_ip_verified) {
+      case t: JoinTicketRow { t }
+      case err: ControlError {
+        msg = err.message()
+        if msg.starts_with("forbidden: ") {
+          return join_err_json(403, msg.slice(11, msg.size))
+        }
+        if msg.starts_with("unauthorized: ") {
+          return join_err_json(401, msg.slice(14, msg.size))
+        }
+        return join_err_json(400, msg)
+      }
+    }
+
+    // Immediately remove this IP from `inet airsailer_join` now that the single-use ticket is consumed.
+    _ = self.sync_active_firewall(cdb)
+
+    ca = switch ensure_cluster_ca(cdb, self.enc_key32) {
+      case c: ClusterCaRow { c }
+      case err: ControlError { return join_err_json(500, err.message()) }
+    }
+
+    priv_ip = if ticket.network_mode == "wireguard" && ticket.allocated_wg_ip.size > 0 {
+      ticket.allocated_wg_ip
+    } else {
+      ticket.expected_ip
+    }
+    subnet = if ticket.allocated_subnet.size > 0 {
+      ticket.allocated_subnet
+    } else {
+      "10.100.0.0/24"
+    }
+    host_url = if priv_ip.contains(":") { "https://[${priv_ip}]:9443" } else { "https://${priv_ip}:9443" }
+
+    // Pre-generate node_id and sign CSR BEFORE persisting to SQLite so signing errors
+    // never leave orphaned `nodes` rows.
+    node_id = "nod_${random_token_hex(8)}"
+    san_ips: Array(String) = [priv_ip, "127.0.0.1"]
+    if ticket.expected_ip != priv_ip {
+      san_ips.push(ticket.expected_ip)
+    }
+
+    signed = switch sign_node_csr(self.enc_key32, ca.ca_cert_pem, ca.ca_key_enc, csr_pem, node_id, san_ips, 90) {
+      case s: SignedNodeCert { s }
+      case err: ControlError { return join_err_json(400, "CSR signing failed: ${err.message()}") }
+    }
+
+    node = switch cdb.register_joined_node_with_cert(
+      node_id,
+      ticket.node_name,
+      priv_ip,
+      ticket.expected_ip,
+      host_url,
+      subnet,
+      signed.serial_hex,
+      signed.cert_pem,
+      signed.expires_at
+    ) {
+      case n: NodeRow { n }
+      case err: ControlError { return join_err_json(500, "failed to register joined node: ${err.message()}") }
+    }
+    eff_src = if source_ip.size > 0 { source_ip } else { ticket.expected_ip }
+    _ = cdb.record_audit(ticket.created_by, "node.join_complete", "${node.id}:${node.name}:${eff_src}")
+
+    b = json.Json.object()
+    b.set("node_id", node.id)
+    b.set("node_name", node.name)
+    b.set("network_mode", ticket.network_mode)
+    b.set("private_ip", priv_ip)
+    b.set("container_subnet", subnet)
+    b.set("agent_port", 9443)
+    b.set("ca_cert_pem", ca.ca_cert_pem)
+    b.set("node_cert_pem", signed.cert_pem)
+    b.set("serial_hex", signed.serial_hex)
+    b.set("expires_at", signed.expires_at)
+    join_ok_json(b.end().to_s(), 201)
+  }
+}

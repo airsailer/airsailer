@@ -5,6 +5,7 @@ import std.http
 import std.json
 import control.crypto { ControlError }
 import control.db { NodeRow }
+import control.mtls_http { MtlsHttpReply, mtls_http_request }
 
 pub struct AgentHttpReply {
   pub status: Int
@@ -413,6 +414,36 @@ pub class AgentClient {
   pub fn self.http_client(timeout_ms: Int = 15000, create_timeout_ms: Int = 300000): AgentClient {
     make_fn = (t_ms: Int): fn(String, String, String, String): AgentHttpReply | ControlError {
       (method, url, body, bearer_token) {
+        headers = Hash(String, String).new()
+        headers["Content-Type"] = "application/json"
+        if bearer_token.size > 0 {
+          headers["Authorization"] = "Bearer ${bearer_token}"
+        }
+        resp = switch http.request(method, url, body, headers, false, t_ms) {
+          case r: http.Response { r }
+          case err: http.HttpError { return ControlError.new_err("agent request ${method} ${url} failed: ${err.message}") }
+        }
+        AgentHttpReply { status: resp.status, body: resp.body_text() ?? "" }
+      }
+    }
+    AgentClient.new(make_fn(timeout_ms), make_fn(create_timeout_ms))
+  }
+
+  // Returns an AgentClient that uses native mTLS (`ca_file`, `client_cert`, `client_key`)
+  // for `https://` agent URLs and falls back to loopback `http://` for local dev nodes.
+  pub fn self.mtls_client(
+    ca_file: String,
+    client_cert: String,
+    client_key: String,
+    timeout_ms: Int = 15000,
+    create_timeout_ms: Int = 300000
+  ): AgentClient {
+    make_fn = (t_ms: Int): fn(String, String, String, String): AgentHttpReply | ControlError {
+      (method, url, body, bearer_token) {
+        if url.starts_with("https://") {
+          rep = mtls_http_request(method, url, body, bearer_token, ca_file, client_cert, client_key, t_ms)?
+          return AgentHttpReply { status: rep.status, body: rep.body }
+        }
         headers = Hash(String, String).new()
         headers["Content-Type"] = "application/json"
         if bearer_token.size > 0 {

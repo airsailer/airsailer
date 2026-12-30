@@ -1,17 +1,30 @@
 // airsailer-control CLI entrypoint: `serve` and `reset-superadmin`.
 
+import std.fs
 import std.http
+import std.json
 import std.process
-import control.agent_client { AgentClient }
+import std.sync { Mutex }
+import std.tls
+import control.agent_client { AgentClient, is_valid_canonical_ip }
 import control.api { ControlApi }
+import control.cluster_ca {
+  ControlCertBundle,
+  issue_control_cert,
+  write_public_file_0644,
+  write_secret_file_0600
+}
 import control.crypto { ControlError, derive_master_key }
-import control.db { ControlDb, UserRow }
+import control.db { ClusterCaRow, ControlDb, UserRow }
+import control.join_firewall { JoinFirewall }
+import control.join_service { JoinService, ensure_cluster_ca }
+import control.tls_engine { is_valid_cert_domain }
 
 fn print_usage {
   puts("airsailer-control — Airsailer multi-node control plane")
   puts("")
   puts("Usage:")
-  puts("  airsailer-control serve [--host=127.0.0.1] [--port=8080] [--db=/var/lib/airsailer/control.db]")
+  puts("  airsailer-control serve [--host=127.0.0.1] [--port=8080] [--db=/var/lib/airsailer/control.db] [--mtls-dir=/var/lib/airsailer/control/pki] [--join-host=HOST] [--join-port=9444] [--join-firewall]")
   puts("  airsailer-control reset-superadmin --email=ADMIN_EMAIL [--password=NEW_PASS | env AIRSAILER_SUPERADMIN_PASSWORD] [--db=/var/lib/airsailer/control.db]")
   puts("")
   puts("Environment:")
@@ -41,6 +54,10 @@ fn main {
   db_path = "/var/lib/airsailer/control.db"
   host = "127.0.0.1"
   port = 8080
+  mtls_dir = ""
+  join_host = ""
+  join_port = 9444
+  join_firewall = false
   email = ""
   password = ""
 
@@ -49,6 +66,10 @@ fn main {
     if a.starts_with("--db=") { db_path = a.slice(5, a.size) }
     if a.starts_with("--host=") { host = a.slice(7, a.size) }
     if a.starts_with("--port=") { port = a.slice(7, a.size).to_i() ?? 8080 }
+    if a.starts_with("--mtls-dir=") { mtls_dir = a.slice(11, a.size) }
+    if a.starts_with("--join-host=") { join_host = a.slice(12, a.size) }
+    if a.starts_with("--join-port=") { join_port = a.slice(12, a.size).to_i() ?? 9444 }
+    if a == "--join-firewall" { join_firewall = true }
     if a.starts_with("--email=") { email = a.slice(8, a.size) }
     if a.starts_with("--password=") { password = a.slice(11, a.size) }
   }
@@ -100,14 +121,182 @@ fn main {
     }
 
     // Initialize schema once on startup and restrict database file permissions to 0600.
-    switch ControlDb.open(db_path, true) {
-      case d: ControlDb { d.close() }
+    init_db = switch ControlDb.open(db_path, true) {
+      case d: ControlDb { d }
       case err: ControlError {
         puts("failed to initialize database '${db_path}': ${err.message()}")
         exit(1)
+        return
       }
     }
     restrict_db_permissions(db_path)
+
+    // Bootstrap Cluster CA and control-plane mTLS credentials if --mtls-dir or --join-host is set.
+    eff_mtls_dir = if mtls_dir.size > 0 {
+      mtls_dir
+    } else if join_host.size > 0 {
+      "${db_path}.pki"
+    } else {
+      ""
+    }
+    ca_file = ""
+    ctrl_chain_file = ""
+    ctrl_key_file = ""
+    if eff_mtls_dir.size > 0 {
+      ca = switch ensure_cluster_ca(init_db, key32) {
+        case c: ClusterCaRow { c }
+        case err: ControlError {
+          puts("failed to initialize Cluster CA: ${err.message()}")
+          init_db.close()
+          exit(1)
+          return
+        }
+      }
+      ca_file = "${eff_mtls_dir}/ca.crt"
+      ctrl_chain_file = "${eff_mtls_dir}/control-chain.pem"
+      ctrl_key_file = "${eff_mtls_dir}/control.key"
+      if !fs.exists(ctrl_chain_file) || !fs.exists(ctrl_key_file) {
+        san_ips: Array(String) = ["127.0.0.1"]
+        san_dns: Array(String) = []
+        if join_host.size > 0 && join_host != "0.0.0.0" && join_host != "::" && join_host != "127.0.0.1" {
+          if is_valid_canonical_ip(join_host) {
+            san_ips.push(join_host)
+          } else if is_valid_cert_domain(join_host) {
+            san_dns.push(join_host)
+          }
+        }
+        cb = switch issue_control_cert(key32, ca.ca_cert_pem, ca.ca_key_enc, san_ips, 90, san_dns) {
+          case b: ControlCertBundle { b }
+          case err: ControlError {
+            puts("failed to issue control mTLS cert: ${err.message()}")
+            init_db.close()
+            exit(1)
+            return
+          }
+        }
+        switch write_secret_file_0600(eff_mtls_dir, ctrl_key_file, cb.key_pem) {
+          case err: ControlError {
+            puts("failed to persist control private key: ${err.message()}")
+            init_db.close()
+            exit(1)
+          }
+          else { }
+        }
+        switch write_public_file_0644(eff_mtls_dir, ca_file, ca.ca_cert_pem) {
+          case err: ControlError {
+            puts("failed to persist Cluster CA cert: ${err.message()}")
+            init_db.close()
+            exit(1)
+          }
+          else { }
+        }
+        switch write_public_file_0644(eff_mtls_dir, ctrl_chain_file, "${cb.cert_pem}\n${ca.ca_cert_pem}") {
+          case err: ControlError {
+            puts("failed to persist control cert chain: ${err.message()}")
+            init_db.close()
+            exit(1)
+          }
+          else { }
+        }
+      } else {
+        switch write_public_file_0644(eff_mtls_dir, ca_file, ca.ca_cert_pem) {
+          case err: ControlError {
+            puts("failed to refresh Cluster CA cert: ${err.message()}")
+            init_db.close()
+            exit(1)
+          }
+          else { }
+        }
+      }
+      puts("Cluster CA ready: sha256:${ca.ca_fingerprint}")
+    }
+
+    join_pub_host = if join_host.size > 0 { join_host } else { "127.0.0.1" }
+    fw_gate = Mutex(Int).new(0)
+
+    // Enforce fail-closed firewall on non-loopback join listeners, and apply default-drop at startup.
+    if join_host.size > 0 {
+      if !is_loopback(join_host) && !join_firewall {
+        puts("error: refusing to bind join endpoint on non-loopback host '${join_host}' without --join-firewall (nftables whitelist)")
+        init_db.close()
+        exit(1)
+      }
+      if join_firewall {
+        boot_join_svc = JoinService.create(key32, JoinFirewall.system(), join_port, join_pub_host, true, fw_gate)
+        switch boot_join_svc.sync_active_firewall(init_db) {
+          case err: ControlError {
+            puts("error: failed to initialize join firewall default-drop table: ${err.message()}")
+            init_db.close()
+            exit(1)
+          }
+          else { }
+        }
+      }
+    }
+    init_db.close()
+
+    // Launch dedicated ephemeral join TLS listener on port 9444 when --join-host is configured.
+    if join_host.size > 0 && ctrl_chain_file.size > 0 && ctrl_key_file.size > 0 {
+      puts("airsailer-control join endpoint starting on https://${join_host}:${join_port} (nftables_whitelist=${join_firewall})")
+      j_db_path = db_path
+      j_key32 = key32
+      j_host = join_host
+      j_port = join_port
+      j_pub = join_pub_host
+      j_fw = join_firewall
+      j_chain = ctrl_chain_file
+      j_key = ctrl_key_file
+      j_gate = fw_gate
+      _ = spawn {
+        switch tls.listen(j_port, j_chain, j_key, j_host) {
+          case j_listener: tls.Listener {
+            defer j_listener.close()
+            j_svc = JoinService.create(j_key32, JoinFirewall.system(), j_port, j_pub, j_fw, j_gate)
+            while true {
+              conn = switch j_listener.accept() {
+                case c: tls.Conn { c }
+                case tls.TlsError { continue }
+              }
+              _ = tls.serve_https_conn(conn, (req: tls.HttpsRequest): tls.HttpsReply {
+                if req.method != "POST" || req.path != "/v1/join" {
+                  return tls.HttpsReply {
+                    status: 404,
+                    content_type: "application/json",
+                    body: "{\"error\":\"not found\"}".bytes
+                  }
+                }
+                body = req.body_text() ?? ""
+                cdb = switch ControlDb.open(j_db_path, false) {
+                  case d: ControlDb { d }
+                  case err: ControlError {
+                    return tls.HttpsReply {
+                      status: 500,
+                      content_type: "application/json",
+                      body: "{\"error\":\"db open failed\"}".bytes
+                    }
+                  }
+                }
+                defer cdb.close()
+                // Never trust client-supplied source_ip in JSON: on direct TLS with --join-firewall,
+                // kernel nftables `inet airsailer_join` enforces expected_ip at L3/L4; on loopback,
+                // peer is strictly 127.0.0.1.
+                peer_ip = if j_fw { "" } else { "127.0.0.1" }
+                resp = j_svc.handle_join_exchange(cdb, body, peer_ip, j_fw)
+                tls.HttpsReply {
+                  status: resp.status,
+                  content_type: "application/json",
+                  body: resp.body
+                }
+              }, 65536, 5000)
+              conn.close()
+            }
+          }
+          case err: tls.TlsError {
+            puts("failed to start join TLS listener on ${j_host}:${j_port}: ${err.message()}")
+          }
+        }
+      }
+    }
 
     if !is_loopback(host) {
       puts("warning: binding plaintext HTTP control plane on non-loopback host '${host}'; terminate TLS via reverse proxy")
@@ -124,7 +313,13 @@ fn main {
     // Per-request SQLite WAL connections with busy_timeout=5000 + BEGIN IMMEDIATE
     // allow concurrent requests without blocking /health or UI behind slow agent fan-outs.
     _ = srv.fallback((req: http.Request): http.Response {
-      api = ControlApi.new(db_path, key32, agent_token, AgentClient.http_client())
+      client = if ca_file.size > 0 && ctrl_chain_file.size > 0 && ctrl_key_file.size > 0 {
+        AgentClient.mtls_client(ca_file, ctrl_chain_file, ctrl_key_file)
+      } else {
+        AgentClient.http_client()
+      }
+      req_join_svc = JoinService.create(key32, JoinFirewall.system(), join_port, join_pub_host, join_firewall, fw_gate)
+      api = ControlApi.new(db_path, key32, agent_token, client, req_join_svc)
       api.handle(req)
     })
     srv.serve()
