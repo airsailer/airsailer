@@ -66,7 +66,7 @@ jobs:
       - name: Integration & API tests coverage & JUnit
         run: |
           set -o pipefail
-          avant test --coverage --coverage-full-lines --junit junit-integration.xml tests/test_control_api.av tests/test_agent_client.av tests/test_login_lockout.av tests/test_cluster_join.av tests/test_wireguard.av tests/test_ops_and_telemetry.av tests/test_acme_ha.av | tee /tmp/cov-api.txt
+          avant test --coverage --coverage-full-lines --junit junit-integration.xml tests/test_control_api.av tests/test_control_security.av tests/test_agent_client.av tests/test_login_lockout.av tests/test_cluster_join.av tests/test_wireguard.av tests/test_ops_and_telemetry.av tests/test_acme_ha.av | tee /tmp/cov-api.txt
           cp coverage/lcov.info coverage/integration.lcov
           {
             echo "## Airsailer — Integration & API Test Coverage"
@@ -157,7 +157,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -178,12 +178,12 @@ jobs:
       - name: Fetch dependencies
         run: avant fetch
 
-      - name: Run mutation testing (shard ${{ matrix.shard }}/3)
+      - name: Run mutation testing (shard ${{ matrix.shard }}/5)
         run: |
           set -o pipefail
-          avant test --mutate --shard "${{ matrix.shard }}/3" | tee "/tmp/mutation-report-shard-${{ matrix.shard }}.txt"
+          avant test --mutate --shard "${{ matrix.shard }}/5" | tee "/tmp/mutation-report-shard-${{ matrix.shard }}.txt"
           {
-            echo "## Airsailer — Mutation Testing (Shard ${{ matrix.shard }}/3)"
+            echo "## Airsailer — Mutation Testing (Shard ${{ matrix.shard }}/5)"
             echo '```'
             grep -E "^(mutate |Mutation score:)" "/tmp/mutation-report-shard-${{ matrix.shard }}.txt" || head -20 "/tmp/mutation-report-shard-${{ matrix.shard }}.txt"
             echo '```'
