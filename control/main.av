@@ -378,6 +378,29 @@ fn main {
       }
     }
 
+    // Periodic reaper expiring stale join tickets and re-syncing `table inet airsailer_join`
+    // so expired IPs never remain whitelisted on port 9444.
+    if join_host.size > 0 && join_firewall {
+      r_db = db_path
+      r_key32 = key32
+      r_port = join_port
+      r_pub = join_pub_host
+      r_gate = fw_gate
+      _ = spawn {
+        r_svc = JoinService.create(r_key32, JoinFirewall.system(), r_port, r_pub, true, r_gate)
+        while true {
+          time.sleep_ms(15000)
+          switch ControlDb.open(r_db, false) {
+            case rdb: ControlDb {
+              _ = r_svc.sync_active_firewall(rdb)
+              rdb.close()
+            }
+            case ControlError { }
+          }
+        }
+      }
+    }
+
     // Background node heartbeat & LVM thin-pool telemetry poller.
     if heartbeat_sec != 0 && (heartbeat_sec < 5 || heartbeat_sec > 86400) {
       puts("error: --heartbeat-sec must be 0 (disabled) or between 5 and 86400")

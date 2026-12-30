@@ -585,7 +585,9 @@ fn main {
           case c: tls.Conn { c }
           case tls.TlsError { continue }
         }
-        // Keep per-connection read timeout tight (30s) on direct mTLS accept loop.
+        // Avant std.tls.Conn is single-thread-affine (cannot be moved across spawn), so direct
+        // mTLS serves inline with a tight 30s timeout; for high-concurrency production nodes,
+        // terminate mTLS via local Nginx on private_ip proxying to multi-threaded 127.0.0.1:9443.
         _ = tls.serve_https_conn(conn, (req: tls.HttpsRequest): tls.HttpsReply {
           resp = dispatch(req.method, req.path, req.header("authorization") ?? "", req.body_text() ?? "")
           tls.HttpsReply {

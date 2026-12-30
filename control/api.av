@@ -929,15 +929,17 @@ pub class ControlApi {
       return err_resp(403, "node '${node.name}' certificate has been revoked")
     }
     init_state = if node.agent_url.size > 0 { "CREATING" } else { "STOPPED" }
+    // Clones always start with a fresh 250m shared CPU allocation on the agent so they never
+    // collide with the source container's exclusive CPU cores; record matching values in SQLite.
     new_id = switch cdb.record_container(
       ct.project_id,
       ct.node_id,
       target,
       ct.template,
       ct.distro_release,
-      ct.vcpus,
-      ct.millicores,
-      ct.shared_cpu,
+      1,
+      250,
+      true,
       ct.ram_mb,
       ct.disk_gb,
       "",

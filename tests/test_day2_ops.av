@@ -262,6 +262,29 @@ fn test_day2_ops_telemetry_and_backup {
     http.Header { name: "Authorization", value: "Bearer ${admin_tok}" }
   ], "{\"target_name\":\"web-1-snap\",\"snapshot\":true}".bytes))
   assert_true(r_clone_ok.status == 200 && (r_clone_ok.body_text() ?? "").contains("\"name\":\"web-1-snap\""), "POST /api/v1/containers/:id/clone creates thin snapshot clone")
+  clone_doc = switch json.Json.parse(r_clone_ok.body_text() ?? "") {
+    case v: json.Json { v }
+    case err: json.JsonError {
+      puts("FAIL parse clone: ${err.message}")
+      exit(1)
+      return
+    }
+  }
+  clone_id = clone_doc.str("id") ?? ""
+  clone_row = switch cdb.get_container(clone_id) {
+    case c: ContainerRow { c }
+    case nil {
+      puts("FAIL cloned row missing")
+      exit(1)
+      return
+    }
+    case err: ControlError {
+      puts("FAIL get cloned row: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  assert_true(clone_row.vcpus == 1 && clone_row.millicores == 250 && clone_row.shared_cpu, "cloned container DB CPU matches agent 250m shared allocation")
 
   r_clone_dup = api.handle(http.Request.build("POST", "/api/v1/containers/${cid}/clone", [
     http.Header { name: "Authorization", value: "Bearer ${admin_tok}" }

@@ -258,6 +258,9 @@ pub class JoinService {
       case t: JoinTicketRow { t }
       case err: ControlError {
         msg = err.message()
+        if msg.contains("expired") {
+          _ = self.sync_active_firewall(cdb)
+        }
         if msg.starts_with("forbidden: ") {
           return join_err_json(403, msg.slice(11, msg.size))
         }

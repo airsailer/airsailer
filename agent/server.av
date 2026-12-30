@@ -20,7 +20,9 @@ import sail_containers {
   Network,
   NetworkMode,
   SailError,
-  StorageMode
+  StorageMode,
+  format_ram_mb,
+  parse_ram_mb
 }
 import control.agent_client { is_valid_agent_segment }
 import agent.config { AgentConfig, load_agent_config }
@@ -393,11 +395,7 @@ pub class AgentService {
         case err: SailError { return json_err(400, "failed to load container config: ${err.message()}") }
       }
       prev_ram_val = ed_chk.get("lxc.cgroup2.memory.max") ?? ""
-      old_mb = if prev_ram_val.ends_with("M") {
-        prev_ram_val.slice(0, prev_ram_val.size - 1).to_i() ?? 0
-      } else {
-        0
-      }
+      old_mb = parse_ram_mb(prev_ram_val) ?? 0
       delta_mb = ram_mb - old_mb
       if delta_mb > 0 {
         hs = self.sail.host_status()
@@ -419,7 +417,7 @@ pub class AgentService {
         case e: LxcConfigEditor { e }
         case err: SailError { return json_err(400, "failed to load container config: ${err.message()}") }
       }
-      ed.set("lxc.cgroup2.memory.max", "${ram_mb}M")
+      ed.set("lxc.cgroup2.memory.max", format_ram_mb(ram_mb))
       switch ed.save() {
         case err: SailError { return json_err(500, "failed to save container config: ${err.message()}") }
         else { }
@@ -468,7 +466,7 @@ pub class AgentService {
       case err: SailError { return json_err(400, "failed to load source container config: ${err.message()}") }
     }
     mem_str = src_ed.get("lxc.cgroup2.memory.max") ?? "512M"
-    ram_mb = if mem_str.ends_with("M") { mem_str.slice(0, mem_str.size - 1).to_i() ?? 512 } else { 512 }
+    ram_mb = parse_ram_mb(mem_str) ?? 512
     alloc = switch self.sail.resources.allocate(target, CpuSpec.shared(1, 250), ram_mb) {
       case a: Allocation { a }
       case err: SailError { return json_err(400, "insufficient resources for clone: ${err.message()}") }
