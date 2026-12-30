@@ -1,0 +1,121 @@
+// airsailer-tether CLI entrypoint: `enroll`, `ui`, and `status`.
+// Provides zero-trust mTLS access to airsailer-control's Web UI and API without
+// exposing port 8080 to the public internet or requiring SSH shell access.
+
+import std.http
+import std.process
+import control.crypto { ControlError }
+import control.mtls_http { MtlsHttpReply, mtls_http_request }
+import tether.client {
+  TetherConfig,
+  TetherListenTarget,
+  execute_tether_enroll_live,
+  forward_tether_ui_request,
+  load_tether_config,
+  parse_tether_cli_args,
+  parse_tether_listen_addr
+}
+
+fn print_usage {
+  puts("airsailer-tether — Zero-trust mTLS admin access for Airsailer")
+  puts("")
+  puts("Usage:")
+  puts("  airsailer-tether enroll --control=https://HOST:9444 --token=TOKEN --ca-sha256=FP [--dir=~/.config/airsailer-tether]")
+  puts("  airsailer-tether ui     [--listen=127.0.0.1:8080] [--dir=~/.config/airsailer-tether]")
+  puts("  airsailer-tether status [--dir=~/.config/airsailer-tether]")
+}
+
+fn default_config_dir: String {
+  home = process.env("HOME") ?? "/tmp"
+  "${home}/.config/airsailer-tether"
+}
+
+fn main {
+  args = process.args()
+  if args.size < 2 {
+    print_usage()
+    return
+  }
+  cmd = args[1]
+  fl = parse_tether_cli_args(args, default_config_dir())
+
+  if cmd == "enroll" {
+    cfg = switch execute_tether_enroll_live(fl.control_url, fl.join_token, fl.ca_sha256, fl.config_dir) {
+      case c: TetherConfig { c }
+      case err: ControlError {
+        puts("error: ${err.message()}")
+        exit(1)
+        return
+      }
+    }
+    puts("Airsailer Tether enrolled successfully!")
+    puts("  device_id:   ${cfg.device_id}")
+    puts("  device_name: ${cfg.device_name}")
+    puts("  endpoint:    ${cfg.control_tether_url} (native mTLS)")
+    puts("  credentials: ${cfg.key_file} (0600)")
+    puts("")
+    puts("Run `airsailer-tether ui` and open http://127.0.0.1:8080 in your browser.")
+    return
+  }
+
+  if cmd == "status" {
+    cfg = switch load_tether_config(fl.config_dir) {
+      case c: TetherConfig { c }
+      case err: ControlError {
+        puts("error: ${err.message()}")
+        exit(1)
+        return
+      }
+    }
+    puts("device_id:   ${cfg.device_id}")
+    puts("device_name: ${cfg.device_name}")
+    puts("endpoint:    ${cfg.control_tether_url}")
+    switch mtls_http_request("GET", "${cfg.control_tether_url}/api/v1/health", "", "", cfg.ca_file, cfg.cert_file, cfg.key_file, 10000, 4194304, cfg.device_secret) {
+      case rep: MtlsHttpReply {
+        puts("health:      HTTP ${rep.status} ${rep.body}")
+      }
+      case err: ControlError {
+        puts("health:      FAILED (${err.message()})")
+        exit(1)
+      }
+    }
+    return
+  }
+
+  if cmd == "ui" {
+    cfg = switch load_tether_config(fl.config_dir) {
+      case c: TetherConfig { c }
+      case err: ControlError {
+        puts("error: ${err.message()}")
+        exit(1)
+        return
+      }
+    }
+    lt = switch parse_tether_listen_addr(fl.listen_addr) {
+      case t: TetherListenTarget { t }
+      case err: ControlError {
+        puts("error: ${err.message()}")
+        exit(1)
+        return
+      }
+    }
+    srv = switch http.listen(lt.port, lt.host) {
+      case s: http.Server { s }
+      case err: http.HttpError {
+        puts("error: failed to bind http://${lt.host}:${lt.port}: ${err.message}")
+        exit(1)
+        return
+      }
+    }
+    puts("airsailer-tether UI proxy listening on http://${lt.host}:${lt.port} -> ${cfg.control_tether_url} (mTLS)")
+    _ = srv.fallback((req: http.Request): http.Response {
+      forward_tether_ui_request(cfg, req, (m, u, b, tok, ca, crt, key, ttok) {
+        mtls_http_request(m, u, b, tok, ca, crt, key, 15000, 4194304, ttok)
+      })
+    })
+    srv.serve()
+    return
+  }
+
+  print_usage()
+}

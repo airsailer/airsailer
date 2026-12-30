@@ -154,6 +154,33 @@ pub struct NodeCertRow {
   pub revoked_at: Int
 }
 
+pub struct TetherTicketRow {
+  pub id: String
+  pub device_name: String
+  pub expected_ip: String
+  pub status: String
+  pub created_by: String
+  pub created_at: Int
+  pub expires_at: Int
+}
+
+pub struct TetherTicketIssued {
+  pub ticket: TetherTicketRow
+  pub raw_token: String
+}
+
+pub struct TetherDeviceRow {
+  pub id: String
+  pub name: String
+  pub serial_hex: String
+  pub cert_pem: String
+  pub created_by: String
+  pub issued_at: Int
+  pub expires_at: Int
+  pub revoked: Bool
+  pub revoked_at: Int
+}
+
 fn normalize_email(raw: String): String {
   s = raw.strip()
   buf = Buf.new()
@@ -296,6 +323,10 @@ pub class ControlDb {
     self.exec_sql("CREATE TABLE IF NOT EXISTS join_tickets (id TEXT PRIMARY KEY, node_name TEXT NOT NULL, expected_ip TEXT NOT NULL, network_mode TEXT NOT NULL CHECK(network_mode IN ('lan', 'wireguard')), token_hash TEXT NOT NULL UNIQUE, allocated_wg_ip TEXT NOT NULL DEFAULT '', allocated_subnet TEXT NOT NULL DEFAULT '', status TEXT NOT NULL CHECK(status IN ('pending', 'consumed', 'revoked', 'expired')), created_by TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, consumed_at INTEGER NOT NULL DEFAULT 0);")?
 
     self.exec_sql("CREATE TABLE IF NOT EXISTS node_certs (node_id TEXT PRIMARY KEY, serial_hex TEXT NOT NULL, cert_pem TEXT NOT NULL, issued_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0, revoked_at INTEGER NOT NULL DEFAULT 0);")?
+
+    self.exec_sql("CREATE TABLE IF NOT EXISTS tether_tickets (id TEXT PRIMARY KEY, device_name TEXT NOT NULL, expected_ip TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, status TEXT NOT NULL CHECK(status IN ('pending', 'consumed', 'revoked', 'expired')), created_by TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, consumed_at INTEGER NOT NULL DEFAULT 0);")?
+
+    self.exec_sql("CREATE TABLE IF NOT EXISTS tether_devices (id TEXT PRIMARY KEY, name TEXT NOT NULL, serial_hex TEXT NOT NULL, cert_pem TEXT NOT NULL, secret_hash TEXT NOT NULL DEFAULT '', created_by TEXT NOT NULL, issued_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0, revoked_at INTEGER NOT NULL DEFAULT 0);")?
   }
 
   // --- Users, Auth, Sessions & TOTP ---
@@ -1852,6 +1883,10 @@ pub class ControlDb {
     defer { _ = st.close() }
     bind_i(st, 1, ts)?
     _ = step_checked(st)?
+    st2 = self.prep("UPDATE tether_tickets SET status = 'expired' WHERE status = 'pending' AND expires_at <= ?1")?
+    defer { _ = st2.close() }
+    bind_i(st2, 1, ts)?
+    _ = step_checked(st2)?
   }
 
   pub fn list_join_tickets: Array(JoinTicketRow) | ControlError {
@@ -1880,7 +1915,7 @@ pub class ControlDb {
   pub fn active_join_allowed_ips: Array(String) | ControlError {
     self.expire_stale_join_tickets()?
     ts = time.now().unix_ms()
-    st = self.prep("SELECT DISTINCT expected_ip FROM join_tickets WHERE status = 'pending' AND expires_at > ?1")?
+    st = self.prep("SELECT DISTINCT expected_ip FROM (SELECT expected_ip FROM join_tickets WHERE status = 'pending' AND expires_at > ?1 UNION SELECT expected_ip FROM tether_tickets WHERE status = 'pending' AND expires_at > ?1)")?
     defer { _ = st.close() }
     bind_i(st, 1, ts)?
     out: Array(String) = []
@@ -2328,5 +2363,200 @@ pub class ControlDb {
     if mv.status != 0 {
       return ControlError.new_err("failed to move backup to '${p}': ${mv.stderr.strip()}")
     }
+  }
+
+  // --- Airsailer Tether Enrollment Tickets & Devices ---
+
+  pub fn create_tether_ticket(
+    device_name: String,
+    expected_ip: String,
+    ttl_seconds: Int,
+    created_by: String
+  ): TetherTicketIssued | ControlError {
+    n = device_name.strip()
+    ip = expected_ip.strip()
+    if n.size == 0 || n.size > 64 {
+      return ControlError.new_err("device_name must be 1..64 characters")
+    }
+    if ip.size == 0 || ip.size > 64 {
+      return ControlError.new_err("expected_ip is required")
+    }
+    ttl = if ttl_seconds < 60 { 60 } else if ttl_seconds > 900 { 900 } else { ttl_seconds }
+    raw_token = random_token_hex(32)
+    tok_hash = hash_session_token(raw_token)
+    tid = "ttk_${random_token_hex(8)}"
+    ts = time.now().unix_ms()
+    exp = ts + ttl * 1000
+
+    st = self.prep("INSERT INTO tether_tickets (id, device_name, expected_ip, token_hash, status, created_by, created_at, expires_at, consumed_at) VALUES (?1, ?2, ?3, ?4, 'pending', ?5, ?6, ?7, 0)")?
+    defer { _ = st.close() }
+    bind_t(st, 1, tid)?
+    bind_t(st, 2, n)?
+    bind_t(st, 3, ip)?
+    bind_t(st, 4, tok_hash)?
+    bind_t(st, 5, created_by)?
+    bind_i(st, 6, ts)?
+    bind_i(st, 7, exp)?
+    _ = step_checked(st)?
+
+    TetherTicketIssued {
+      ticket: TetherTicketRow {
+        id: tid,
+        device_name: n,
+        expected_ip: ip,
+        status: "pending",
+        created_by: created_by,
+        created_at: ts,
+        expires_at: exp
+      },
+      raw_token: raw_token
+    }
+  }
+
+  pub fn revoke_tether_ticket(id: String): Void | ControlError {
+    st = self.prep("UPDATE tether_tickets SET status = 'revoked' WHERE id = ?1 AND status = 'pending'")?
+    defer { _ = st.close() }
+    bind_t(st, 1, id)?
+    _ = step_checked(st)?
+  }
+
+  pub fn consume_tether_ticket(
+    raw_token: String,
+    source_ip: String,
+    check_source_ip: Bool = true
+  ): TetherTicketRow | ControlError {
+    tok = raw_token.strip()
+    src = source_ip.strip()
+    if tok.size == 0 || (check_source_ip && src.size == 0) {
+      return ControlError.new_err("unauthorized: join_token and source_ip are required")
+    }
+    tok_hash = hash_session_token(tok)
+    ts = time.now().unix_ms()
+
+    self.exec_sql("BEGIN IMMEDIATE;")?
+    committed = false
+    defer {
+      if !committed { _ = self.exec_sql("ROLLBACK;") }
+    }
+
+    st = self.prep("SELECT id, device_name, expected_ip, status, created_by, created_at, expires_at FROM tether_tickets WHERE token_hash = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, tok_hash)?
+    if !step_checked(st)? {
+      return ControlError.new_err("unauthorized: invalid tether enrollment token")
+    }
+    row = TetherTicketRow {
+      id: st.col_text(0),
+      device_name: st.col_text(1),
+      expected_ip: st.col_text(2),
+      status: st.col_text(3),
+      created_by: st.col_text(4),
+      created_at: st.col_int(5),
+      expires_at: st.col_int(6)
+    }
+    if row.status != "pending" {
+      return ControlError.new_err("unauthorized: tether ticket is ${row.status}")
+    }
+    if row.expires_at <= ts {
+      st_exp = self.prep("UPDATE tether_tickets SET status = 'expired' WHERE id = ?1")?
+      defer { _ = st_exp.close() }
+      bind_t(st_exp, 1, row.id)?
+      _ = step_checked(st_exp)?
+      self.exec_sql("COMMIT;")?
+      committed = true
+      return ControlError.new_err("unauthorized: tether ticket expired")
+    }
+    if check_source_ip && !constant_time_eq(row.expected_ip, src) {
+      return ControlError.new_err("unauthorized: source IP '${src}' does not match whitelisted IP")
+    }
+    st_upd = self.prep("UPDATE tether_tickets SET status = 'consumed', consumed_at = ?1 WHERE id = ?2")?
+    defer { _ = st_upd.close() }
+    bind_i(st_upd, 1, ts)?
+    bind_t(st_upd, 2, row.id)?
+    _ = step_checked(st_upd)?
+    self.exec_sql("COMMIT;")?
+    committed = true
+    row
+  }
+
+  pub fn create_tether_device(
+    id: String,
+    name: String,
+    serial_hex: String,
+    cert_pem: String,
+    raw_secret: String,
+    created_by: String,
+    expires_at: Int
+  ): TetherDeviceRow | ControlError {
+    ts = time.now().unix_ms()
+    secret_hash = hash_session_token(raw_secret)
+    st = self.prep("INSERT INTO tether_devices (id, name, serial_hex, cert_pem, secret_hash, created_by, issued_at, expires_at, revoked, revoked_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, 0)")?
+    defer { _ = st.close() }
+    bind_t(st, 1, id)?
+    bind_t(st, 2, name)?
+    bind_t(st, 3, serial_hex)?
+    bind_t(st, 4, cert_pem)?
+    bind_t(st, 5, secret_hash)?
+    bind_t(st, 6, created_by)?
+    bind_i(st, 7, ts)?
+    bind_i(st, 8, expires_at)?
+    _ = step_checked(st)?
+    TetherDeviceRow {
+      id: id,
+      name: name,
+      serial_hex: serial_hex,
+      cert_pem: cert_pem,
+      created_by: created_by,
+      issued_at: ts,
+      expires_at: expires_at,
+      revoked: false,
+      revoked_at: 0
+    }
+  }
+
+  pub fn is_valid_tether_secret(raw_secret: String): Bool | ControlError {
+    s = raw_secret.strip()
+    if s.size == 0 { return false }
+    h = hash_session_token(s)
+    ts = time.now().unix_ms()
+    st = self.prep("SELECT 1 FROM tether_devices WHERE secret_hash = ?1 AND revoked = 0 AND expires_at > ?2")?
+    defer { _ = st.close() }
+    bind_t(st, 1, h)?
+    bind_i(st, 2, ts)?
+    step_checked(st)
+  }
+
+  pub fn list_tether_devices: Array(TetherDeviceRow) | ControlError {
+    st = self.prep("SELECT id, name, serial_hex, cert_pem, created_by, issued_at, expires_at, revoked, revoked_at FROM tether_devices ORDER BY issued_at DESC LIMIT 200")?
+    defer { _ = st.close() }
+    out: Array(TetherDeviceRow) = []
+    while step_checked(st)? {
+      out.push(TetherDeviceRow {
+        id: st.col_text(0),
+        name: st.col_text(1),
+        serial_hex: st.col_text(2),
+        cert_pem: st.col_text(3),
+        created_by: st.col_text(4),
+        issued_at: st.col_int(5),
+        expires_at: st.col_int(6),
+        revoked: st.col_int(7) != 0,
+        revoked_at: st.col_int(8)
+      })
+    }
+    out
+  }
+
+  pub fn revoke_tether_device(id: String): Bool | ControlError {
+    ts = time.now().unix_ms()
+    st_chk = self.prep("SELECT 1 FROM tether_devices WHERE id = ?1")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, id)?
+    if !step_checked(st_chk)? { return false }
+    st = self.prep("UPDATE tether_devices SET revoked = 1, revoked_at = ?1 WHERE id = ?2")?
+    defer { _ = st.close() }
+    bind_i(st, 1, ts)?
+    bind_t(st, 2, id)?
+    _ = step_checked(st)?
+    true
   }
 }

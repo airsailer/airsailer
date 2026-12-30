@@ -1,0 +1,392 @@
+// Unit, integration, and live native mTLS loopback tests for `airsailer-tether`
+// (ephemeral IP-whitelisted enrollment, Cluster CA SHA-256 pinning, local loopback
+// proxy guard, and live mTLS forwarding into ControlApi).
+
+import std.fs
+import std.http
+import std.json
+import std.sync { Channel }
+import std.tls
+import control.agent_client { AgentClient, AgentHttpReply }
+import control.api { ControlApi, dispatch_tether_tls_request }
+import control.cluster_ca {
+  ClusterCaBundle,
+  ControlCertBundle,
+  cert_fingerprint_sha256,
+  init_cluster_ca,
+  issue_control_cert
+}
+import control.crypto { ControlError, derive_master_key, random_token_hex }
+import control.db { ClusterCaRow, ControlDb, UserRow }
+import control.join_firewall { JoinFirewall, NftExecResult }
+import control.join_service { JoinService, dispatch_join_tls_request, ensure_cluster_ca }
+import control.mtls_http { MtlsHttpReply, mtls_http_request }
+import tether.client {
+  TetherCliArgs,
+  TetherConfig,
+  TetherListenTarget,
+  execute_tether_enroll,
+  forward_tether_ui_request,
+  load_tether_config,
+  parse_tether_cli_args,
+  parse_tether_listen_addr,
+  save_tether_config
+}
+
+fn assert_true(cond: Bool, label: String) {
+  if cond {
+    puts("PASS ${label}")
+  } else {
+    puts("FAIL ${label}")
+    exit(1)
+  }
+}
+
+fn test_tether_cli_and_config {
+  fl = parse_tether_cli_args([
+    "airsailer-tether", "enroll", "--control=https://147.135.39.208:9444",
+    "--token=tok1", "--ca-sha256=deadbeef", "--dir=/tmp/tdir", "--listen=127.0.0.1:9090"
+  ], "/default")
+  assert_true(
+    fl.control_url == "https://147.135.39.208:9444" && fl.join_token == "tok1" && fl.ca_sha256 == "deadbeef" && fl.config_dir == "/tmp/tdir" && fl.listen_addr == "127.0.0.1:9090",
+    "parse_tether_cli_args parses all flags"
+  )
+
+  // Loopback-only enforcement on local UI listener
+  ok_v4 = switch parse_tether_listen_addr("127.0.0.1:8080") {
+    case t: TetherListenTarget { t.host == "127.0.0.1" && t.port == 8080 }
+    case ControlError { false }
+  }
+  assert_true(ok_v4, "parse_tether_listen_addr accepts 127.0.0.1:8080")
+
+  ok_v6 = switch parse_tether_listen_addr("[::1]:8081") {
+    case t: TetherListenTarget { t.host == "::1" && t.port == 8081 }
+    case ControlError { false }
+  }
+  assert_true(ok_v6, "parse_tether_listen_addr accepts [::1]:8081")
+
+  assert_true(switch parse_tether_listen_addr("0.0.0.0:8080") {
+    case ControlError { true }
+    else { false }
+  }, "parse_tether_listen_addr refuses non-loopback 0.0.0.0")
+  assert_true(switch parse_tether_listen_addr("147.135.39.208:8080") {
+    case ControlError { true }
+    else { false }
+  }, "parse_tether_listen_addr refuses public IP")
+  assert_true(switch parse_tether_listen_addr("127.0.0.1:99999") {
+    case ControlError { true }
+    else { false }
+  }, "parse_tether_listen_addr rejects port > 65535")
+  assert_true(switch parse_tether_listen_addr("[::1") {
+    case ControlError { true }
+    else { false }
+  }, "parse_tether_listen_addr rejects malformed IPv6")
+
+  tmp_dir = "/tmp/airsailer-test-tcfg-${random_token_hex(6)}"
+  defer { _ = fs.remove_dir_all(tmp_dir) }
+  assert_true(switch load_tether_config(tmp_dir) {
+    case ControlError { true }
+    else { false }
+  }, "load_tether_config errors when missing")
+  cfg = TetherConfig {
+    device_id: "tth_1234",
+    device_name: "laptop",
+    control_tether_url: "https://127.0.0.1:9445",
+    ca_file: "${tmp_dir}/ca.crt",
+    cert_file: "${tmp_dir}/tether.crt",
+    key_file: "${tmp_dir}/tether.key"
+  }
+  _ = switch save_tether_config(tmp_dir, cfg) {
+    case s: String { s }
+    case err: ControlError {
+      puts("FAIL save_tether_config: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  loaded = switch load_tether_config(tmp_dir) {
+    case c: TetherConfig { c }
+    case err: ControlError {
+      puts("FAIL load_tether_config: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  assert_true(loaded.device_id == "tth_1234" && loaded.control_tether_url == "https://127.0.0.1:9445", "save_tether_config and load_tether_config roundtrip")
+}
+
+fn test_tether_enrollment_and_live_mtls_ui {
+  tmp_db = "/tmp/airsailer-test-tether-${random_token_hex(6)}.db"
+  tmp_dir = "/tmp/airsailer-test-tether-dir-${random_token_hex(6)}"
+  tmp_srv = "/tmp/airsailer-test-tether-srv-${random_token_hex(6)}"
+  defer {
+    _ = fs.delete(tmp_db)
+    _ = fs.delete("${tmp_db}-wal")
+    _ = fs.delete("${tmp_db}-shm")
+    _ = fs.remove_dir_all(tmp_dir)
+    _ = fs.remove_dir_all(tmp_srv)
+  }
+  _ = fs.make_dir(tmp_srv)
+
+  key32 = switch derive_master_key("test-tether-master-key-0123456789abcdef") {
+    case k: Bytes { k }
+    case err: ControlError {
+      puts("FAIL derive_master_key: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  cdb = switch ControlDb.open(tmp_db, true) {
+    case d: ControlDb { d }
+    case err: ControlError {
+      puts("FAIL open db: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  defer cdb.close()
+
+  admin = switch cdb.create_user("admin@airsailer.test", "SuperSecret123!", "super_admin") {
+    case u: UserRow { u }
+    case err: ControlError {
+      puts("FAIL create admin: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  tenant = switch cdb.create_user("user@airsailer.test", "UserSecret123!", "user") {
+    case u: UserRow { u }
+    case err: ControlError {
+      puts("FAIL create tenant: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  admin_tok = switch cdb.create_session(admin.id, true) {
+    case t: String { t }
+    case err: ControlError {
+      puts("FAIL admin sess: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  tenant_tok = switch cdb.create_session(tenant.id, true) {
+    case t: String { t }
+    case err: ControlError {
+      puts("FAIL tenant sess: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+
+  fw_calls: Array(String) = []
+  fake_fw = JoinFirewall.new((cmd: String, args: Array(String)): NftExecResult {
+    fw_calls.push("${cmd} ${args.join(" ")}")
+    NftExecResult { status: 0, stderr: "" }
+  })
+  join_svc = JoinService.create(key32, fake_fw, 9444, "127.0.0.1", true)
+  fake_agent = AgentClient.new((_m, _u, _b, _t) { AgentHttpReply { status: 200, body: "{\"ok\":true}" } })
+  api = ControlApi.new(tmp_db, key32, "ag-tok", fake_agent, join_svc)
+
+  // Non-admin blocked from tether API
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/tether/tickets", [
+    http.Header { name: "Authorization", value: "Bearer ${tenant_tok}" }
+  ], "{\"device_name\":\"x\",\"expected_ip\":\"127.0.0.1\"}".bytes)).status == 403, "non-admin blocked from POST /api/v1/tether/tickets")
+  assert_true(api.handle(http.Request.build("GET", "/api/v1/tether/devices", [
+    http.Header { name: "Authorization", value: "Bearer ${tenant_tok}" }
+  ])).status == 403, "non-admin blocked from GET /api/v1/tether/devices")
+
+  // Admin creates ephemeral tether ticket
+  r_tkt = api.handle(http.Request.build("POST", "/api/v1/tether/tickets", [
+    http.Header { name: "Authorization", value: "Bearer ${admin_tok}" }
+  ], "{\"device_name\":\"paulo-laptop\",\"expected_ip\":\"127.0.0.1\",\"ttl_seconds\":180}".bytes))
+  assert_true(r_tkt.status == 201, "POST /api/v1/tether/tickets creates ephemeral ticket")
+  tdoc = switch json.Json.parse(r_tkt.body_text() ?? "") {
+    case v: json.Json { v }
+    case err: json.JsonError {
+      puts("FAIL parse tether ticket: ${err.message}")
+      exit(1)
+      return
+    }
+  }
+  raw_tok = tdoc.str("join_token") ?? ""
+  ca_fp = tdoc.str("ca_sha256") ?? ""
+  assert_true(raw_tok.size == 64 && ca_fp.size == 64 && (tdoc.str("enroll_command") ?? "").contains("airsailer-tether enroll"), "tether ticket includes 256-bit token, CA pin, and enroll_command")
+
+  ca_row = switch ensure_cluster_ca(cdb, key32) {
+    case c: ClusterCaRow { c }
+    case err: ControlError {
+      puts("FAIL ensure_cluster_ca: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+
+  // Wrong CA pin aborts BEFORE posting token
+  posted_on_bad_pin = false
+  bad_pin_rej = switch execute_tether_enroll(
+    "https://127.0.0.1:9444",
+    raw_tok,
+    "0000000000000000000000000000000000000000000000000000000000000000",
+    tmp_dir,
+    (_h, _p) { [ca_row.ca_cert_pem] },
+    (_u, _b, _c) {
+      posted_on_bad_pin = true
+      MtlsHttpReply { status: 201, body: "{}" }
+    }
+  ) {
+    case TetherConfig { false }
+    case ControlError { true }
+  }
+  assert_true(bad_pin_rej && !posted_on_bad_pin, "execute_tether_enroll aborts on CA pin mismatch before sending token")
+
+  // Valid enrollment through dispatch_join_tls_request (POST /v1/tether/enroll)
+  enrolled = switch execute_tether_enroll(
+    "https://127.0.0.1:9444",
+    raw_tok,
+    ca_fp,
+    tmp_dir,
+    (_h, _p) { [ca_row.ca_cert_pem] },
+    (_u, body, _c) {
+      rep = dispatch_join_tls_request(tmp_db, join_svc, false, tls.HttpsRequest {
+        method: "POST",
+        path: "/v1/tether/enroll",
+        headers: Hash(String, String).new(),
+        body: body.bytes
+      })
+      MtlsHttpReply { status: rep.status, body: String.from_utf8(rep.body) ?? "" }
+    }
+  ) {
+    case c: TetherConfig { c }
+    case err: ControlError {
+      puts("FAIL execute_tether_enroll: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  assert_true(enrolled.device_name == "paulo-laptop" && fs.exists(enrolled.key_file) && fs.exists(enrolled.cert_file), "execute_tether_enroll persists cert, 0600 key, and config")
+
+  // Token replay is rejected (401)
+  replay_rep = dispatch_join_tls_request(tmp_db, join_svc, false, tls.HttpsRequest {
+    method: "POST",
+    path: "/v1/tether/enroll",
+    headers: Hash(String, String).new(),
+    body: "{\"join_token\":\"${raw_tok}\",\"csr_pem\":\"-----BEGIN CERTIFICATE REQUEST-----\\nX\"}".bytes
+  })
+  assert_true(replay_rep.status == 401, "tether enrollment token replay rejected 401")
+
+  // GET /api/v1/tether/devices lists enrolled device
+  r_devs = api.handle(http.Request.build("GET", "/api/v1/tether/devices", [
+    http.Header { name: "Authorization", value: "Bearer ${admin_tok}" }
+  ]))
+  assert_true(r_devs.status == 200 && (r_devs.body_text() ?? "").contains("paulo-laptop"), "GET /api/v1/tether/devices lists enrolled device")
+
+  // Live native mTLS tether server + forward_tether_ui_request E2E!
+  ctrl_cb = switch issue_control_cert(key32, ca_row.ca_cert_pem, ca_row.ca_key_enc, ["127.0.0.1"], 30) {
+    case b: ControlCertBundle { b }
+    case err: ControlError {
+      puts("FAIL issue_control_cert: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  srv_ca = "${tmp_srv}/ca.crt"
+  srv_crt = "${tmp_srv}/ctrl.crt"
+  srv_key = "${tmp_srv}/ctrl.key"
+  _ = fs.write(srv_ca, ca_row.ca_cert_pem)
+  _ = fs.write(srv_crt, "${ctrl_cb.cert_pem}\n${ca_row.ca_cert_pem}")
+  _ = fs.write(srv_key, ctrl_cb.key_pem)
+
+  tport_ch = Channel(Int).new(1)
+  t_db = tmp_db
+  t_k32 = key32
+  _ = spawn {
+    t_api = ControlApi.new(t_db, t_k32, "ag-tok", AgentClient.new((_m, _u, _b, _t) {
+      AgentHttpReply { status: 200, body: "{\"ok\":true}" }
+    }))
+    switch tls.listen(0, srv_crt, srv_key, "127.0.0.1", srv_ca) {
+      case lst: tls.Listener {
+        defer lst.close()
+        _ = tport_ch.send(lst.port())
+        // 4 valid mTLS requests + 1 missing-tether-token (node cert) + 1 unauthenticated client + 1 post-revoke request
+        for _i in 0..7 {
+          switch lst.accept() {
+            case conn: tls.Conn {
+              _ = tls.serve_https_conn(conn, (req: tls.HttpsRequest): tls.HttpsReply {
+                dispatch_tether_tls_request(t_api, req)
+              }, 262144, 5000)
+              conn.close()
+            }
+            case tls.TlsError { }
+          }
+        }
+      }
+      case tls.TlsError { _ = tport_ch.send(0) }
+    }
+  }
+  tport = switch tport_ch.recv() {
+    case p: Int { p }
+    case nil { 0 }
+  }
+  assert_true(tport > 0, "live native mTLS tether server bound ephemeral port")
+
+  live_cfg = TetherConfig {
+    device_id: enrolled.device_id,
+    device_name: enrolled.device_name,
+    device_secret: enrolled.device_secret,
+    control_tether_url: "https://127.0.0.1:${tport}",
+    ca_file: enrolled.ca_file,
+    cert_file: enrolled.cert_file,
+    key_file: enrolled.key_file
+  }
+  fwd = (req: http.Request): http.Response {
+    forward_tether_ui_request(live_cfg, req, (m, u, b, tok, ca, crt, key, ttok) {
+      mtls_http_request(m, u, b, tok, ca, crt, key, 5000, 4194304, ttok)
+    })
+  }
+
+  r_ui = fwd(http.Request.build("GET", "/"))
+  assert_true(r_ui.status == 200 && (r_ui.body_text() ?? "").contains("alumna-shadcn.css"), "tether forwards Web UI HTML over native mTLS")
+  assert_true((r_ui.headers().get("x-frame-options") ?? "") == "DENY" && (r_ui.headers().get("x-content-type-options") ?? "") == "nosniff" && (r_ui.headers().get("content-security-policy") ?? "").contains("script-src 'self'"), "tether preserves CSP, X-Frame-Options, and nosniff headers on HTML")
+
+  r_css = fwd(http.Request.build("GET", "/css/alumna-shadcn.css"))
+  assert_true(r_css.status == 200 && (r_css.headers().get("content-type") ?? "").contains("text/css"), "tether forwards Alumna ShadCN CSS with text/css Content-Type")
+
+  r_hlth = fwd(http.Request.build("GET", "/api/v1/health"))
+  assert_true(r_hlth.status == 200 && (r_hlth.body_text() ?? "").contains("airsailer-control"), "tether forwards /api/v1/health over native mTLS")
+
+  r_nodes = fwd(http.Request.build("GET", "/api/v1/nodes", [
+    http.Header { name: "Authorization", value: "Bearer ${admin_tok}" }
+  ]))
+  assert_true(r_nodes.status == 200, "tether forwards authenticated Bearer API calls over native mTLS")
+
+  // Valid Cluster CA cert WITHOUT tether device secret (e.g., compute node cert) is rejected 401
+  no_tether_tok = switch mtls_http_request("GET", "https://127.0.0.1:${tport}/api/v1/health", "", "", srv_ca, enrolled.cert_file, enrolled.key_file, 5000) {
+    case r: MtlsHttpReply { r.status == 401 }
+    case ControlError { false }
+  }
+  assert_true(no_tether_tok, "tether mTLS listener rejects Cluster CA cert without valid tether device secret (401)")
+
+  // Client WITHOUT enrolled tether client cert is rejected at TLS handshake
+  no_cert_rej = switch mtls_http_request("GET", "https://127.0.0.1:${tport}/api/v1/health", "", "", srv_ca, "", "", 5000) {
+    case MtlsHttpReply { false }
+    case ControlError { true }
+  }
+  assert_true(no_cert_rej, "tether mTLS listener rejects client without Cluster CA client cert")
+
+  // Revoke tether device and verify immediate 401 rejection on live mTLS port
+  r_rev = api.handle(http.Request.build("DELETE", "/api/v1/tether/devices/${enrolled.device_id}", [
+    http.Header { name: "Authorization", value: "Bearer ${admin_tok}" }
+  ]))
+  assert_true(r_rev.status == 200 && (r_rev.body_text() ?? "").contains("\"revoked\":true"), "DELETE /api/v1/tether/devices/:id revokes device")
+  r_after_rev = fwd(http.Request.build("GET", "/api/v1/health"))
+  assert_true(r_after_rev.status == 401, "revoked tether device is immediately blocked (401) on next mTLS request")
+  assert_true(api.handle(http.Request.build("DELETE", "/api/v1/tether/devices/tth_missing", [
+    http.Header { name: "Authorization", value: "Bearer ${admin_tok}" }
+  ])).status == 404, "DELETE unknown tether device returns 404")
+}
+
+fn main {
+  test_tether_cli_and_config()
+  test_tether_enrollment_and_live_mtls_ui()
+}

@@ -7,6 +7,7 @@ import std.http
 import std.json
 import std.random
 import std.time
+import std.tls
 import control.acme { cert_needs_renewal }
 import control.agent_client {
   AgentClient,
@@ -41,7 +42,13 @@ import control.db {
 import control.join_firewall { JoinFirewall }
 import control.join_service { JoinService }
 import control.tls_engine { CertBundle, generate_self_signed, import_origin_certificate, is_valid_cert_domain }
-import control.ui { render_dashboard_html, render_dashboard_js }
+import control.ui {
+  render_airsailer_css,
+  render_alumna_css,
+  render_alumna_shadcn_css,
+  render_dashboard_html,
+  render_dashboard_js
+}
 
 pub class ControlApi {
   pub db_path: String
@@ -90,6 +97,24 @@ pub class ControlApi {
     if method == "GET" && path == "/app.js" {
       return http.Response.text(render_dashboard_js(), 200)
         .header("Content-Type", "application/javascript; charset=utf-8")
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Cache-Control", "no-store")
+    }
+    if method == "GET" && path == "/css/alumna.css" {
+      return http.Response.text(render_alumna_css(), 200)
+        .header("Content-Type", "text/css; charset=utf-8")
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Cache-Control", "public, max-age=3600")
+    }
+    if method == "GET" && path == "/css/alumna-shadcn.css" {
+      return http.Response.text(render_alumna_shadcn_css(), 200)
+        .header("Content-Type", "text/css; charset=utf-8")
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Cache-Control", "public, max-age=3600")
+    }
+    if method == "GET" && path == "/css/airsailer.css" {
+      return http.Response.text(render_airsailer_css(), 200)
+        .header("Content-Type", "text/css; charset=utf-8")
         .header("X-Content-Type-Options", "nosniff")
         .header("Cache-Control", "no-store")
     }
@@ -187,6 +212,22 @@ pub class ControlApi {
       nid = path.slice(14, path.size - 12)
       if nid.contains("/") { return err_resp(400, "invalid node id") }
       return self.join_svc.handle_revoke_node_cert(cdb, sess, nid)
+    }
+
+    // Airsailer Tether enrollment tickets & device management
+    if method == "POST" && path == "/api/v1/tether/tickets" {
+      if !is_admin(sess) { return err_resp(403, "admin role required") }
+      return self.join_svc.handle_create_tether_ticket(cdb, sess, body)
+    }
+    if method == "GET" && path == "/api/v1/tether/devices" {
+      if !is_admin(sess) { return err_resp(403, "admin role required") }
+      return self.join_svc.handle_list_tether_devices(cdb)
+    }
+    if method == "DELETE" && path.starts_with("/api/v1/tether/devices/") {
+      if !is_admin(sess) { return err_resp(403, "admin role required") }
+      did = path.slice(23, path.size)
+      if did.contains("/") || did.size == 0 { return err_resp(400, "invalid tether device id") }
+      return self.join_svc.handle_revoke_tether_device(cdb, sess, did)
     }
 
     // Nodes
@@ -1540,4 +1581,49 @@ fn err_resp(status: Int, msg: String): http.Response {
   b = json.Json.object()
   b.set("error", msg)
   http.Response.json(b.end().to_s(), status).header("Cache-Control", "no-store")
+}
+
+// Bridges an incoming native mTLS request on the tether listener directly into ControlApi.
+// Enforces immediate per-device revocation and isolates tether devices from compute node
+// certs by verifying X-Airsailer-Tether-Token against non-revoked rows in tether_devices.
+pub fn dispatch_tether_tls_request(api: ControlApi, req: tls.HttpsRequest): tls.HttpsReply {
+  tether_tok = ""
+  hdrs: Array(http.Header) = []
+  for k, v in req.headers {
+    if k.eq_ignore_ascii_case("x-airsailer-tether-token") {
+      tether_tok = v.strip()
+    } else {
+      hdrs.push(http.Header { name: k, value: v })
+    }
+  }
+  cdb = switch ControlDb.open(api.db_path, false) {
+    case d: ControlDb { d }
+    case ControlError {
+      return tls.HttpsReply {
+        status: 500,
+        content_type: "application/json",
+        body: "{\"error\":\"db open failed\"}".bytes
+      }
+    }
+  }
+  defer cdb.close()
+  valid = switch cdb.is_valid_tether_secret(tether_tok) {
+    case ok: Bool { ok }
+    case ControlError { false }
+  }
+  if !valid {
+    return tls.HttpsReply {
+      status: 401,
+      content_type: "application/json",
+      body: "{\"error\":\"tether device unauthorized or revoked\"}".bytes
+    }
+  }
+  http_req = http.Request.build(req.method, req.path, hdrs, req.body)
+  resp = api.handle(http_req)
+  ct = resp.headers().get("content-type") ?? "application/json"
+  tls.HttpsReply {
+    status: resp.status,
+    content_type: ct,
+    body: resp.body
+  }
 }

@@ -66,7 +66,11 @@ fn main {
     t.check(ui_js.contains("Provision LXC Container"), "UI has container create modal")
     t.check(ui_js.contains("Enable TOTP 2FA"), "UI has 2FA setup modal")
     t.check(ui_js.contains("Create HA Proxy"), "UI has proxy create modal")
+    t.check(ui_js.contains("Enroll Airsailer Tether Device"), "UI has tether enrollment modal")
     t.check(ui_js.contains("sessionStorage"), "UI uses sessionStorage for bearer token")
+    t.check_eq(api.handle(make_req("GET", "/css/alumna.css")).status, 200, "alumna.css 200")
+    t.check_eq(api.handle(make_req("GET", "/css/alumna-shadcn.css")).status, 200, "alumna-shadcn.css 200")
+    t.check_eq(api.handle(make_req("GET", "/css/airsailer.css")).status, 200, "airsailer.css 200")
 
     // 2. Protected route rejects unauthenticated
     unauth = api.handle(make_req("GET", "/api/v1/nodes"))

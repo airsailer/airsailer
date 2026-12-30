@@ -6,7 +6,7 @@ import std.sync { Mutex }
 import std.time
 import std.tls
 import control.agent_client { AgentClient }
-import control.api { ControlApi }
+import control.api { ControlApi, dispatch_tether_tls_request }
 import control.crypto { ControlError, derive_master_key }
 import control.db { ControlDb, UserRow }
 import control.join_firewall { JoinFirewall }
@@ -26,7 +26,7 @@ fn print_usage {
   puts("airsailer-control — Airsailer multi-node control plane")
   puts("")
   puts("Usage:")
-  puts("  airsailer-control serve [--host=127.0.0.1] [--port=8080] [--db=/var/lib/airsailer/control.db] [--mtls-dir=/var/lib/airsailer/control/pki] [--join-host=HOST] [--join-port=9444] [--join-firewall] [--heartbeat-sec=30]")
+  puts("  airsailer-control serve [--host=127.0.0.1] [--port=8080] [--db=/var/lib/airsailer/control.db] [--mtls-dir=/var/lib/airsailer/control/pki] [--join-host=HOST] [--join-port=9444] [--join-firewall] [--tether-host=HOST] [--tether-port=9445] [--heartbeat-sec=30]")
   puts("  airsailer-control backup --db=/var/lib/airsailer/control.db --out=/var/backups/airsailer-control.db")
   puts("  airsailer-control reset-superadmin --email=ADMIN_EMAIL [--password=NEW_PASS | env AIRSAILER_SUPERADMIN_PASSWORD] [--db=/var/lib/airsailer/control.db]")
   puts("")
@@ -62,6 +62,8 @@ fn main {
   join_host = fl.join_host
   join_port = fl.join_port
   join_firewall = fl.join_firewall
+  tether_host = fl.tether_host
+  tether_port = fl.tether_port
   heartbeat_sec = fl.heartbeat_sec
   out_path = fl.out_path
   email = fl.email
@@ -151,12 +153,12 @@ fn main {
     restrict_db_permissions(db_path)
 
     // Bootstrap Cluster CA and control-plane mTLS credentials if --mtls-dir or --join-host is set.
-    eff_mtls_dir = resolve_effective_mtls_dir(mtls_dir, join_host, db_path)
+    eff_mtls_dir = resolve_effective_mtls_dir(mtls_dir, join_host, db_path, tether_host)
     ca_file = ""
     ctrl_chain_file = ""
     ctrl_key_file = ""
     if eff_mtls_dir.size > 0 {
-      pki = switch bootstrap_control_pki(init_db, key32, eff_mtls_dir, join_host) {
+      pki = switch bootstrap_control_pki(init_db, key32, eff_mtls_dir, join_host, tether_host) {
         case p: ControlPkiPaths { p }
         case err: ControlError {
           puts("failed to bootstrap control PKI: ${err.message()}")
@@ -208,11 +210,13 @@ fn main {
       j_chain = ctrl_chain_file
       j_key = ctrl_key_file
       j_gate = fw_gate
+      j_thost = tether_host
+      j_tport = tether_port
       _ = spawn {
         switch tls.listen(j_port, j_chain, j_key, j_host) {
           case j_listener: tls.Listener {
             defer j_listener.close()
-            j_svc = JoinService.create(j_key32, JoinFirewall.system(), j_port, j_pub, j_fw, j_gate)
+            j_svc = JoinService.create(j_key32, JoinFirewall.system(), j_port, j_pub, j_fw, j_gate, j_thost, j_tport)
             while true {
               conn = switch j_listener.accept() {
                 case c: tls.Conn { c }
@@ -226,6 +230,49 @@ fn main {
           }
           case err: tls.TlsError {
             puts("failed to start join TLS listener on ${j_host}:${j_port}: ${err.message()}")
+          }
+        }
+      }
+    }
+
+    // Launch dedicated native mTLS tether listener (port 9445) when --tether-host is configured.
+    // Strictly requires a Cluster CA-signed client certificate (never exposes HTTP login to the public internet).
+    if tether_host.size > 0 && ca_file.size > 0 && ctrl_chain_file.size > 0 && ctrl_key_file.size > 0 {
+      puts("airsailer-control mTLS tether endpoint starting on https://${tether_host}:${tether_port} (client cert required)")
+      t_db_path = db_path
+      t_key32 = key32
+      t_tok = agent_token
+      t_host = tether_host
+      t_port = tether_port
+      t_ca = ca_file
+      t_chain = ctrl_chain_file
+      t_key = ctrl_key_file
+      t_jport = join_port
+      t_jpub = join_pub_host
+      t_jfw = join_firewall
+      t_gate = fw_gate
+      _ = spawn {
+        switch tls.listen(t_port, t_chain, t_key, t_host, t_ca) {
+          case t_listener: tls.Listener {
+            defer t_listener.close()
+            t_client = AgentClient.mtls_client(t_ca, t_chain, t_key)
+            t_jsvc = JoinService.create(t_key32, JoinFirewall.system(), t_jport, t_jpub, t_jfw, t_gate, t_host, t_port)
+            t_api = ControlApi.new(t_db_path, t_key32, t_tok, t_client, t_jsvc)
+            // Tight 5s request deadline on the single-threaded tls.Conn accept loop until
+            // std.tls.Conn supports moving across spawn boundaries.
+            while true {
+              conn = switch t_listener.accept() {
+                case c: tls.Conn { c }
+                case tls.TlsError { continue }
+              }
+              _ = tls.serve_https_conn(conn, (req: tls.HttpsRequest): tls.HttpsReply {
+                dispatch_tether_tls_request(t_api, req)
+              }, 262144, 5000)
+              conn.close()
+            }
+          }
+          case err: tls.TlsError {
+            puts("failed to start mTLS tether listener on ${t_host}:${t_port}: ${err.message()}")
           }
         }
       }
@@ -301,7 +348,7 @@ fn main {
       } else {
         AgentClient.http_client()
       }
-      req_join_svc = JoinService.create(key32, JoinFirewall.system(), join_port, join_pub_host, join_firewall, fw_gate)
+      req_join_svc = JoinService.create(key32, JoinFirewall.system(), join_port, join_pub_host, join_firewall, fw_gate, tether_host, tether_port)
       api = ControlApi.new(db_path, key32, agent_token, client, req_join_svc)
       api.handle(req)
     })

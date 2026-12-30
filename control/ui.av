@@ -1,7 +1,10 @@
-// Embedded Admin Web UI compiled directly into the airsailer-control binary.
+// Embedded Admin Web UI (Alumna CSS + Alumna ShadCN) compiled directly into airsailer-control.
 
 const dashboard_html = embed_string("../ui/index.html")
 const dashboard_js = embed_string("../ui/app.js")
+const alumna_css = embed_string("../ui/css/alumna.css")
+const alumna_shadcn_css = embed_string("../ui/css/alumna-shadcn.css")
+const airsailer_css = embed_string("../ui/css/airsailer.css")
 
 pub fn render_dashboard_html: String {
   dashboard_html
@@ -9,4 +12,16 @@ pub fn render_dashboard_html: String {
 
 pub fn render_dashboard_js: String {
   dashboard_js
+}
+
+pub fn render_alumna_css: String {
+  alumna_css
+}
+
+pub fn render_alumna_shadcn_css: String {
+  alumna_shadcn_css
+}
+
+pub fn render_airsailer_css: String {
+  airsailer_css
 }

@@ -9,6 +9,7 @@ import control.crypto { ControlError }
 pub struct MtlsHttpReply {
   pub status: Int
   pub body: String
+  pub content_type: String = "application/json"
 }
 
 struct MtlsUrl {
@@ -107,13 +108,17 @@ pub fn mtls_http_request(
   client_cert: String = "",
   client_key: String = "",
   timeout_ms: Int = 15000,
-  max_response: Int = 4194304
+  max_response: Int = 4194304,
+  tether_token: String = ""
 ): MtlsHttpReply | ControlError {
   if method.size == 0 || has_ctl_or_space(method) {
     return ControlError.new_err("invalid HTTP method '${method}'")
   }
   if bearer_token.size > 0 && has_crlf_or_ctl(bearer_token) {
     return ControlError.new_err("invalid control character in bearer_token")
+  }
+  if tether_token.size > 0 && has_crlf_or_ctl(tether_token) {
+    return ControlError.new_err("invalid control character in tether_token")
   }
   u = parse_https_url(url)?
   if ca_file.size == 0 {
@@ -135,6 +140,9 @@ pub fn mtls_http_request(
   req.push_str("Content-Type: application/json\r\n")
   if bearer_token.size > 0 {
     req.push_str("Authorization: Bearer ${bearer_token}\r\n")
+  }
+  if tether_token.size > 0 {
+    req.push_str("X-Airsailer-Tether-Token: ${tether_token}\r\n")
   }
   req.push_str("Content-Length: ${body_bytes.size}\r\n")
   req.push_str("Connection: close\r\n\r\n")
@@ -188,12 +196,15 @@ pub fn mtls_http_request(
   seen_te = false
   seen_cl = false
   content_len = 0
+  resp_ct = "application/json"
   for i in 1..lines.size {
     ln = lines[i]
     if col = ln.index_of(":") {
       k = ln.slice(0, col).strip()
       v = ln.slice(col + 1, ln.size).strip()
-      if k.eq_ignore_ascii_case("transfer-encoding") {
+      if k.eq_ignore_ascii_case("content-type") {
+        resp_ct = v
+      } else if k.eq_ignore_ascii_case("transfer-encoding") {
         seen_te = true
         if to_lower_ascii(v).contains("chunked") {
           is_chunked = true
@@ -227,5 +238,5 @@ pub fn mtls_http_request(
     }
     body_raw
   }
-  MtlsHttpReply { status: status, body: String.from_utf8(final_body) ?? "" }
+  MtlsHttpReply { status: status, body: String.from_utf8(final_body) ?? "", content_type: resp_ct }
 }
