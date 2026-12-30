@@ -1,4 +1,4 @@
-// Unit and integration tests for Day-2 IaaS operations:
+// Unit and integration tests for container operations, telemetry, and backups:
 // - Container live stats, disk/RAM resize, LVM thin-snapshot clone
 // - Background node heartbeat polling and LVM thin-pool alert classification
 // - Online SQLite WAL backup (`VACUUM INTO`)
@@ -33,9 +33,9 @@ fn test_thinpool_alert_classification {
   assert_true(classify_thinpool_alert(10.0, nan) == "critical", "NaN metadata fails closed as critical")
 }
 
-fn test_day2_ops_telemetry_and_backup {
-  tmp_db = "/tmp/airsailer-test-day2-${random_token_hex(6)}.db"
-  bak_db = "/tmp/airsailer-test-day2-bak-${random_token_hex(6)}.db"
+fn test_container_ops_telemetry_and_backup {
+  tmp_db = "/tmp/airsailer-test-ops-${random_token_hex(6)}.db"
+  bak_db = "/tmp/airsailer-test-ops-bak-${random_token_hex(6)}.db"
   defer {
     _ = fs.delete(tmp_db)
     _ = fs.delete("${tmp_db}-wal")
@@ -43,7 +43,7 @@ fn test_day2_ops_telemetry_and_backup {
     _ = fs.delete(bak_db)
   }
 
-  key32 = switch derive_master_key("test-day2-master-key-0123456789abcdef") {
+  key32 = switch derive_master_key("test-ops-master-key-0123456789abcdef") {
     case k: Bytes { k }
     case err: ControlError {
       puts("FAIL key: ${err.message()}")
@@ -305,7 +305,7 @@ fn test_day2_ops_telemetry_and_backup {
   ], "{\"target_name\":\"fail-clone\",\"snapshot\":true}".bytes))
   assert_true(r_clone_fail.status == 502, "failed agent clone returns 502 and rolls back DB row")
 
-  // Extra Day-2 API edge cases: 404, 403 non-owner, 409 transitioning, 400 validation, revoked node, expiring certs
+  // Extra container ops API edge cases: 404, 403 non-owner, 409 transitioning, 400 validation, revoked node, expiring certs
   assert_true(api.handle(http.Request.build("GET", "/api/v1/containers/ct_missing/stats", [
     http.Header { name: "Authorization", value: "Bearer ${admin_tok}" }
   ], "".bytes)).status == 404, "stats missing container -> 404")
@@ -412,5 +412,5 @@ fn test_day2_ops_telemetry_and_backup {
 
 fn main {
   test_thinpool_alert_classification()
-  test_day2_ops_telemetry_and_backup()
+  test_container_ops_telemetry_and_backup()
 }

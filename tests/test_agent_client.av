@@ -340,7 +340,7 @@ fn main {
       else { t.fail("expected partial proxy delete error") }
     }
 
-    // Invalid container name guards for Day-2 ops
+    // Invalid container name guards for container stats, resize, and clone
     switch ok_ag.container_stats(n1, "bad..name", "tok") {
       case ControlError { t.check(true, "container_stats rejects bad name") }
       else { t.fail("expected error") }

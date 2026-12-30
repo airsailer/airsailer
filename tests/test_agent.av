@@ -538,7 +538,7 @@ fn main {
     nil
   })
 
-  t.test("round 2: net_reconciler, nginx_reconciler, and setup error & boundary branches", () {
+  t.test("net_reconciler, nginx_reconciler, and setup error & boundary branches", () {
     // NetReconciler validation & error propagation
     t.check(!is_valid_cidr_or_ip(""), "empty cidr rejected")
     t.check(!is_valid_iface(""), "empty iface rejected")
