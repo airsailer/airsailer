@@ -20,8 +20,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  AVANT_VERSION: "v0.88.0"
-  AVANT_SHA256: "6090fd973bf1d0a33f02fd6626b5f5c716e2aecee9da9eb7141f0a0edbfbea58"
+  AVANT_VERSION: "v0.89.0"
+  AVANT_SHA256: "dae3df1a5f272c7bd6fe595476713cccf34fb690433569224dc3fcb75b732114"
 
 jobs:
   test-coverage-and-build:
