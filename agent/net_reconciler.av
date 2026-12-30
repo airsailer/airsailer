@@ -1,0 +1,124 @@
+// Init-system-agnostic idempotent Route & NAT Reconciler.
+//
+// Ensures IP forwarding, container NAT masquerade, and inter-node static routes
+// (10G LAN or future WireGuard links) are present on agent startup and whenever
+// cluster topology changes — without relying on distro-specific init scripts.
+
+import sail_containers { CommandRunner, SailError }
+import agent.config { PeerRoute }
+
+pub fn is_valid_cidr_or_ip(s: String): Bool {
+  bs = s.bytes
+  if bs.size < 7 || bs.size > 64 {
+    return false
+  }
+  for i in 0..bs.size {
+    b = bs[i]
+    ok = (b >= 48 && b <= 57) || b == 46 || b == 47 || b == 58 || (b >= 97 && b <= 102)
+    if !ok {
+      return false
+    }
+  }
+  true
+}
+
+pub fn is_valid_iface(s: String): Bool {
+  bs = s.bytes
+  if bs.size == 0 || bs.size > 32 {
+    return false
+  }
+  first = bs[0]
+  if first == 45 || first == 46 {
+    return false
+  }
+  for i in 0..bs.size {
+    b = bs[i]
+    ok = (b >= 97 && b <= 122) ||
+    (b >= 65 && b <= 90) ||
+    (b >= 48 && b <= 57) ||
+    b == 45 || b == 95 || b == 46
+    if !ok {
+      return false
+    }
+  }
+  true
+}
+
+pub class NetReconciler {
+  runner: CommandRunner
+
+  pub fn initialize(self.runner) {
+  }
+
+  pub fn self.system: NetReconciler {
+    NetReconciler.new(CommandRunner.system())
+  }
+
+  pub fn ensure_ip_forward: Void | SailError {
+    out = self.runner.run("sysctl", ["-w", "net.ipv4.ip_forward=1"])?
+    if out.status != 0 {
+      return SailError.storage("sysctl ip_forward failed: ${out.stderr.strip()}")
+    }
+  }
+
+  // Idempotently ensures NAT MASQUERADE + FORWARD rules for container_subnet.
+  pub fn ensure_nat(container_subnet: String): Void | SailError {
+    if !is_valid_cidr_or_ip(container_subnet) {
+      return SailError.invalid_config("invalid container subnet CIDR: '${container_subnet}'")
+    }
+
+    // 1. POSTROUTING MASQUERADE
+    chk1 = self.runner.run("iptables", [
+      "-t", "nat", "-C", "POSTROUTING",
+      "-s", container_subnet, "!", "-d", container_subnet,
+      "-j", "MASQUERADE"
+    ])?
+    if chk1.status != 0 {
+      add1 = self.runner.run("iptables", [
+        "-t", "nat", "-A", "POSTROUTING",
+        "-s", container_subnet, "!", "-d", container_subnet,
+        "-j", "MASQUERADE"
+      ])?
+      if add1.status != 0 {
+        return SailError.storage("iptables POSTROUTING MASQUERADE failed: ${add1.stderr.strip()}")
+      }
+    }
+
+    // 2. FORWARD from container_subnet
+    chk2 = self.runner.run("iptables", ["-C", "FORWARD", "-s", container_subnet, "-j", "ACCEPT"])?
+    if chk2.status != 0 {
+      add2 = self.runner.run("iptables", ["-A", "FORWARD", "-s", container_subnet, "-j", "ACCEPT"])?
+      if add2.status != 0 {
+        return SailError.storage("iptables FORWARD src failed: ${add2.stderr.strip()}")
+      }
+    }
+
+    // 3. FORWARD to container_subnet
+    chk3 = self.runner.run("iptables", ["-C", "FORWARD", "-d", container_subnet, "-j", "ACCEPT"])?
+    if chk3.status != 0 {
+      add3 = self.runner.run("iptables", ["-A", "FORWARD", "-d", container_subnet, "-j", "ACCEPT"])?
+      if add3.status != 0 {
+        return SailError.storage("iptables FORWARD dst failed: ${add3.stderr.strip()}")
+      }
+    }
+  }
+
+  // Idempotently ensures static routes to peer nodes' container subnets (10G LAN or WireGuard).
+  pub fn ensure_peer_routes(routes: Array(PeerRoute)): Void | SailError {
+    for r in routes {
+      if !is_valid_cidr_or_ip(r.subnet_cidr) || !is_valid_cidr_or_ip(r.via_ip) || !is_valid_iface(r.dev) {
+        return SailError.invalid_config("invalid peer route: ${r.subnet_cidr} via ${r.via_ip} dev ${r.dev}")
+      }
+      out = self.runner.run("ip", ["route", "replace", r.subnet_cidr, "via", r.via_ip, "dev", r.dev])?
+      if out.status != 0 {
+        return SailError.storage("ip route replace failed for '${r.subnet_cidr}': ${out.stderr.strip()}")
+      }
+    }
+  }
+
+  pub fn reconcile(container_subnet: String, routes: Array(PeerRoute)): Void | SailError {
+    self.ensure_ip_forward()?
+    self.ensure_nat(container_subnet)?
+    self.ensure_peer_routes(routes)?
+  }
+}

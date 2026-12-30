@@ -1,0 +1,392 @@
+// Private-LAN HTTPS+mTLS RPC server for airsailer-agent.
+// Exposes container lifecycle, host telemetry, proxy reconciliation, TLS cert
+// sync, targeted ACME HTTP-01 challenge management, and container fstrim.
+
+import std.crypto
+import std.http
+import std.json
+import std.process
+import std.sync { Mutex }
+import sail_containers {
+  Client,
+  ClientConfig,
+  CommandRunner,
+  ContainerInfo,
+  ContainerSpec,
+  ContainerStats,
+  CpuSpec,
+  Network,
+  NetworkMode,
+  SailError,
+  StorageMode
+}
+import agent.config { AgentConfig, load_agent_config }
+import agent.net_reconciler { NetReconciler }
+import agent.nginx_reconciler { NginxReconciler, ProxyBackend, ProxyKind, ProxySpec, ProxyVisibility }
+
+pub class AgentService {
+  pub config: AgentConfig
+  pub sail: Client
+  pub nginx: NginxReconciler
+  pub net: NetReconciler
+
+  pub fn initialize(cfg_path: String, load_ok: Bool = true) {
+    cfg = if cfg_path.size == 0 {
+      AgentConfig.local_defaults()
+    } else {
+      switch load_agent_config(cfg_path) {
+        case c: AgentConfig { c }
+        case String { AgentConfig.local_defaults() }
+      }
+    }
+    _ = load_ok
+    self.config = cfg
+    scfg = ClientConfig {
+      lxc_base_path: cfg.lxc_base_path,
+      storage_mode: cfg.storage_mode,
+      lvm_vg: cfg.lvm_vg,
+      lvm_thinpool: cfg.lvm_thinpool,
+      lxcfs_policy: cfg.lxcfs_policy,
+      reserved_cores: cfg.reserved_cores,
+      shared_pool_cores: cfg.shared_pool_cores,
+      shared_overcommit_pct: cfg.shared_overcommit_pct,
+      reserved_ram_mb: cfg.reserved_ram_mb
+    }
+    self.sail = Client.create(scfg)
+    self.nginx = NginxReconciler.new(
+      cfg.node_id,
+      cfg.nginx_http_dir,
+      cfg.nginx_stream_dir,
+      cfg.certs_dir,
+      cfg.acme_webroot,
+      CommandRunner.system()
+    )
+    self.net = NetReconciler.system()
+  }
+
+  // Runs safe fstrim inside all running containers (nsenter -t <pid> -m -- fstrim -A).
+  pub fn trim_running_containers: Int {
+    trimmed = 0
+    cts = switch self.sail.list() {
+      case xs: Array(ContainerInfo) { xs }
+      case SailError { return 0 }
+    }
+    for ci in cts {
+      if ci.state == "RUNNING" && ci.pid > 1 {
+        switch process.output("nsenter", ["-t", ci.pid.to_s(), "-m", "--", "fstrim", "-A"]) {
+          case out: process.Output {
+            if out.status == 0 {
+              trimmed = trimmed + 1
+            }
+          }
+          case ProcessError { }
+        }
+      }
+    }
+    trimmed
+  }
+
+  pub fn handle_request(req: http.Request): http.Response {
+    if self.config.auth_token.size > 0 {
+      auth = req.headers().get("authorization") ?? ""
+      expected = "Bearer ${self.config.auth_token}"
+      if !crypto.constant_time_eq(auth.bytes, expected.bytes) {
+        return json_err(401, "unauthorized")
+      }
+    }
+    path = req.path
+    method = req.method
+
+    body_str = req.body_text() ?? ""
+    if method == "GET" && path == "/v1/health" {
+      return json_ok(self.render_host_status_json())
+    }
+    if method == "GET" && path == "/v1/containers" {
+      cts = switch self.sail.list() {
+        case xs: Array(ContainerInfo) { xs }
+        case err: SailError { return json_err(500, err.message()) }
+      }
+      parts: Array(String) = []
+      for ci in cts {
+        b = json.Json.object()
+        b.set("name", ci.name)
+        b.set("state", ci.state)
+        b.set("pid", ci.pid)
+        if c = ci.cpus { b.set("cpus", c) }
+        if cm = ci.cpu_max { b.set("cpu_max", cm) }
+        if r = ci.ram { b.set("ram", r) }
+        parts.push(b.end().to_s())
+      }
+      return json_ok("[${parts.join(",")}]")
+    }
+    if method == "POST" && path == "/v1/containers" {
+      return self.handle_create_container(body_str)
+    }
+    if method == "POST" && path == "/v1/proxies/reconcile" {
+      return self.handle_reconcile_proxy(body_str)
+    }
+    if method == "POST" && path == "/v1/certs/sync" {
+      return self.handle_sync_cert(body_str)
+    }
+    if method == "POST" && path == "/v1/acme/challenge" {
+      return self.handle_acme_challenge(body_str, false)
+    }
+    if method == "DELETE" && path == "/v1/acme/challenge" {
+      return self.handle_acme_challenge(body_str, true)
+    }
+    if method == "POST" && path == "/v1/trim" {
+      n = self.trim_running_containers()
+      b = json.Json.object()
+      b.set("trimmed", n)
+      return json_ok(b.end().to_s())
+    }
+
+    // Container-scoped routes: /v1/containers/<name>/<action>
+    if path.starts_with("/v1/containers/") {
+      rest = path.slice(15, path.size)
+      parts = rest.split("/")
+      if parts.size == 1 && method == "GET" {
+        return self.handle_container_info(parts[0])
+      }
+      if parts.size == 1 && method == "DELETE" {
+        return self.handle_container_destroy(parts[0])
+      }
+      if parts.size == 2 {
+        name = parts[0]
+        action = parts[1]
+        if method == "GET" && action == "stats" {
+          return self.handle_container_stats(name)
+        }
+        if method == "POST" && action == "start" {
+          return void_result(self.sail.start(name))
+        }
+        if method == "POST" && action == "stop" {
+          return void_result(self.sail.stop(name))
+        }
+        if method == "POST" && action == "restart" {
+          return void_result(self.sail.restart(name))
+        }
+        if method == "POST" && action == "resize" {
+          return self.handle_container_resize(name, body_str)
+        }
+      }
+    }
+
+    json_err(404, "not found")
+  }
+
+  fn render_host_status_json: String {
+    hs = self.sail.host_status()
+    b = json.Json.object()
+    b.set("node_id", self.config.node_id)
+    b.set("lxc_available", hs.lxc_available)
+    b.set("lxc_version", hs.lxc_version)
+    b.set("lxcfs_healthy", hs.lxcfs.healthy)
+    b.set("lxcfs_detail", hs.lxcfs.detail)
+    b.set("total_cores", hs.capacity.total_cores)
+    b.set("reserved_cores", hs.capacity.reserved_cores)
+    b.set("exclusive_used_cores", hs.capacity.exclusive_used_cores)
+    b.set("shared_pool_cores", hs.capacity.shared_pool_cores)
+    b.set("shared_used_millicores", hs.capacity.shared_used_millicores)
+    b.set("shared_capacity_millicores", hs.capacity.shared_capacity_millicores)
+    b.set("total_ram_mb", hs.capacity.total_ram_mb)
+    b.set("used_ram_mb", hs.capacity.used_ram_mb)
+    if tp = hs.thin_pool {
+      b.set("thinpool_size_bytes", tp.size_bytes)
+      b.set("thinpool_data_percent", tp.data_percent)
+      b.set("thinpool_metadata_percent", tp.metadata_percent)
+    }
+    b.end().to_s()
+  }
+
+  fn handle_create_container(body: String): http.Response {
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return json_err(400, "invalid JSON: ${err.message}") }
+    }
+    name = doc.str("name") ?? ""
+    template = doc.str("template") ?? "debian"
+    rel = doc.str("distro_release")
+    arch = doc.str("arch") ?? "amd64"
+    local_tpl = doc.bool("local_template") ?? false
+    vcpus = doc.int("vcpus") ?? 1
+    millicores = doc.int("millicores") ?? (vcpus * 1000)
+    shared = doc.bool("shared_cpu") ?? false
+    ram_mb = doc.int("ram_mb") ?? 512
+    disk_gb = doc.int("disk_gb") ?? 10
+    autostart = doc.bool("autostart") ?? true
+
+    cpu = if shared { CpuSpec.shared(vcpus, millicores) } else { CpuSpec.exclusive(vcpus) }
+
+    nets: Array(Network) = []
+    if net_iter = doc.arr("networks") {
+      for item in net_iter {
+        mode_s = item.str("mode") ?? "ipvlan_l3s"
+        mode = if mode_s == "veth_routed" { NetworkMode.veth_routed } else { NetworkMode.ipvlan_l3s }
+        nets.push(Network {
+          mode: mode,
+          link: item.str("link") ?? self.config.public_iface,
+          ip: item.str("ip") ?? "",
+          gateway: item.str("gateway") ?? "dev",
+          l2proxy: item.bool("l2proxy") ?? true,
+          mtu: item.int("mtu") ?? 0,
+          name: item.str("name") ?? "eth0"
+        })
+      }
+    }
+
+    spec = ContainerSpec {
+      name: name,
+      template: template,
+      distro_release: rel,
+      arch: arch,
+      local_template: local_tpl,
+      cpu: cpu,
+      ram_mb: ram_mb,
+      disk_gb: disk_gb,
+      networks: nets,
+      autostart: autostart
+    }
+
+    switch self.sail.create(spec) {
+      case ci: ContainerInfo {
+        b = json.Json.object()
+        b.set("name", ci.name)
+        b.set("state", ci.state)
+        b.set("pid", ci.pid)
+        if c = ci.cpus { b.set("cpus", c) }
+        if cm = ci.cpu_max { b.set("cpu_max", cm) }
+        if r = ci.ram { b.set("ram", r) }
+        json_ok(b.end().to_s())
+      }
+      case err: SailError { json_err(400, err.message()) }
+    }
+  }
+
+  fn handle_container_info(name: String): http.Response {
+    switch self.sail.info(name) {
+      case ci: ContainerInfo {
+        b = json.Json.object()
+        b.set("name", ci.name)
+        b.set("state", ci.state)
+        b.set("pid", ci.pid)
+        if c = ci.cpus { b.set("cpus", c) }
+        if cm = ci.cpu_max { b.set("cpu_max", cm) }
+        if r = ci.ram { b.set("ram", r) }
+        json_ok(b.end().to_s())
+      }
+      case err: SailError { json_err(404, err.message()) }
+    }
+  }
+
+  fn handle_container_stats(name: String): http.Response {
+    switch self.sail.stats(name) {
+      case st: ContainerStats {
+        b = json.Json.object()
+        b.set("name", st.name)
+        b.set("running", st.running)
+        b.set("pid", st.pid)
+        b.set("memory_current_bytes", st.memory_current_bytes)
+        b.set("memory_max_bytes", st.memory_max_bytes)
+        b.set("pids_current", st.pids_current)
+        b.set("cpu_usage_usec", st.cpu_usage_usec)
+        json_ok(b.end().to_s())
+      }
+      case err: SailError { json_err(404, err.message()) }
+    }
+  }
+
+  fn handle_container_destroy(name: String): http.Response {
+    void_result(self.sail.destroy(name, true))
+  }
+
+  fn handle_container_resize(name: String, body: String): http.Response {
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return json_err(400, "invalid JSON: ${err.message}") }
+    }
+    gb = doc.int("disk_gb") ?? 0
+    fstype = doc.str("fstype") ?? "ext4"
+    void_result(self.sail.resize_disk(name, gb, fstype))
+  }
+
+  fn handle_reconcile_proxy(body: String): http.Response {
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return json_err(400, "invalid JSON: ${err.message}") }
+    }
+    id = doc.str("id") ?? ""
+    kind = if (doc.str("kind") ?? "http") == "tcp" { ProxyKind.tcp } else { ProxyKind.http }
+    vis = if (doc.str("visibility") ?? "public") == "private" { ProxyVisibility.private } else { ProxyVisibility.public }
+    domains: Array(String) = []
+    if d_iter = doc.arr("domains") {
+      for d in d_iter {
+        if s = d.str() { domains.push(s) }
+      }
+    }
+    backends: Array(ProxyBackend) = []
+    if b_iter = doc.arr("backends") {
+      for b in b_iter {
+        backends.push(ProxyBackend {
+          node_id: b.str("node_id") ?? "",
+          ip: b.str("ip") ?? "",
+          port: b.int("port") ?? 80
+        })
+      }
+    }
+    spec = ProxySpec {
+      id: id,
+      kind: kind,
+      visibility: vis,
+      domains: domains,
+      listen_port: doc.int("listen_port") ?? 80,
+      private_bind_ip: doc.str("private_bind_ip") ?? self.config.private_ip,
+      certificate_id: doc.str("certificate_id"),
+      keepalive: doc.int("keepalive") ?? 32,
+      max_body_mb: doc.int("max_body_mb") ?? 512,
+      backends: backends
+    }
+    void_result(self.nginx.apply_proxy(spec))
+  }
+
+  fn handle_sync_cert(body: String): http.Response {
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return json_err(400, "invalid JSON: ${err.message}") }
+    }
+    cert_id = doc.str("cert_id") ?? ""
+    fullchain = doc.str("fullchain_pem") ?? ""
+    privkey = doc.str("privkey_pem") ?? ""
+    void_result(self.nginx.sync_certificate(cert_id, fullchain, privkey))
+  }
+
+  fn handle_acme_challenge(body: String, remove: Bool): http.Response {
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return json_err(400, "invalid JSON: ${err.message}") }
+    }
+    token = doc.str("token") ?? ""
+    if remove {
+      return void_result(self.nginx.remove_acme_challenge(token))
+    }
+    key_auth = doc.str("key_authorization") ?? ""
+    void_result(self.nginx.write_acme_challenge(token, key_auth))
+  }
+}
+
+fn json_ok(body: String): http.Response {
+  http.Response.json(body, 200)
+}
+
+fn json_err(status: Int, msg: String): http.Response {
+  b = json.Json.object()
+  b.set("error", msg)
+  http.Response.json(b.end().to_s(), status)
+}
+
+fn void_result(res: Void | SailError): http.Response {
+  switch res {
+    case err: SailError { json_err(400, err.message()) }
+    else { json_ok("{\"ok\":true}") }
+  }
+}

@@ -1,0 +1,145 @@
+// TLS Certificate Engine supporting:
+// 1. Self-signed / Internal CA certificates
+// 2. Cloudflare Origin Certificates (imported & encrypted at rest)
+// 3. Targeted Multi-Node ACME HTTP-01 (pushes .well-known challenge ONLY to nodes hosting that domain)
+// 4. ACME DNS-01 via Cloudflare DNS API
+
+import std.fs
+import std.process
+import control.crypto { ControlError, encrypt_secret, random_token_hex }
+
+pub enum TlsMode {
+  self_signed
+  internal_ca
+  cloudflare_origin
+  acme_http01
+  acme_dns01
+}
+
+pub struct CertBundle {
+  pub fullchain_pem: String
+  pub privkey_pem: String
+  pub privkey_enc: String
+}
+
+// Strict RFC 1123 hostname/wildcard validator preventing OpenSSL -subj / -addext SAN injection.
+pub fn is_valid_cert_domain(s: String): Bool {
+  if s.size == 0 || s.size > 253 {
+    return false
+  }
+  body = if s.starts_with("*.") { s.slice(2, s.size) } else { s }
+  if body.size == 0 || body.contains("*") || body.contains("..") {
+    return false
+  }
+  labels = body.split(".")
+  if labels.size < 2 {
+    return false
+  }
+  for lbl in labels {
+    lbs = lbl.bytes
+    if lbs.size == 0 || lbs.size > 63 {
+      return false
+    }
+    if lbs[0] == 45 || lbs[lbs.size - 1] == 45 {
+      return false
+    }
+    for i in 0..lbs.size {
+      b = lbs[i]
+      ok = (b >= 97 && b <= 122) ||
+      (b >= 65 && b <= 90) ||
+      (b >= 48 && b <= 57) ||
+      b == 45
+      if !ok {
+        return false
+      }
+    }
+  }
+  true
+}
+
+// Validates PEM structure and encrypts the private key at rest with AES-256-GCM.
+pub fn import_origin_certificate(
+  key32: Bytes,
+  fullchain_pem: String,
+  privkey_pem: String
+): CertBundle | ControlError {
+  if !fullchain_pem.contains("-----BEGIN CERTIFICATE-----") {
+    return ControlError.new_err("fullchain_pem missing BEGIN CERTIFICATE header")
+  }
+  if !privkey_pem.contains("-----BEGIN ") || !privkey_pem.contains("PRIVATE KEY-----") {
+    return ControlError.new_err("privkey_pem missing PRIVATE KEY header")
+  }
+  enc = encrypt_secret(key32, privkey_pem)?
+  CertBundle {
+    fullchain_pem: fullchain_pem,
+    privkey_pem: privkey_pem,
+    privkey_enc: enc
+  }
+}
+
+// Generates a self-signed ECDSA P-256 certificate via shell-free `openssl` argv
+// inside a 0700 temporary directory.
+pub fn generate_self_signed(key32: Bytes, domain: String, days: Int = 365): CertBundle | ControlError {
+  if !is_valid_cert_domain(domain) {
+    return ControlError.new_err("invalid certificate domain '${domain}'")
+  }
+  if days < 1 || days > 3650 {
+    return ControlError.new_err("certificate validity days must be between 1 and 3650")
+  }
+  tmp = "/tmp/airsailer-cert-${random_token_hex(8)}"
+  switch fs.make_dir(tmp) {
+    case err: IoError { return ControlError.new_err("failed to create temp cert dir: ${err.message()}") }
+    else { }
+  }
+  defer { _ = fs.remove_dir_all(tmp) }
+
+  // Restrict temporary directory to 0700 before writing private key.
+  ch = switch process.output("chmod", ["700", "--", tmp]) {
+    case o: process.Output { o }
+    case err: ProcessError { return ControlError.new_err("chmod 700 failed: ${err.message()}") }
+  }
+  if ch.status != 0 {
+    return ControlError.new_err("chmod 700 failed: ${ch.stderr.strip()}")
+  }
+
+  key_p = "${tmp}/privkey.pem"
+  crt_p = "${tmp}/fullchain.pem"
+  out = switch process.output("openssl", [
+    "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+    "-nodes", "-keyout", key_p, "-out", crt_p,
+    "-days", days.to_s(),
+    "-subj", "/CN=${domain}",
+    "-addext", "subjectAltName=DNS:${domain}"
+  ]) {
+    case o: process.Output { o }
+    case err: ProcessError { return ControlError.new_err("openssl failed: ${err.message()}") }
+  }
+  if out.status != 0 {
+    return ControlError.new_err("openssl req failed: ${out.stderr.strip()}")
+  }
+  cert = switch fs.read(crt_p) {
+    case s: String { s }
+    case err: IoError { return ControlError.new_err("failed to read generated cert: ${err.message()}") }
+  }
+  key = switch fs.read(key_p) {
+    case s: String { s }
+    case err: IoError { return ControlError.new_err("failed to read generated key: ${err.message()}") }
+  }
+  enc = encrypt_secret(key32, key)?
+  CertBundle { fullchain_pem: cert, privkey_pem: key, privkey_enc: enc }
+}
+
+// Given a proxy's backend node IDs, returns the deduplicated set of target nodes
+// that should receive an ephemeral ACME HTTP-01 challenge file (and NOT unrelated nodes).
+pub fn select_http01_target_nodes(backend_node_ids: Array(String)): Array(String) {
+  seen = Hash(String, Bool).new()
+  out: Array(String) = []
+  for nid in backend_node_ids {
+    s = nid.strip()
+    if s.size > 0 && !seen.has(s) {
+      seen[s] = true
+      out.push(s)
+    }
+  }
+  out
+}

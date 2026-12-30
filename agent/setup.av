@@ -1,0 +1,230 @@
+// Idempotent check-and-converge host setup pipeline (`airsailer setup`).
+//
+// Each step inspects current host state first:
+// - `already_ok`: desired state is already in place; skip cleanly and continue.
+// - `applied`:    converged host to desired state.
+// - `skipped`:    not applicable to selected mode (e.g., LVM thin-pool in local mode).
+// - `failed`:     actionable error surfaced to the operator.
+
+import std.fs
+import std.process
+import sail_containers { CommandRunner, LxcfsChecker, SailError, StorageMode }
+import sail_containers.lxc_ffi { atomic_write_file }
+import sail_containers.storage { is_valid_lvm_ident }
+import agent.config { AgentConfig, AgentMode }
+import agent.net_reconciler { NetReconciler }
+
+pub enum StepStatus {
+  already_ok
+  applied
+  skipped
+  failed
+}
+
+pub struct StepReport {
+  pub name: String
+  pub status: StepStatus
+  pub detail: String
+}
+
+pub fn render_sysctl_conf(is_10g: Bool): String {
+  lines: Array(String) = [
+    "# Managed by Airsailer setup",
+    "fs.aio-max-nr=524288",
+    "fs.inotify.max_queued_events=1048576",
+    "fs.inotify.max_user_instances=1048576",
+    "fs.inotify.max_user_watches=1048576",
+    "kernel.dmesg_restrict=1",
+    "net.core.bpf_jit_limit=1000000000",
+    "net.ipv4.ip_forward=1",
+    "net.ipv4.neigh.default.gc_thresh3=8192",
+    "net.ipv6.neigh.default.gc_thresh3=8192",
+    "vm.max_map_count=262144",
+    "net.core.somaxconn=1048576",
+    "net.ipv4.tcp_max_syn_backlog=1048576",
+    "net.core.netdev_max_backlog=1048576"
+  ]
+  if is_10g {
+    lines.push("net.ipv4.tcp_rmem=4096 87380 8388608")
+    lines.push("net.ipv4.tcp_wmem=4096 65536 8388608")
+    lines.push("net.core.rmem_max=8388608")
+    lines.push("net.core.wmem_max=8388608")
+    lines.push("net.ipv4.tcp_congestion_control=bbr")
+    lines.push("net.ipv4.tcp_mtu_probing=1")
+  }
+  lines.push("")
+  lines.join("\n")
+}
+
+pub class SetupRunner {
+  pub config: AgentConfig
+  pub sysctl_path: String
+  runner: CommandRunner
+  lxcfs: LxcfsChecker
+
+  pub fn initialize(
+    self.config,
+    self.sysctl_path,
+    self.runner,
+    self.lxcfs
+  ) {
+  }
+
+  pub fn self.create(
+    config: AgentConfig,
+    sysctl_path: String = "/etc/sysctl.d/100-airsailer.conf",
+    runner: CommandRunner? = nil,
+    lxcfs: LxcfsChecker? = nil
+  ): SetupRunner {
+    SetupRunner.new(
+      config,
+      sysctl_path,
+      runner ?? CommandRunner.system(),
+      lxcfs ?? LxcfsChecker.host()
+    )
+  }
+
+  pub fn step_sysctl(is_10g: Bool = false): StepReport {
+    want = render_sysctl_conf(is_10g)
+    cur = switch fs.read(self.sysctl_path) {
+      case s: String { s }
+      case IoError { "" }
+    }
+    if cur == want {
+      return StepReport {
+        name: "sysctl",
+        status: StepStatus.already_ok,
+        detail: "${self.sysctl_path} already matches desired kernel parameters"
+      }
+    }
+    prev_sysctl: String? = switch fs.read(self.sysctl_path) {
+      case s: String { s }
+      case IoError { nil }
+    }
+    switch atomic_write_file(self.sysctl_path, want, 420) {
+      case err: SailError {
+        return StepReport { name: "sysctl", status: StepStatus.failed, detail: err.message() }
+      }
+      else { }
+    }
+    switch self.runner.run("sysctl", ["-p", self.sysctl_path]) {
+      case out: process.Output {
+        if out.status != 0 {
+          if old = prev_sysctl {
+            _ = atomic_write_file(self.sysctl_path, old, 420)
+          } else {
+            _ = fs.delete(self.sysctl_path)
+          }
+          return StepReport { name: "sysctl", status: StepStatus.failed, detail: out.stderr.strip() }
+        }
+      }
+      case err: SailError {
+        if old = prev_sysctl {
+          _ = atomic_write_file(self.sysctl_path, old, 420)
+        } else {
+          _ = fs.delete(self.sysctl_path)
+        }
+        return StepReport { name: "sysctl", status: StepStatus.failed, detail: err.message() }
+      }
+    }
+    StepReport { name: "sysctl", status: StepStatus.applied, detail: "wrote and applied ${self.sysctl_path}" }
+  }
+
+  pub fn step_lxcfs: StepReport {
+    h = self.lxcfs.check()
+    if h.healthy {
+      return StepReport { name: "lxcfs", status: StepStatus.already_ok, detail: "lxcfs mounted and hooks installed" }
+    }
+    if self.config.mode == AgentMode.local {
+      return StepReport { name: "lxcfs", status: StepStatus.skipped, detail: "optional in local mode (${h.detail})" }
+    }
+    StepReport { name: "lxcfs", status: StepStatus.failed, detail: "lxcfs unhealthy in production mode: ${h.detail}" }
+  }
+
+  pub fn step_lvm_thinpool(create_size_gb: Int = 0): StepReport {
+    if self.config.storage_mode != StorageMode.lvm_thin {
+      return StepReport { name: "lvm_thinpool", status: StepStatus.skipped, detail: "storage mode is dir" }
+    }
+    if create_size_gb < 0 {
+      return StepReport { name: "lvm_thinpool", status: StepStatus.failed, detail: "create_size_gb cannot be negative" }
+    }
+    if !is_valid_lvm_ident(self.config.lvm_vg) || !is_valid_lvm_ident(self.config.lvm_thinpool) {
+      return StepReport {
+        name: "lvm_thinpool",
+        status: StepStatus.failed,
+        detail: "invalid LVM vg or thinpool identifier: '${self.config.lvm_vg}/${self.config.lvm_thinpool}'"
+      }
+    }
+    target = "${self.config.lvm_vg}/${self.config.lvm_thinpool}"
+    chk = switch self.runner.run("lvs", ["--noheadings", "-o", "lv_name", "--", target]) {
+      case out: process.Output { out }
+      case err: SailError {
+        return StepReport { name: "lvm_thinpool", status: StepStatus.failed, detail: err.message() }
+      }
+    }
+    if chk.status == 0 {
+      return StepReport {
+        name: "lvm_thinpool",
+        status: StepStatus.already_ok,
+        detail: "thin-pool '${target}' already exists"
+      }
+    }
+    args: Array(String) = [
+      "-n", self.config.lvm_thinpool,
+      "--type", "thin-pool",
+      "--chunksize", "256k",
+      "-Zn"
+    ]
+    if create_size_gb > 0 {
+      args.push("-L")
+      args.push("${create_size_gb}G")
+    } else {
+      args.push("-l")
+      args.push("100%FREE")
+    }
+    args.push("--")
+    args.push(self.config.lvm_vg)
+
+    cr = switch self.runner.run("lvcreate", args) {
+      case out: process.Output { out }
+      case err: SailError {
+        return StepReport { name: "lvm_thinpool", status: StepStatus.failed, detail: err.message() }
+      }
+    }
+    if cr.status != 0 {
+      return StepReport { name: "lvm_thinpool", status: StepStatus.failed, detail: cr.stderr.strip() }
+    }
+    switch self.runner.run("lvchange", ["--discards", "passdown", "--", target]) {
+      case out: process.Output {
+        if out.status != 0 && !out.stderr.contains("already uses") {
+          return StepReport { name: "lvm_thinpool", status: StepStatus.failed, detail: "lvchange discards failed: ${out.stderr.strip()}" }
+        }
+      }
+      case err: SailError {
+        return StepReport { name: "lvm_thinpool", status: StepStatus.failed, detail: err.message() }
+      }
+    }
+    StepReport { name: "lvm_thinpool", status: StepStatus.applied, detail: "created thin-pool '${target}'" }
+  }
+
+  pub fn step_network: StepReport {
+    nr = NetReconciler.new(self.runner)
+    switch nr.reconcile(self.config.container_subnet, self.config.peer_routes) {
+      case err: SailError {
+        return StepReport { name: "network", status: StepStatus.failed, detail: err.message() }
+      }
+      else {
+        StepReport { name: "network", status: StepStatus.applied, detail: "reconciled ip_forward, NAT, and peer routes" }
+      }
+    }
+  }
+
+  pub fn run_all(is_10g: Bool = false, thinpool_gb: Int = 0): Array(StepReport) {
+    [
+      self.step_sysctl(is_10g),
+      self.step_lxcfs(),
+      self.step_lvm_thinpool(thinpool_gb),
+      self.step_network()
+    ]
+  }
+}

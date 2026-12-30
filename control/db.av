@@ -1,0 +1,414 @@
+// SQLite WAL persistence layer for airsailer-control.
+//
+// Designed for single-tenant MVP out of the box (super_admin + admin + user,
+// allow_signups = false) while natively supporting multi-tenant organizations,
+// transparent default projects, and future PaaS services (owner_service_id)
+// without schema rewrites.
+
+import std.sqlite
+import control.crypto { ControlError, hash_password, random_token_hex }
+
+pub struct UserRow {
+  pub id: String
+  pub email: String
+  pub role: String
+  pub totp_enabled: Bool
+}
+
+pub struct NodeRow {
+  pub id: String
+  pub name: String
+  pub private_ip: String
+  pub public_ip: String
+  pub agent_url: String
+  pub container_subnet: String
+  pub status: String
+  pub lxcfs_healthy: Bool
+}
+
+pub struct ProjectRow {
+  pub id: String
+  pub account_id: String
+  pub name: String
+  pub is_default: Bool
+}
+
+fn normalize_email(raw: String): String {
+  s = raw.strip()
+  buf = Buf.new()
+  bs = s.bytes
+  for i in 0..bs.size {
+    b = bs[i]
+    if b >= 65 && b <= 90 {
+      buf.push_byte(b + 32)
+    } else {
+      buf.push_byte(b)
+    }
+  }
+  buf.to_s()
+}
+
+fn bind_t(st: sqlite.Stmt, idx: Int, val: String): Void | ControlError {
+  switch st.bind_text(idx, val) {
+    case err: sqlite.SqliteError { ControlError.new_err("sqlite bind_text(${idx}): ${err.message()}") }
+    else { }
+  }
+}
+
+fn bind_i(st: sqlite.Stmt, idx: Int, val: Int): Void | ControlError {
+  switch st.bind_int(idx, val) {
+    case err: sqlite.SqliteError { ControlError.new_err("sqlite bind_int(${idx}): ${err.message()}") }
+    else { }
+  }
+}
+
+fn step_checked(st: sqlite.Stmt): Bool | ControlError {
+  switch st.step() {
+    case b: Bool { b }
+    case err: sqlite.SqliteError { ControlError.new_err("sqlite step failed: ${err.message()}") }
+  }
+}
+
+pub class ControlDb {
+  db: sqlite.Db
+
+  pub fn self.open(path: String): ControlDb | ControlError {
+    conn = switch sqlite.open(path) {
+      case d: sqlite.Db { d }
+      case err: sqlite.SqliteError { return ControlError.new_err("sqlite open failed: ${err.message()}") }
+    }
+    cdb = ControlDb.new(conn)
+    cdb.migrate()?
+    cdb
+  }
+
+  fn initialize(self.db) {
+  }
+
+  pub fn close {
+    _ = self.db.close()
+  }
+
+  fn exec_sql(sql: String): Void | ControlError {
+    switch self.db.exec(sql) {
+      case err: sqlite.SqliteError { ControlError.new_err("sqlite exec failed: ${err.message()}") }
+      else { }
+    }
+  }
+
+  fn prep(sql: String): sqlite.Stmt | ControlError {
+    switch self.db.prepare(sql) {
+      case s: sqlite.Stmt { s }
+      case err: sqlite.SqliteError { ControlError.new_err("sqlite prepare failed: ${err.message()}") }
+    }
+  }
+
+  fn migrate: Void | ControlError {
+    self.exec_sql("PRAGMA journal_mode=WAL;")?
+    self.exec_sql("PRAGMA foreign_keys=ON;")?
+    self.exec_sql("PRAGMA busy_timeout=5000;")?
+
+    self.exec_sql("CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('super_admin', 'admin', 'user')), totp_secret_enc TEXT NOT NULL DEFAULT '', totp_enabled INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);")?
+
+    self.exec_sql("CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('personal', 'organization')), owner_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, created_at INTEGER NOT NULL);")?
+
+    self.exec_sql("CREATE TABLE IF NOT EXISTS account_members (account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, role TEXT NOT NULL CHECK(role IN ('owner', 'admin', 'billing', 'member')), PRIMARY KEY (account_id, user_id));")?
+
+    self.exec_sql("CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, name TEXT NOT NULL, is_default INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);")?
+
+    self.exec_sql("CREATE TABLE IF NOT EXISTS project_members (project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, role TEXT NOT NULL CHECK(role IN ('admin', 'developer', 'viewer')), PRIMARY KEY (project_id, user_id));")?
+
+    self.exec_sql("CREATE TABLE IF NOT EXISTS nodes (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, private_ip TEXT NOT NULL, public_ip TEXT NOT NULL DEFAULT '', agent_url TEXT NOT NULL, container_subnet TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'online', lxcfs_healthy INTEGER NOT NULL DEFAULT 1, last_seen_at INTEGER NOT NULL DEFAULT 0);")?
+
+    self.exec_sql("CREATE TABLE IF NOT EXISTS containers (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, node_id TEXT NOT NULL REFERENCES nodes(id), name TEXT NOT NULL, template TEXT NOT NULL, distro_release TEXT NOT NULL DEFAULT '', vcpus INTEGER NOT NULL, millicores INTEGER NOT NULL, shared_cpu INTEGER NOT NULL DEFAULT 0, ram_mb INTEGER NOT NULL, disk_gb INTEGER NOT NULL, primary_ip TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT 'STOPPED', owner_service_id TEXT, created_at INTEGER NOT NULL, UNIQUE(node_id, name));")?
+
+    self.exec_sql("CREATE UNIQUE INDEX IF NOT EXISTS idx_containers_primary_ip ON containers(primary_ip) WHERE primary_ip != '';")?
+
+    self.exec_sql("CREATE TABLE IF NOT EXISTS certificates (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, name TEXT NOT NULL, mode TEXT NOT NULL CHECK(mode IN ('self_signed', 'internal_ca', 'cloudflare_origin', 'acme_http01', 'acme_dns01')), domains_json TEXT NOT NULL, fullchain_pem TEXT NOT NULL DEFAULT '', privkey_enc TEXT NOT NULL DEFAULT '', expires_at INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);")?
+
+    self.exec_sql("CREATE TABLE IF NOT EXISTS proxies (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, name TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('http', 'tcp')), visibility TEXT NOT NULL CHECK(visibility IN ('public', 'private')), domains_json TEXT NOT NULL DEFAULT '[]', listen_port INTEGER NOT NULL DEFAULT 80, certificate_id TEXT REFERENCES certificates(id), backends_json TEXT NOT NULL DEFAULT '[]', created_at INTEGER NOT NULL);")?
+
+    self.exec_sql("CREATE TABLE IF NOT EXISTS audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, actor_user_id TEXT NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL, created_at INTEGER NOT NULL);")?
+  }
+
+  fn insert_user_tx(email: String, pw_hash: String, role: String): UserRow | ControlError {
+    uid = "usr_${random_token_hex(8)}"
+    aid = "acc_${random_token_hex(8)}"
+    pid = "prj_${random_token_hex(8)}"
+    ts = now_ms()
+
+    st = self.prep("INSERT INTO users (id, email, password_hash, role, created_at) VALUES (?1, ?2, ?3, ?4, ?5)")?
+    defer { _ = st.close() }
+    bind_t(st, 1, uid)?
+    bind_t(st, 2, email)?
+    bind_t(st, 3, pw_hash)?
+    bind_t(st, 4, role)?
+    bind_i(st, 5, ts)?
+    _ = step_checked(st)?
+
+    st_acc = self.prep("INSERT INTO accounts (id, name, kind, owner_user_id, created_at) VALUES (?1, ?2, 'personal', ?3, ?4)")?
+    defer { _ = st_acc.close() }
+    bind_t(st_acc, 1, aid)?
+    bind_t(st_acc, 2, email)?
+    bind_t(st_acc, 3, uid)?
+    bind_i(st_acc, 4, ts)?
+    _ = step_checked(st_acc)?
+
+    st_prj = self.prep("INSERT INTO projects (id, account_id, name, is_default, created_at) VALUES (?1, ?2, 'default', 1, ?3)")?
+    defer { _ = st_prj.close() }
+    bind_t(st_prj, 1, pid)?
+    bind_t(st_prj, 2, aid)?
+    bind_i(st_prj, 3, ts)?
+    _ = step_checked(st_prj)?
+
+    UserRow { id: uid, email: email, role: role, totp_enabled: false }
+  }
+
+  // Atomically creates a user along with their Personal Workspace and transparent Default Project.
+  pub fn create_user(email: String, password: String, role: String = "user"): UserRow | ControlError {
+    if role != "super_admin" && role != "admin" && role != "user" {
+      return ControlError.new_err("invalid role '${role}'")
+    }
+    norm_email = normalize_email(email)
+    if norm_email.size == 0 || !norm_email.contains("@") {
+      return ControlError.new_err("invalid email '${email}'")
+    }
+    pw_hash = hash_password(password)?
+
+    self.exec_sql("BEGIN IMMEDIATE;")?
+    res = self.insert_user_tx(norm_email, pw_hash, role)
+    switch res {
+      case u: UserRow {
+        self.exec_sql("COMMIT;")?
+        u
+      }
+      case err: ControlError {
+        _ = self.exec_sql("ROLLBACK;")
+        err
+      }
+    }
+  }
+
+  pub fn count_super_admins: Int | ControlError {
+    st = self.prep("SELECT COUNT(*) FROM users WHERE role = 'super_admin'")?
+    defer { _ = st.close() }
+    if step_checked(st)? {
+      return st.col_int(0)
+    }
+    0
+  }
+
+  pub fn get_user_role(user_id: String): String? | ControlError {
+    st = self.prep("SELECT role FROM users WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, user_id)?
+    if step_checked(st)? {
+      return st.col_text(0)
+    }
+    nil
+  }
+
+  // Atomically enforces super-admin invariants under BEGIN IMMEDIATE:
+  // 1. Only a super_admin can delete another super_admin.
+  // 2. The last remaining super_admin can never be deleted.
+  pub fn delete_user(actor_user_id: String, target_user_id: String): Void | ControlError {
+    self.exec_sql("BEGIN IMMEDIATE;")?
+    res = self.delete_user_tx(actor_user_id, target_user_id)
+    switch res {
+      case err: ControlError {
+        _ = self.exec_sql("ROLLBACK;")
+        err
+      }
+      else {
+        self.exec_sql("COMMIT;")?
+      }
+    }
+  }
+
+  fn delete_user_tx(actor_user_id: String, target_user_id: String): Void | ControlError {
+    actor_role = self.get_user_role(actor_user_id)? ?? ""
+    if actor_role != "super_admin" && actor_role != "admin" {
+      return ControlError.new_err("only admins can delete users")
+    }
+    target_role = self.get_user_role(target_user_id)? ?? ""
+    if target_role.size == 0 {
+      return ControlError.new_err("user '${target_user_id}' not found")
+    }
+    if target_role == "super_admin" {
+      if actor_role != "super_admin" {
+        return ControlError.new_err("admin cannot delete a super_admin")
+      }
+      cnt = self.count_super_admins()?
+      if cnt <= 1 {
+        return ControlError.new_err("cannot delete the last remaining super_admin")
+      }
+    }
+    st = self.prep("DELETE FROM users WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, target_user_id)?
+    _ = step_checked(st)?
+  }
+
+  // Atomic CLI contingency recovery: resets password + TOTP for an existing super_admin email,
+  // or creates a new super_admin if the email does not exist yet.
+  pub fn reset_superadmin(email: String, new_password: String): UserRow | ControlError {
+    norm_email = normalize_email(email)
+    if norm_email.size == 0 || !norm_email.contains("@") {
+      return ControlError.new_err("invalid email '${email}'")
+    }
+    pw_hash = hash_password(new_password)?
+
+    self.exec_sql("BEGIN IMMEDIATE;")?
+    res = self.reset_superadmin_tx(norm_email, pw_hash)
+    switch res {
+      case u: UserRow {
+        self.exec_sql("COMMIT;")?
+        u
+      }
+      case err: ControlError {
+        _ = self.exec_sql("ROLLBACK;")
+        err
+      }
+    }
+  }
+
+  fn reset_superadmin_tx(norm_email: String, pw_hash: String): UserRow | ControlError {
+    st_find = self.prep("SELECT id FROM users WHERE email = ?1")?
+    defer { _ = st_find.close() }
+    bind_t(st_find, 1, norm_email)?
+    exists_id: String? = if step_checked(st_find)? { st_find.col_text(0) } else { nil }
+
+    if uid = exists_id {
+      st_upd = self.prep("UPDATE users SET password_hash = ?1, role = 'super_admin', totp_enabled = 0, totp_secret_enc = '' WHERE id = ?2")?
+      defer { _ = st_upd.close() }
+      bind_t(st_upd, 1, pw_hash)?
+      bind_t(st_upd, 2, uid)?
+      _ = step_checked(st_upd)?
+      return UserRow { id: uid, email: norm_email, role: "super_admin", totp_enabled: false }
+    }
+    self.insert_user_tx(norm_email, pw_hash, "super_admin")
+  }
+
+  pub fn list_projects_for_user(user_id: String): Array(ProjectRow) | ControlError {
+    st = self.prep("SELECT p.id, p.account_id, p.name, p.is_default FROM projects p JOIN accounts a ON a.id = p.account_id WHERE a.owner_user_id = ?1 ORDER BY p.is_default DESC, p.name ASC")?
+    defer { _ = st.close() }
+    bind_t(st, 1, user_id)?
+    out: Array(ProjectRow) = []
+    while step_checked(st)? {
+      out.push(ProjectRow {
+        id: st.col_text(0),
+        account_id: st.col_text(1),
+        name: st.col_text(2),
+        is_default: st.col_int(3) == 1
+      })
+    }
+    out
+  }
+
+  pub fn register_node(
+    name: String,
+    private_ip: String,
+    public_ip: String,
+    agent_url: String,
+    container_subnet: String
+  ): NodeRow | ControlError {
+    nid = "nod_${random_token_hex(8)}"
+    st = self.prep("INSERT INTO nodes (id, name, private_ip, public_ip, agent_url, container_subnet, last_seen_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)")?
+    defer { _ = st.close() }
+    bind_t(st, 1, nid)?
+    bind_t(st, 2, name)?
+    bind_t(st, 3, private_ip)?
+    bind_t(st, 4, public_ip)?
+    bind_t(st, 5, agent_url)?
+    bind_t(st, 6, container_subnet)?
+    bind_i(st, 7, now_ms())?
+    _ = step_checked(st)?
+    NodeRow {
+      id: nid,
+      name: name,
+      private_ip: private_ip,
+      public_ip: public_ip,
+      agent_url: agent_url,
+      container_subnet: container_subnet,
+      status: "online",
+      lxcfs_healthy: true
+    }
+  }
+
+  pub fn check_ip_available(ip: String): Void | ControlError {
+    if ip.strip().size == 0 {
+      return
+    }
+    st = self.prep("SELECT name FROM containers WHERE primary_ip = ?1 LIMIT 1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, ip.strip())?
+    if step_checked(st)? {
+      existing = st.col_text(0)
+      return ControlError.new_err("IP '${ip}' is already assigned to container '${existing}'")
+    }
+  }
+
+  pub fn record_container(
+    project_id: String,
+    node_id: String,
+    name: String,
+    template: String,
+    distro_release: String,
+    vcpus: Int,
+    millicores: Int,
+    shared_cpu: Bool,
+    ram_mb: Int,
+    disk_gb: Int,
+    primary_ip: String
+  ): String | ControlError {
+    self.exec_sql("BEGIN IMMEDIATE;")?
+    res = self.record_container_tx(
+      project_id, node_id, name, template, distro_release,
+      vcpus, millicores, shared_cpu, ram_mb, disk_gb, primary_ip
+    )
+    switch res {
+      case cid: String {
+        self.exec_sql("COMMIT;")?
+        cid
+      }
+      case err: ControlError {
+        _ = self.exec_sql("ROLLBACK;")
+        err
+      }
+    }
+  }
+
+  fn record_container_tx(
+    project_id: String,
+    node_id: String,
+    name: String,
+    template: String,
+    distro_release: String,
+    vcpus: Int,
+    millicores: Int,
+    shared_cpu: Bool,
+    ram_mb: Int,
+    disk_gb: Int,
+    primary_ip: String
+  ): String | ControlError {
+    self.check_ip_available(primary_ip)?
+    cid = "cnt_${random_token_hex(8)}"
+    st = self.prep("INSERT INTO containers (id, project_id, node_id, name, template, distro_release, vcpus, millicores, shared_cpu, ram_mb, disk_gb, primary_ip, state, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 'RUNNING', ?13)")?
+    defer { _ = st.close() }
+    bind_t(st, 1, cid)?
+    bind_t(st, 2, project_id)?
+    bind_t(st, 3, node_id)?
+    bind_t(st, 4, name)?
+    bind_t(st, 5, template)?
+    bind_t(st, 6, distro_release)?
+    bind_i(st, 7, vcpus)?
+    bind_i(st, 8, millicores)?
+    bind_i(st, 9, if shared_cpu { 1 } else { 0 })?
+    bind_i(st, 10, ram_mb)?
+    bind_i(st, 11, disk_gb)?
+    bind_t(st, 12, primary_ip.strip())?
+    bind_i(st, 13, now_ms())?
+    _ = step_checked(st)?
+    cid
+  }
+}

@@ -1,0 +1,261 @@
+import agent.config { AgentConfig, AgentMode, PeerRoute, is_loopback_host, load_agent_config }
+import agent.net_reconciler { NetReconciler, is_valid_cidr_or_ip, is_valid_iface }
+import agent.nginx_reconciler {
+  NginxReconciler,
+  ProxyBackend,
+  ProxyKind,
+  ProxySpec,
+  ProxyVisibility,
+  is_valid_acme_token,
+  is_valid_domain,
+  is_valid_ip_literal,
+  render_proxy_config,
+  upstream_name
+}
+import agent.setup { SetupRunner, StepStatus }
+import sail_containers { CommandRunner, LxcfsChecker, LxcfsHealth, SailError, StorageMode }
+import std.fs
+import std.process
+import std.testing
+
+fn make_tmp(prefix: String): String {
+  d = "/tmp/airsailer-agent-test-${prefix}-${now_ms()}"
+  _ = fs.make_dir(d)
+  d
+}
+
+fn main {
+  t = testing.Test.new()
+
+  t.test("net_reconciler: idempotent ip_forward, NAT, and peer routes", () {
+    t.check(is_valid_cidr_or_ip("10.0.0.0/23"), "valid cidr")
+    t.check(!is_valid_cidr_or_ip("10.0.0.0/23; rm -rf /"), "reject shell metachars")
+    t.check(is_valid_iface("enp195s0"), "valid iface")
+    t.check(!is_valid_iface("-evil"), "reject dash iface")
+
+    cmds: Array(String) = []
+    runner = CommandRunner.new((prog, args) {
+      cmds.push("${prog} ${args.join(" ")}")
+      // Simulate iptables -C failing (rule not present yet) so -A runs
+      if prog == "iptables" && args.size >= 2 && (args[0] == "-C" || (args.size >= 3 && args[2] == "-C")) {
+        return process.Output.new(1, "", "")
+      }
+      process.Output.new(0, "", "")
+    })
+    nr = NetReconciler.new(runner)
+    routes = [
+      PeerRoute { subnet_cidr: "10.0.2.0/23", via_ip: "192.168.0.2", dev: "enp1s1" },
+      PeerRoute { subnet_cidr: "10.0.4.0/23", via_ip: "192.168.0.3", dev: "wg0" }
+    ]
+    switch nr.reconcile("10.0.0.0/23", routes) {
+      case err: SailError { t.fail(err.message()) }
+      else { }
+    }
+    // 1 sysctl + 3x(check+add) iptables + 2 ip route replace = 9 commands
+    t.check_eq(cmds.size, 9, "9 commands on fresh host")
+    t.check(cmds[0].starts_with("sysctl -w net.ipv4.ip_forward=1"), "sysctl first")
+    t.check(cmds[7].starts_with("ip route replace 10.0.2.0/23 via 192.168.0.2 dev enp1s1"), "10G peer route")
+    t.check(cmds[8].starts_with("ip route replace 10.0.4.0/23 via 192.168.0.3 dev wg0"), "wireguard peer route")
+    nil
+  })
+
+  t.test("nginx_reconciler: same-host-first HA HTTP+TCP, rollback on nginx -t failure, ACME HTTP-01", () {
+    spec = ProxySpec {
+      id: "vdb-api",
+      kind: ProxyKind.http,
+      visibility: ProxyVisibility.public,
+      domains: ["api.vaideblack.com.br", "api2.vaideblack.com.br"],
+      certificate_id: "cert-vdb",
+      backends: [
+        ProxyBackend { node_id: "node-1", ip: "10.0.0.10", port: 8080 },
+        ProxyBackend { node_id: "node-2", ip: "10.0.2.10", port: 8080 },
+        ProxyBackend { node_id: "node-3", ip: "10.0.4.10", port: 8080 }
+      ]
+    }
+    // On node-2: 10.0.2.10 must be primary; node-1 and node-3 must be `backup`!
+    rendered = switch render_proxy_config(spec, "node-2", "/etc/airsailer/certs", "/var/lib/airsailer/acme") {
+      case s: String { s }
+      case err: SailError {
+        t.fail(err.message())
+        return nil
+      }
+    }
+    t.check(rendered.contains("server 10.0.2.10:8080 max_fails=3"), "local backend is primary")
+    t.check(rendered.contains("server 10.0.0.10:8080 backup max_fails=3"), "peer 1 is backup")
+    t.check(rendered.contains("server 10.0.4.10:8080 backup max_fails=3"), "peer 3 is backup")
+    t.check(rendered.contains("location ^~ /.well-known/acme-challenge/"), "acme challenge before redirect")
+    t.check(rendered.contains("ssl_certificate /etc/airsailer/certs/cert-vdb/fullchain.pem;"), "tls cert path")
+
+    // TCP stream proxy on private 10G IP
+    tcp_spec = ProxySpec {
+      id: "garnet-local",
+      kind: ProxyKind.tcp,
+      visibility: ProxyVisibility.private,
+      listen_port: 6379,
+      private_bind_ip: "192.168.0.2",
+      backends: [
+        ProxyBackend { node_id: "node-2", ip: "10.0.2.50", port: 6379 },
+        ProxyBackend { node_id: "node-1", ip: "10.0.0.50", port: 6379 }
+      ]
+    }
+    tcp_out = switch render_proxy_config(tcp_spec, "node-2", "/etc/airsailer/certs", "/var/lib/airsailer/acme") {
+      case s: String { s }
+      case err: SailError {
+        t.fail(err.message())
+        return nil
+      }
+    }
+    t.check(tcp_out.contains("listen 192.168.0.2:6379;"), "private TCP bind")
+    t.check(tcp_out.contains("server 10.0.2.50:6379 max_fails=3"), "local TCP primary")
+    t.check(tcp_out.contains("server 10.0.0.50:6379 backup max_fails=3"), "peer TCP backup")
+
+    // Test atomic apply + rollback when `nginx -t` fails
+    dir = make_tmp("nginx")
+    http_dir = "${dir}/http"
+    stream_dir = "${dir}/stream"
+    certs_dir = "${dir}/certs"
+    acme_dir = "${dir}/acme"
+    _ = fs.make_dir(http_dir)
+    _ = fs.write("${http_dir}/airsailer-vdb-api.conf", "# previous good config\n")
+
+    fail_nginx = CommandRunner.new((prog, args) {
+      if prog == "nginx" && args.size > 0 && args[0] == "-t" {
+        return process.Output.new(1, "", "syntax error")
+      }
+      process.Output.new(0, "", "")
+    })
+    rec = NginxReconciler.new("node-2", http_dir, stream_dir, certs_dir, acme_dir, fail_nginx)
+    switch rec.apply_proxy(spec) {
+      case SailError {
+        // Verify previous config was restored!
+        restored = switch fs.read("${http_dir}/airsailer-vdb-api.conf") {
+          case s: String { s }
+          case IoError { "" }
+        }
+        t.check_eq(restored, "# previous good config\n", "rolled back to previous config")
+      }
+      else { t.fail("expected nginx -t failure") }
+    }
+
+    // Targeted ACME HTTP-01 challenge write & cleanup + traversal rejection
+    switch rec.write_acme_challenge("tok_abc-123", "tok_abc-123.thumbprint") {
+      case err: SailError { t.fail(err.message()) }
+      else { }
+    }
+    got_chal = switch fs.read("${acme_dir}/.well-known/acme-challenge/tok_abc-123") {
+      case s: String { s }
+      case IoError { "" }
+    }
+    t.check_eq(got_chal, "tok_abc-123.thumbprint", "acme challenge written")
+    switch rec.write_acme_challenge("../escape", "bad") {
+      case SailError { t.check(true, "traversal token rejected") }
+      else { t.fail("must reject traversal token") }
+    }
+    _ = rec.remove_acme_challenge("tok_abc-123")
+
+    // Cert sync
+    switch rec.sync_certificate("cert-vdb", "CERT_PEM", "KEY_PEM") {
+      case err: SailError { t.fail(err.message()) }
+      else { }
+    }
+    got_cert = switch fs.read("${certs_dir}/cert-vdb/fullchain.pem") {
+      case s: String { s }
+      case IoError { "" }
+    }
+    t.check_eq(got_cert, "CERT_PEM", "cert synced")
+    _ = fs.remove_dir_all(dir)
+    nil
+  })
+
+  t.test("setup: idempotent check-and-converge skips already-configured LVM & sysctl", () {
+    dir = make_tmp("setup")
+    sysctl_p = "${dir}/100-airsailer.conf"
+    ok_runner = CommandRunner.new((prog, _args) {
+      // Simulate vg/airsailer ALREADY existing (lvs returns 0)
+      if prog == "lvs" {
+        return process.Output.new(0, "airsailer\n", "")
+      }
+      process.Output.new(0, "", "")
+    })
+    healthy_lxcfs = LxcfsChecker.new(() {
+      LxcfsHealth { healthy: true, mount_path: "/var/lib/lxcfs", hook_present: true, detail: "ok" }
+    })
+    cfg = AgentConfig.production_defaults("wing1", "10.10.0.1", "eno1", "", "vg", "airsailer")
+    sr = SetupRunner.create(cfg, sysctl_p, ok_runner, healthy_lxcfs)
+
+    r1 = sr.run_all(false, 200)
+    t.check(r1[0].status == StepStatus.applied, "first run applies sysctl")
+    t.check(r1[1].status == StepStatus.already_ok, "lxcfs already_ok")
+    t.check(r1[2].status == StepStatus.already_ok, "existing thinpool detected as already_ok")
+
+    // Second run must report sysctl as already_ok!
+    r2 = sr.run_all(false, 200)
+    t.check(r2[0].status == StepStatus.already_ok, "second run sees sysctl already_ok")
+
+    // Local mode skips LVM thinpool cleanly
+    local_sr = SetupRunner.create(AgentConfig.local_defaults(), sysctl_p, ok_runner, healthy_lxcfs)
+    rl = local_sr.step_lvm_thinpool()
+    t.check(rl.status == StepStatus.skipped, "local mode skips LVM thinpool")
+    _ = fs.remove_dir_all(dir)
+    nil
+  })
+
+  t.test("security & reliability regressions: Nginx injection, injective upstream, RFC 8555 token, peer_routes, LVM flags", () {
+    // 1. Nginx private_bind_ip directive injection rejected
+    evil_spec = ProxySpec {
+      id: "p1",
+      kind: ProxyKind.http,
+      visibility: ProxyVisibility.private,
+      domains: ["a.example.com"],
+      private_bind_ip: "127.0.0.1:80; location /etc { alias /etc/; } #",
+      backends: [ProxyBackend { node_id: "node-1", ip: "10.0.0.10", port: 8080 }]
+    }
+    switch render_proxy_config(evil_spec, "node-1", "/etc/airsailer/certs", "/var/lib/airsailer/acme") {
+      case SailError { t.check(true, "private_bind_ip injection rejected") }
+      case String { t.fail("must reject Nginx directive injection in private_bind_ip") }
+    }
+
+    // 2. Injective upstream names (app-1 vs app_1 never collide)
+    t.check(upstream_name("app-1") != upstream_name("app_1"), "app-1 and app_1 distinct upstreams")
+    t.check(is_valid_ip_literal("10.0.0.10"), "valid ipv4")
+    t.check(is_valid_ip_literal("fd00::1"), "valid ipv6")
+    t.check(!is_valid_ip_literal("10.0.0.999"), "reject bad ipv4")
+    t.check(is_valid_domain("*.api.example.com"), "valid wildcard domain")
+    t.check(!is_valid_domain("a*b.example.com"), "reject mid-wildcard")
+    t.check(!is_valid_domain("*"), "reject bare star")
+
+    // 3. RFC 8555 ACME HTTP-01 tokens starting with '-' are accepted
+    t.check(is_valid_acme_token("-abc_123-XYZ"), "leading dash ACME token valid")
+    t.check(!is_valid_acme_token("../escape"), "traversal ACME token rejected")
+
+    // 4. load_agent_config parses peer_routes
+    dir = make_tmp("cfgload")
+    cfg_p = "${dir}/agent.json"
+    _ = fs.write(cfg_p, "{\"node_id\":\"wing1\",\"mode\":\"production\",\"peer_routes\":[{\"subnet_cidr\":\"10.0.2.0/23\",\"via_ip\":\"192.168.0.2\",\"dev\":\"enp1s1\"}]}")
+    loaded = switch load_agent_config(cfg_p) {
+      case c: AgentConfig { c }
+      case err: String {
+        t.fail(err)
+        _ = fs.remove_dir_all(dir)
+        return nil
+      }
+    }
+    t.check_eq(loaded.peer_routes.size, 1, "peer_routes parsed")
+    t.check_eq(loaded.peer_routes[0].subnet_cidr, "10.0.2.0/23", "peer_route cidr")
+    t.check(is_loopback_host("127.0.0.1"), "loopback check")
+    t.check(!is_loopback_host("10.10.0.1"), "non-loopback check")
+
+    // 5. SetupRunner rejects flag-injection VG names and negative thinpool size
+    ok_runner = CommandRunner.new((_p, _a) { process.Output.new(0, "", "") })
+    healthy_lxcfs = LxcfsChecker.new(() { LxcfsHealth { healthy: true, mount_path: "/var/lib/lxcfs", hook_present: true, detail: "ok" } })
+    bad_vg_cfg = AgentConfig.production_defaults("n1", "10.0.0.1", "eno1", "", "--config=evil", "airsailer")
+    bad_sr = SetupRunner.create(bad_vg_cfg, "${dir}/sysctl.conf", ok_runner, healthy_lxcfs)
+    t.check(bad_sr.step_lvm_thinpool(100).status == StepStatus.failed, "reject flag-injection VG")
+    t.check(bad_sr.step_lvm_thinpool(-5).status == StepStatus.failed, "reject negative thinpool size")
+
+    _ = fs.remove_dir_all(dir)
+    nil
+  })
+
+  _ = t.finish()
+}

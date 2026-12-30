@@ -1,0 +1,153 @@
+// airsailer-agent CLI entrypoint: `setup`, `serve`, and `trim`.
+
+import std.http
+import std.process
+import std.sync { Mutex }
+import agent.config { AgentConfig, AgentMode, is_loopback_host, load_agent_config }
+import agent.net_reconciler { NetReconciler }
+import agent.server { AgentService }
+import agent.setup { SetupRunner, StepStatus }
+import sail_containers { SailError }
+
+fn print_usage {
+  puts("airsailer-agent — Airsailer single-node LXC + Nginx agent")
+  puts("")
+  puts("Usage:")
+  puts("  airsailer-agent setup [--mode=local|production] [--10g] [--vg=vg] [--thinpool=airsailer] [--thinpool-gb=0]")
+  puts("  airsailer-agent serve [--config=/etc/airsailer/agent.json]")
+  puts("  airsailer-agent trim  [--config=/etc/airsailer/agent.json]")
+}
+
+fn main {
+  args = process.args()
+  if args.size < 2 {
+    print_usage()
+    return
+  }
+  cmd = args[1]
+
+  if cmd == "setup" {
+    mode = "local"
+    is_10g = false
+    vg = "vg"
+    thinpool = "airsailer"
+    thinpool_gb = 0
+    for i in 2..args.size {
+      a = args[i]
+      if a.starts_with("--mode=") { mode = a.slice(7, a.size) }
+      if a == "--10g" { is_10g = true }
+      if a.starts_with("--vg=") { vg = a.slice(5, a.size) }
+      if a.starts_with("--thinpool=") { thinpool = a.slice(11, a.size) }
+      if a.starts_with("--thinpool-gb=") { thinpool_gb = a.slice(14, a.size).to_i() ?? 0 }
+    }
+    cfg = if mode == "production" {
+      AgentConfig.production_defaults("node-1", "127.0.0.1", "eth0", "", vg, thinpool)
+    } else {
+      AgentConfig.local_defaults("local-1")
+    }
+    runner = SetupRunner.create(cfg)
+    reports = runner.run_all(is_10g, thinpool_gb)
+    failed = false
+    for r in reports {
+      tag = switch r.status {
+        case already_ok { "[OK]" }
+        case applied { "[APPLIED]" }
+        case skipped { "[SKIP]" }
+        case failed {
+          failed = true
+          "[FAIL]"
+        }
+      }
+      puts("${tag} ${r.name}: ${r.detail}")
+    }
+    if failed {
+      exit(1)
+    }
+    return
+  }
+
+  cfg_path = ""
+  for i in 2..args.size {
+    a = args[i]
+    if a.starts_with("--config=") { cfg_path = a.slice(9, a.size) }
+  }
+  cfg = if cfg_path.size == 0 {
+    AgentConfig.local_defaults()
+  } else {
+    switch load_agent_config(cfg_path) {
+      case c: AgentConfig { c }
+      case err: String {
+        puts("error: failed to load config '${cfg_path}': ${err}")
+        exit(1)
+        return
+      }
+    }
+  }
+
+  if cmd == "trim" {
+    svc = AgentService.new(cfg_path)
+    n = svc.trim_running_containers()
+    puts("Trimmed ${n} running container(s).")
+    return
+  }
+
+  if cmd == "serve" {
+    if cfg.tls_cert_path.size > 0 || cfg.tls_key_path.size > 0 || cfg.tls_ca_path.size > 0 {
+      puts("error: direct TLS paths configured; terminate mTLS via local Nginx on private_ip and bind agent listen_addr to 127.0.0.1:9443")
+      exit(1)
+    }
+
+    host = "127.0.0.1"
+    port = 9443
+    if colon = cfg.listen_addr.last_index_of(":") {
+      host = cfg.listen_addr.slice(0, colon)
+      if host.starts_with("[") && host.ends_with("]") && host.size > 2 {
+        host = host.slice(1, host.size - 1)
+      }
+      port = cfg.listen_addr.slice(colon + 1, cfg.listen_addr.size).to_i() ?? 9443
+    }
+    if !is_loopback_host(host) && cfg.auth_token.size == 0 {
+      puts("error: refusing to bind unauthenticated plaintext agent on non-loopback host '${host}'; bind 127.0.0.1 or configure auth_token")
+      exit(1)
+    }
+
+    // Reconcile host routes/NAT idempotently on startup (init-system agnostic).
+    switch NetReconciler.system().reconcile(cfg.container_subnet, cfg.peer_routes) {
+      case err: SailError {
+        puts("network reconciliation failed: ${err.message()}")
+        if cfg.mode == AgentMode.production {
+          exit(1)
+        }
+      }
+      else { }
+    }
+
+    puts("airsailer-agent listening on ${host}:${port} (node=${cfg.node_id})")
+    srv = switch http.listen(port, host) {
+      case s: http.Server { s }
+      case err: http.HttpError {
+        puts("failed to listen: ${err.message}")
+        exit(1)
+        return
+      }
+    }
+    // Serialize agent operations across HTTP worker threads while reading fresh
+    // filesystem truth on each request (zero split-brain with manual LXC ops).
+    gate = Mutex(Int).new(0)
+    _ = srv.fallback((req: http.Request): http.Response {
+      gate.with((_g): http.Response {
+        if cfg_path.size > 0 {
+          switch load_agent_config(cfg_path) {
+            case String { return http.Response.json("{\"error\":\"agent config reload failed\"}", 500) }
+            case AgentConfig { }
+          }
+        }
+        AgentService.new(cfg_path).handle_request(req)
+      })
+    })
+    srv.serve()
+    return
+  }
+
+  print_usage()
+}

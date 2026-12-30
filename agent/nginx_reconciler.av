@@ -1,0 +1,518 @@
+// Declarative Nginx HTTP(S) & TCP (stream) Same-Host-First HA Reconciler
+// with atomic write, `nginx -t` validation, rollback on failure, TLS cert sync,
+// and targeted multi-node ACME HTTP-01 challenge file management.
+
+import std.fs
+import std.process
+import sail_containers { CommandRunner, SailError }
+import sail_containers.lxc_ffi { atomic_write_file }
+
+pub enum ProxyKind {
+  http
+  tcp
+}
+
+pub enum ProxyVisibility {
+  public
+  private
+}
+
+pub struct ProxyBackend {
+  pub node_id: String
+  pub ip: String
+  pub port: Int
+}
+
+pub struct ProxySpec {
+  pub id: String
+  pub kind: ProxyKind = ProxyKind.http
+  pub visibility: ProxyVisibility = ProxyVisibility.public
+  pub domains: Array(String) = []
+  pub listen_port: Int = 80
+  pub private_bind_ip: String = ""
+  pub certificate_id: String? = nil
+  pub keepalive: Int = 32
+  pub max_body_mb: Int = 512
+  pub backends: Array(ProxyBackend) = []
+}
+
+pub fn is_valid_slug(s: String): Bool {
+  bs = s.bytes
+  if bs.size == 0 || bs.size > 96 {
+    return false
+  }
+  first = bs[0]
+  if first == 45 || first == 46 {
+    return false
+  }
+  if s.contains("..") {
+    return false
+  }
+  for i in 0..bs.size {
+    b = bs[i]
+    ok = (b >= 97 && b <= 122) ||
+    (b >= 65 && b <= 90) ||
+    (b >= 48 && b <= 57) ||
+    b == 45 || b == 95 || b == 46
+    if !ok {
+      return false
+    }
+  }
+  true
+}
+
+// RFC 8555 ACME HTTP-01 tokens are base64url ([A-Za-z0-9_-], may start with '-').
+pub fn is_valid_acme_token(s: String): Bool {
+  bs = s.bytes
+  if bs.size == 0 || bs.size > 128 {
+    return false
+  }
+  for i in 0..bs.size {
+    b = bs[i]
+    ok = (b >= 97 && b <= 122) ||
+    (b >= 65 && b <= 90) ||
+    (b >= 48 && b <= 57) ||
+    b == 45 || b == 95
+    if !ok {
+      return false
+    }
+  }
+  true
+}
+
+// Strict IPv4 or IPv6 literal validator (prevents Nginx directive injection).
+pub fn is_valid_ip_literal(s: String): Bool {
+  bs = s.bytes
+  if bs.size < 2 || bs.size > 45 {
+    return false
+  }
+  if s.contains(":") {
+    // IPv6 literal: hex digits and colons only, at least 2 colons.
+    colons = 0
+    for i in 0..bs.size {
+      b = bs[i]
+      is_hex = (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)
+      if b == 58 {
+        colons = colons + 1
+      } else if !is_hex && b != 46 {
+        return false
+      }
+    }
+    return colons >= 2
+  }
+  // IPv4 literal: 4 decimal octets 0..255.
+  parts = s.split(".")
+  if parts.size != 4 {
+    return false
+  }
+  for p in parts {
+    if p.size == 0 || p.size > 3 {
+      return false
+    }
+    for i in 0..p.bytes.size {
+      b = p.bytes[i]
+      if b < 48 || b > 57 {
+        return false
+      }
+    }
+    v = p.to_i() ?? -1
+    if v < 0 || v > 255 {
+      return false
+    }
+  }
+  true
+}
+
+// Strict RFC 1123 hostname (with optional single leading "*." wildcard).
+pub fn is_valid_domain(s: String): Bool {
+  if s.size == 0 || s.size > 253 {
+    return false
+  }
+  body = if s.starts_with("*.") { s.slice(2, s.size) } else { s }
+  if body.size == 0 || body.contains("*") || body.contains("..") {
+    return false
+  }
+  labels = body.split(".")
+  if labels.size < 2 {
+    return false
+  }
+  for lbl in labels {
+    lbs = lbl.bytes
+    if lbs.size == 0 || lbs.size > 63 {
+      return false
+    }
+    if lbs[0] == 45 || lbs[lbs.size - 1] == 45 {
+      return false
+    }
+    for i in 0..lbs.size {
+      b = lbs[i]
+      ok = (b >= 97 && b <= 122) ||
+      (b >= 65 && b <= 90) ||
+      (b >= 48 && b <= 57) ||
+      b == 45
+      if !ok {
+        return false
+      }
+    }
+  }
+  true
+}
+
+fn is_safe_nginx_path(p: String): Bool {
+  bs = p.bytes
+  if bs.size == 0 || bs.size > 512 || bs[0] != 47 {
+    return false
+  }
+  for i in 0..bs.size {
+    b = bs[i]
+    // Reject control chars, whitespace, quotes, semicolons, braces, hash.
+    if b <= 32 || b == 34 || b == 35 || b == 39 || b == 59 || b == 123 || b == 125 || b == 127 {
+      return false
+    }
+  }
+  true
+}
+
+// Injective upstream identifier: hex-escapes `_`, `-`, `.` so `app-1` and `app_1` never collide.
+pub fn upstream_name(id: String): String {
+  buf = Buf.new()
+  buf.push_str("airsailer_")
+  bs = id.bytes
+  for i in 0..bs.size {
+    b = bs[i]
+    is_alnum = (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57)
+    if is_alnum {
+      buf.push_byte(b)
+    } else if b == 45 {
+      buf.push_str("_2d")
+    } else if b == 95 {
+      buf.push_str("_5f")
+    } else if b == 46 {
+      buf.push_str("_2e")
+    } else {
+      buf.push_str("_xx")
+    }
+  }
+  buf.to_s()
+}
+
+fn format_ip_port(ip: String, port: Int): String {
+  if ip.contains(":") {
+    return "[${ip}]:${port}"
+  }
+  "${ip}:${port}"
+}
+
+// Renders an Nginx HTTP(S) or TCP stream config with same-host-first HA ordering:
+// backends on `self_node_id` are primary; peer-node backends are marked `backup`.
+pub fn render_proxy_config(
+  spec: ProxySpec,
+  self_node_id: String,
+  certs_dir: String,
+  acme_webroot: String
+): String | SailError {
+  if !is_valid_slug(spec.id) {
+    return SailError.invalid_config("invalid proxy id: '${spec.id}'")
+  }
+  if !is_valid_slug(self_node_id) {
+    return SailError.invalid_config("invalid node id: '${self_node_id}'")
+  }
+  if !is_safe_nginx_path(certs_dir) || !is_safe_nginx_path(acme_webroot) {
+    return SailError.invalid_config("unsafe certs_dir or acme_webroot path")
+  }
+  if spec.backends.size == 0 {
+    return SailError.invalid_config("proxy '${spec.id}' must have at least one backend")
+  }
+  for b in spec.backends {
+    if b.port <= 0 || b.port > 65535 || !is_valid_ip_literal(b.ip) {
+      return SailError.invalid_config("invalid backend '${b.ip}:${b.port}'")
+    }
+  }
+
+  local_b: Array(ProxyBackend) = []
+  peer_b: Array(ProxyBackend) = []
+  for b in spec.backends {
+    if b.node_id == self_node_id {
+      local_b.push(b)
+    } else {
+      peer_b.push(b)
+    }
+  }
+
+  up = upstream_name(spec.id)
+  lines: Array(String) = []
+  lines.push("# Managed by Airsailer (proxy: ${spec.id}, node: ${self_node_id})")
+  lines.push("upstream ${up} {")
+  if local_b.size > 0 {
+    for b in local_b {
+      lines.push("  server ${format_ip_port(b.ip, b.port)} max_fails=3 fail_timeout=10s;")
+    }
+    for b in peer_b {
+      lines.push("  server ${format_ip_port(b.ip, b.port)} backup max_fails=3 fail_timeout=10s;")
+    }
+  } else {
+    for b in peer_b {
+      lines.push("  server ${format_ip_port(b.ip, b.port)} max_fails=3 fail_timeout=10s;")
+    }
+  }
+
+  bind_prefix = switch spec.visibility {
+    case private {
+      if !is_valid_ip_literal(spec.private_bind_ip) {
+        return SailError.invalid_config("private proxy '${spec.id}' requires valid IP literal in private_bind_ip")
+      }
+      if spec.private_bind_ip.contains(":") {
+        "[${spec.private_bind_ip}]:"
+      } else {
+        "${spec.private_bind_ip}:"
+      }
+    }
+    case public { "" }
+  }
+
+  switch spec.kind {
+    case http {
+      if spec.keepalive > 0 {
+        lines.push("  keepalive ${spec.keepalive};")
+        lines.push("  keepalive_requests 1000;")
+        lines.push("  keepalive_timeout 75s;")
+      }
+      lines.push("}")
+      lines.push("")
+
+      if spec.domains.size == 0 {
+        return SailError.invalid_config("HTTP proxy '${spec.id}' requires at least one domain")
+      }
+      for d in spec.domains {
+        if !is_valid_domain(d) {
+          return SailError.invalid_config("invalid domain: '${d}'")
+        }
+      }
+      server_names = spec.domains.join(" ")
+      has_tls = if _ = spec.certificate_id { true } else { false }
+
+      // Port 80 block: always serves /.well-known/acme-challenge/ before HTTPS redirect.
+      lines.push("server {")
+      lines.push("  server_name ${server_names};")
+      lines.push("  listen ${bind_prefix}80;")
+      if spec.visibility == ProxyVisibility.public {
+        lines.push("  listen [::]:80;")
+      }
+      lines.push("  location ^~ /.well-known/acme-challenge/ {")
+      lines.push("    root ${acme_webroot};")
+      lines.push("    default_type text/plain;")
+      lines.push("  }")
+      if has_tls {
+        lines.push("  location / {")
+        lines.push("    return 301 https://$host$request_uri;")
+        lines.push("  }")
+      } else {
+        push_http_proxy_location(lines, up, spec.max_body_mb)
+      }
+      lines.push("}")
+
+      if cert_id = spec.certificate_id {
+        if !is_valid_slug(cert_id) {
+          return SailError.invalid_config("invalid certificate id: '${cert_id}'")
+        }
+        lines.push("")
+        lines.push("server {")
+        lines.push("  server_name ${server_names};")
+        lines.push("  listen ${bind_prefix}443 ssl;")
+        if spec.visibility == ProxyVisibility.public {
+          lines.push("  listen [::]:443 ssl;")
+        }
+        lines.push("  http2 on;")
+        lines.push("  ssl_certificate ${certs_dir}/${cert_id}/fullchain.pem;")
+        lines.push("  ssl_certificate_key ${certs_dir}/${cert_id}/privkey.pem;")
+        push_http_proxy_location(lines, up, spec.max_body_mb)
+        lines.push("}")
+      }
+    }
+    case tcp {
+      lines.push("}")
+      lines.push("")
+      if spec.listen_port <= 0 || spec.listen_port > 65535 {
+        return SailError.invalid_config("invalid TCP listen port: ${spec.listen_port}")
+      }
+      lines.push("server {")
+      lines.push("  listen ${bind_prefix}${spec.listen_port};")
+      lines.push("  proxy_pass ${up};")
+      lines.push("  proxy_connect_timeout 10s;")
+      lines.push("  proxy_timeout 3600s;")
+      lines.push("}")
+    }
+  }
+
+  lines.push("")
+  lines.join("\n")
+}
+
+fn push_http_proxy_location(lines: Array(String), up: String, max_body_mb: Int) {
+  mb = if max_body_mb > 0 { max_body_mb } else { 512 }
+  lines.push("  location / {")
+  lines.push("    proxy_pass http://${up};")
+  lines.push("    proxy_http_version 1.1;")
+  lines.push("    proxy_buffering off;")
+  lines.push("    proxy_request_buffering off;")
+  lines.push("    proxy_set_header Host $host;")
+  lines.push("    proxy_set_header X-Real-IP $remote_addr;")
+  lines.push("    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;")
+  lines.push("    proxy_set_header X-Forwarded-Proto $scheme;")
+  lines.push("    proxy_set_header Upgrade $http_upgrade;")
+  lines.push("    proxy_set_header Connection $connection_upgrade;")
+  lines.push("    client_max_body_size ${mb}m;")
+  lines.push("  }")
+}
+
+fn ensure_dir(path: String): Void | SailError {
+  if !fs.is_dir(path) {
+    switch fs.make_dir(path) {
+      case err: IoError { return SailError.io("failed to create directory '${path}': ${err.message()}") }
+      else { }
+    }
+  }
+}
+
+fn read_existing_if_present(path: String): String? | SailError {
+  switch fs.size(path) {
+    case Int {
+      switch fs.read(path) {
+        case s: String { s }
+        case err: IoError { SailError.io("failed to read existing '${path}': ${err.message()}") }
+      }
+    }
+    case IoError { nil }
+  }
+}
+
+pub class NginxReconciler {
+  pub self_node_id: String
+  pub http_dir: String
+  pub stream_dir: String
+  pub certs_dir: String
+  pub acme_webroot: String
+  runner: CommandRunner
+
+  pub fn initialize(
+    self.self_node_id,
+    self.http_dir,
+    self.stream_dir,
+    self.certs_dir,
+    self.acme_webroot,
+    self.runner
+  ) {
+  }
+
+  fn target_path(spec: ProxySpec): String {
+    switch spec.kind {
+      case http { "${self.http_dir}/airsailer-${spec.id}.conf" }
+      case tcp { "${self.stream_dir}/airsailer-${spec.id}.conf" }
+    }
+  }
+
+  fn restore_or_delete(path: String, prev: String?) {
+    if old = prev {
+      _ = atomic_write_file(path, old, 420)
+    } else {
+      _ = fs.delete(path)
+    }
+  }
+
+  // Writes rendered proxy config atomically, validates via `nginx -t`, and reloads.
+  // Automatically rolls back to previous file content (or deletes new file) on any error.
+  pub fn apply_proxy(spec: ProxySpec): Void | SailError {
+    rendered = render_proxy_config(spec, self.self_node_id, self.certs_dir, self.acme_webroot)?
+    dir = switch spec.kind {
+      case http { self.http_dir }
+      case tcp { self.stream_dir }
+    }
+    ensure_dir(dir)?
+    path = self.target_path(spec)
+    prev = read_existing_if_present(path)?
+
+    atomic_write_file(path, rendered, 420)?
+
+    chk_res = self.runner.run("nginx", ["-t"])
+    switch chk_res {
+      case err: SailError {
+        self.restore_or_delete(path, prev)
+        return err
+      }
+      case out: process.Output {
+        if out.status != 0 {
+          self.restore_or_delete(path, prev)
+          return SailError.storage("nginx -t failed (rolled back '${path}'): ${out.stderr.strip()}")
+        }
+      }
+    }
+
+    rel = self.runner.run("nginx", ["-s", "reload"])?
+    if rel.status != 0 {
+      return SailError.storage("nginx reload failed: ${rel.stderr.strip()}")
+    }
+  }
+
+  pub fn remove_proxy(id: String, kind: ProxyKind): Void | SailError {
+    if !is_valid_slug(id) {
+      return SailError.invalid_config("invalid proxy id: '${id}'")
+    }
+    path = switch kind {
+      case http { "${self.http_dir}/airsailer-${id}.conf" }
+      case tcp { "${self.stream_dir}/airsailer-${id}.conf" }
+    }
+    prev = read_existing_if_present(path)?
+    _ = fs.delete(path)
+
+    chk_res = self.runner.run("nginx", ["-t"])
+    switch chk_res {
+      case err: SailError {
+        self.restore_or_delete(path, prev)
+        return err
+      }
+      case out: process.Output {
+        if out.status != 0 {
+          self.restore_or_delete(path, prev)
+          return SailError.storage("nginx -t failed after removing '${path}' (restored): ${out.stderr.strip()}")
+        }
+      }
+    }
+
+    rel = self.runner.run("nginx", ["-s", "reload"])?
+    if rel.status != 0 {
+      return SailError.storage("nginx reload failed after removing '${path}': ${rel.stderr.strip()}")
+    }
+  }
+
+  pub fn sync_certificate(cert_id: String, fullchain_pem: String, privkey_pem: String): Void | SailError {
+    if !is_valid_slug(cert_id) {
+      return SailError.invalid_config("invalid certificate id: '${cert_id}'")
+    }
+    ensure_dir(self.certs_dir)?
+    cdir = "${self.certs_dir}/${cert_id}"
+    ensure_dir(cdir)?
+    atomic_write_file("${cdir}/fullchain.pem", fullchain_pem, 420)?
+    // 0600 (384 decimal) for private keys.
+    atomic_write_file("${cdir}/privkey.pem", privkey_pem, 384)?
+  }
+
+  // Targeted multi-node ACME HTTP-01 challenge file management (RFC 8555 tokens).
+  pub fn write_acme_challenge(token: String, key_authorization: String): Void | SailError {
+    if !is_valid_acme_token(token) {
+      return SailError.invalid_config("invalid ACME challenge token")
+    }
+    base = "${self.acme_webroot}/.well-known"
+    chal = "${base}/acme-challenge"
+    ensure_dir(self.acme_webroot)?
+    ensure_dir(base)?
+    ensure_dir(chal)?
+    atomic_write_file("${chal}/${token}", key_authorization, 420)
+  }
+
+  pub fn remove_acme_challenge(token: String): Void | SailError {
+    if !is_valid_acme_token(token) {
+      return SailError.invalid_config("invalid ACME challenge token")
+    }
+    _ = fs.delete("${self.acme_webroot}/.well-known/acme-challenge/${token}")
+  }
+}
