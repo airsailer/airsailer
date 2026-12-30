@@ -118,6 +118,16 @@ pub struct JoinTicketIssued {
   pub raw_token: String
 }
 
+pub struct WgMeshPeerRow {
+  pub node_id: String
+  pub node_name: String
+  pub private_ip: String
+  pub public_ip: String
+  pub container_subnet: String
+  pub wg_public_key: String
+  pub wg_endpoint_port: Int
+}
+
 pub struct NodeCertRow {
   pub node_id: String
   pub serial_hex: String
@@ -245,7 +255,9 @@ pub class ControlDb {
 
     self.exec_sql("CREATE TABLE IF NOT EXISTS project_members (project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, role TEXT NOT NULL CHECK(role IN ('admin', 'developer', 'viewer')), PRIMARY KEY (project_id, user_id));")?
 
-    self.exec_sql("CREATE TABLE IF NOT EXISTS nodes (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, private_ip TEXT NOT NULL, public_ip TEXT NOT NULL DEFAULT '', agent_url TEXT NOT NULL, container_subnet TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'online', lxcfs_healthy INTEGER NOT NULL DEFAULT 1, last_seen_at INTEGER NOT NULL DEFAULT 0);")?
+    self.exec_sql("CREATE TABLE IF NOT EXISTS nodes (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, private_ip TEXT NOT NULL, public_ip TEXT NOT NULL DEFAULT '', agent_url TEXT NOT NULL, container_subnet TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'online', lxcfs_healthy INTEGER NOT NULL DEFAULT 1, last_seen_at INTEGER NOT NULL DEFAULT 0, wg_public_key TEXT NOT NULL DEFAULT '', wg_endpoint_port INTEGER NOT NULL DEFAULT 51820);")?
+    _ = self.exec_sql("ALTER TABLE nodes ADD COLUMN wg_public_key TEXT NOT NULL DEFAULT '';")
+    _ = self.exec_sql("ALTER TABLE nodes ADD COLUMN wg_endpoint_port INTEGER NOT NULL DEFAULT 51820;")
 
     self.exec_sql("CREATE TABLE IF NOT EXISTS containers (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, node_id TEXT NOT NULL REFERENCES nodes(id), name TEXT NOT NULL, template TEXT NOT NULL, distro_release TEXT NOT NULL DEFAULT '', vcpus INTEGER NOT NULL, millicores INTEGER NOT NULL, shared_cpu INTEGER NOT NULL DEFAULT 0, ram_mb INTEGER NOT NULL, disk_gb INTEGER NOT NULL, primary_ip TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT 'STOPPED', owner_service_id TEXT, created_at INTEGER NOT NULL, UNIQUE(node_id, name));")?
 
@@ -2006,7 +2018,7 @@ pub class ControlDb {
     nil
   }
 
-  // Atomically registers a joined node with a pre-assigned ID and persists its signed mTLS cert
+  // Atomically registers a joined node with a pre-assigned ID, WireGuard key, and signed mTLS cert
   // inside a single BEGIN IMMEDIATE transaction so partial failures never leave orphaned nodes.
   pub fn register_joined_node_with_cert(
     node_id: String,
@@ -2017,15 +2029,18 @@ pub class ControlDb {
     container_subnet: String,
     serial_hex: String,
     cert_pem: String,
-    expires_at: Int
+    expires_at: Int,
+    wg_public_key: String = "",
+    wg_endpoint_port: Int = 51820
   ): NodeRow | ControlError {
     ts = time.now().unix_ms()
+    wgp = if wg_endpoint_port > 0 && wg_endpoint_port <= 65535 { wg_endpoint_port } else { 51820 }
     self.exec_sql("BEGIN IMMEDIATE;")?
     committed = false
     defer {
       if !committed { _ = self.exec_sql("ROLLBACK;") }
     }
-    st_n = self.prep("INSERT INTO nodes (id, name, private_ip, public_ip, agent_url, container_subnet, status, lxcfs_healthy, last_seen_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'online', 1, ?7)")?
+    st_n = self.prep("INSERT INTO nodes (id, name, private_ip, public_ip, agent_url, container_subnet, status, lxcfs_healthy, last_seen_at, wg_public_key, wg_endpoint_port) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'online', 1, ?7, ?8, ?9)")?
     defer { _ = st_n.close() }
     bind_t(st_n, 1, node_id)?
     bind_t(st_n, 2, name.strip())?
@@ -2034,6 +2049,8 @@ pub class ControlDb {
     bind_t(st_n, 5, agent_url.strip())?
     bind_t(st_n, 6, container_subnet.strip())?
     bind_i(st_n, 7, ts)?
+    bind_t(st_n, 8, wg_public_key.strip())?
+    bind_i(st_n, 9, wgp)?
     _ = step_checked(st_n)?
 
     st_c = self.prep("INSERT INTO node_certs (node_id, serial_hex, cert_pem, issued_at, expires_at, revoked, revoked_at) VALUES (?1, ?2, ?3, ?4, ?5, 0, 0) ON CONFLICT(node_id) DO UPDATE SET serial_hex = excluded.serial_hex, cert_pem = excluded.cert_pem, issued_at = excluded.issued_at, expires_at = excluded.expires_at, revoked = 0, revoked_at = 0")?
@@ -2075,6 +2092,34 @@ pub class ControlDb {
         status: st.col_text(6),
         lxcfs_healthy: st.col_int(7) != 0,
         last_seen_at: st.col_int(8)
+      })
+    }
+    out
+  }
+
+  pub fn update_node_wireguard(node_id: String, wg_public_key: String, wg_endpoint_port: Int): Void | ControlError {
+    p = if wg_endpoint_port > 0 && wg_endpoint_port <= 65535 { wg_endpoint_port } else { 51820 }
+    st = self.prep("UPDATE nodes SET wg_public_key = ?1, wg_endpoint_port = ?2 WHERE id = ?3")?
+    defer { _ = st.close() }
+    bind_t(st, 1, wg_public_key.strip())?
+    bind_i(st, 2, p)?
+    bind_t(st, 3, node_id)?
+    _ = step_checked(st)?
+  }
+
+  pub fn list_wg_mesh_peers: Array(WgMeshPeerRow) | ControlError {
+    st = self.prep("SELECT n.id, n.name, n.private_ip, n.public_ip, n.container_subnet, n.wg_public_key, n.wg_endpoint_port FROM nodes n LEFT JOIN node_certs nc ON nc.node_id = n.id WHERE n.status != 'revoked' AND COALESCE(nc.revoked, 0) = 0 AND n.wg_public_key != '' ORDER BY n.name ASC")?
+    defer { _ = st.close() }
+    out: Array(WgMeshPeerRow) = []
+    while step_checked(st)? {
+      out.push(WgMeshPeerRow {
+        node_id: st.col_text(0),
+        node_name: st.col_text(1),
+        private_ip: st.col_text(2),
+        public_ip: st.col_text(3),
+        container_subnet: st.col_text(4),
+        wg_public_key: st.col_text(5),
+        wg_endpoint_port: st.col_int(6)
       })
     }
     out

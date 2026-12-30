@@ -17,6 +17,11 @@ airsailer-agent setup --mode=production --vg=vg --thinpool=airsailer --10g
 # Join a node to a cluster (zero-trust ephemeral IP-whitelisted join + CA SHA-256 pinning)
 airsailer-agent join --control=https://<control-ip>:9444 --token=<join-token> --ca-sha256=<ca-fp>
 
+# WireGuard mesh management via clean-room MIT Linux Netlink wrapper (zero wireguard-tools dependency)
+airsailer-agent wg-keygen
+airsailer-agent wg-up --spec=/etc/airsailer/wg-mesh.json
+airsailer-agent wg-status --ifname=wg-airsailer
+
 # Start node agent (loopback HTTP or native mTLS on port 9443 when tls_cert_path/tls_key_path/tls_ca_path are configured)
 airsailer-agent serve --config=/etc/airsailer/agent.json
 

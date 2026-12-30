@@ -17,6 +17,7 @@ import agent.setup {
   write_agent_config_file,
   write_agent_nginx_mtls_file
 }
+import agent.wireguard { WgKeypair, WgManager, WgMeshSpec, WgPeerSpec, wg_generate_keypair }
 import control.agent_client { is_valid_canonical_ip }
 import control.cluster_ca {
   NodeCsrBundle,
@@ -36,6 +37,9 @@ fn print_usage {
   puts("Usage:")
   puts("  airsailer-agent setup [--interactive] [--mode=local|production] [--10g] [--vg=vg] [--thinpool=airsailer] [--thinpool-gb=0] [--write-config=/etc/airsailer/agent.json] [--write-nginx-mtls=/etc/nginx/sites-enabled/airsailer-agent-mtls.conf]")
   puts("  airsailer-agent join  --control=https://HOST:9444 --token=TOKEN --ca-sha256=FP [--node-ip=IP] [--config=/etc/airsailer/agent.json]")
+  puts("  airsailer-agent wg-keygen")
+  puts("  airsailer-agent wg-up --spec=/etc/airsailer/wg-mesh.json")
+  puts("  airsailer-agent wg-status [--ifname=wg-airsailer]")
   puts("  airsailer-agent serve [--config=/etc/airsailer/agent.json]")
   puts("  airsailer-agent trim  [--config=/etc/airsailer/agent.json]")
 }
@@ -175,9 +179,22 @@ fn run_agent_join(args: Array(String), cfg_path: String) {
     else { }
   }
 
+  // Generate local WireGuard X25519 keypair in-memory (persisted at 0600 only AFTER join + CA re-verification).
+  wg_kp = switch wg_generate_keypair() {
+    case kp: WgKeypair { kp }
+    case err: SailError {
+      puts("error: failed to generate WireGuard keypair: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  wg_key_path = "${certs_dir}/wg.key"
+
   pb = json.Json.object()
   pb.set("join_token", join_token)
   pb.set("csr_pem", csr.csr_pem)
+  pb.set("wg_public_key", wg_kp.public_key)
+  pb.set("wg_port", 51820)
   join_url = "${control_url}/v1/join"
   rep = switch mtls_http_request("POST", join_url, pb.end().to_s(), "", ca_path, "", "", 15000) {
     case r: MtlsHttpReply { r }
@@ -223,10 +240,17 @@ fn run_agent_join(args: Array(String), cfg_path: String) {
     exit(1)
   }
 
-  // Persist private key at mode 0600 BEFORE writing key bytes, and check every write/chmod.
+  // Persist private keys at mode 0600 BEFORE writing key bytes, and check every write/chmod.
   switch write_secret_file_0600(certs_dir, key_path, csr.key_pem) {
     case err: ControlError {
       puts("error: failed to persist node private key: ${err.message()}")
+      exit(1)
+    }
+    else { }
+  }
+  switch write_secret_file_0600(certs_dir, wg_key_path, "${wg_kp.private_key}\n") {
+    case err: ControlError {
+      puts("error: failed to persist WireGuard private key: ${err.message()}")
       exit(1)
     }
     else { }
@@ -335,6 +359,102 @@ fn main {
     return
   }
 
+  if cmd == "wg-keygen" {
+    kp = switch wg_generate_keypair() {
+      case k: WgKeypair { k }
+      case err: SailError {
+        puts("error: ${err.message()}")
+        exit(1)
+        return
+      }
+    }
+    b = json.Json.object()
+    b.set("private_key", kp.private_key)
+    b.set("public_key", kp.public_key)
+    puts(b.end().to_s())
+    return
+  }
+
+  if cmd == "wg-status" {
+    ifname = "wg-airsailer"
+    for i in 2..args.size {
+      if args[i].starts_with("--ifname=") { ifname = args[i].slice(9, args[i].size) }
+    }
+    switch WgManager.system().peers_json(ifname) {
+      case js: String { puts(js) }
+      case err: SailError {
+        puts("error: ${err.message()}")
+        exit(1)
+      }
+    }
+    return
+  }
+
+  if cmd == "wg-up" {
+    spec_path = ""
+    for i in 2..args.size {
+      if args[i].starts_with("--spec=") { spec_path = args[i].slice(7, args[i].size) }
+    }
+    if spec_path.size == 0 {
+      puts("error: --spec=PATH is required")
+      exit(1)
+    }
+    raw = switch fs.read(spec_path) {
+      case s: String { s }
+      case err: IoError {
+        puts("error: failed to read '${spec_path}': ${err.message()}")
+        exit(1)
+        return
+      }
+    }
+    doc = switch json.Json.parse(raw) {
+      case v: json.Json { v }
+      case err: json.JsonError {
+        puts("error: invalid JSON in '${spec_path}': ${err.message}")
+        exit(1)
+        return
+      }
+    }
+    peers: Array(WgPeerSpec) = []
+    if p_iter = doc.arr("peers") {
+      for item in p_iter {
+        aips: Array(String) = []
+        if a_iter = item.arr("allowed_ips") {
+          for a in a_iter {
+            if s = a.str() { aips.push(s) }
+          }
+        }
+        peers.push(WgPeerSpec {
+          node_id: item.str("node_id") ?? "",
+          public_key: item.str("public_key") ?? "",
+          preshared_key: item.str("preshared_key") ?? "",
+          endpoint_ip: item.str("endpoint_ip") ?? "",
+          endpoint_port: item.int("endpoint_port") ?? 51820,
+          allowed_ips: aips,
+          keepalive_sec: item.int("keepalive_sec") ?? 25
+        })
+      }
+    }
+    spec = WgMeshSpec {
+      ifname: doc.str("ifname") ?? "wg-airsailer",
+      listen_port: doc.int("listen_port") ?? 51820,
+      tunnel_ip: doc.str("tunnel_ip") ?? "",
+      tunnel_prefix: doc.int("tunnel_prefix") ?? 24,
+      private_key_b64: doc.str("private_key_b64") ?? "",
+      peers: peers
+    }
+    switch WgManager.system().reconcile(spec) {
+      case err: SailError {
+        puts("error: wireguard reconcile failed: ${err.message()}")
+        exit(1)
+      }
+      else {
+        puts("WireGuard interface ${spec.ifname} (${spec.tunnel_ip}/${spec.tunnel_prefix}) reconciled with ${spec.peers.size} peer(s).")
+      }
+    }
+    return
+  }
+
   if cmd == "join" {
     cfg_path = ""
     for i in 2..args.size {
@@ -423,6 +543,7 @@ fn main {
     // /v1/health or Nginx/cert/ACME reconciliation across worker threads.
     nginx_gate = Mutex(Int).new(0)
     container_gate = Mutex(Int).new(0)
+    net_gate = Mutex(Int).new(0)
 
     dispatch = (method: String, p: String, auth: String, body_str: String): http.Response {
       run_req = (): http.Response {
@@ -441,6 +562,9 @@ fn main {
       }
       if p.starts_with("/v1/containers") {
         return container_gate.with((_g): http.Response { run_req() })
+      }
+      if p.starts_with("/v1/wireguard") || p.starts_with("/v1/firewall") {
+        return net_gate.with((_g): http.Response { run_req() })
       }
       run_req()
     }

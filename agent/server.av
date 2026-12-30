@@ -21,8 +21,10 @@ import sail_containers {
   StorageMode
 }
 import agent.config { AgentConfig, load_agent_config }
+import agent.firewall { AgentFirewall, ProjectNetPolicy }
 import agent.net_reconciler { NetReconciler }
 import agent.nginx_reconciler { NginxReconciler, ProxyBackend, ProxyKind, ProxySpec, ProxyVisibility }
+import agent.wireguard { WgManager, WgMeshSpec, WgPeerSpec }
 
 pub class AgentService {
   pub config: AgentConfig
@@ -152,6 +154,18 @@ pub class AgentService {
       b = json.Json.object()
       b.set("trimmed", n)
       return json_ok(b.end().to_s())
+    }
+    if method == "GET" && path == "/v1/wireguard/status" {
+      switch WgManager.system().peers_json("wg-airsailer") {
+        case js: String { return json_ok("{\"ifname\":\"wg-airsailer\",\"peers\":${js}}") }
+        case err: SailError { return json_err(500, err.message()) }
+      }
+    }
+    if method == "POST" && path == "/v1/wireguard/reconcile" {
+      return self.handle_wg_reconcile(body_str)
+    }
+    if method == "POST" && path == "/v1/firewall/isolation" {
+      return self.handle_firewall_isolation(body_str)
     }
 
     // Container-scoped routes: /v1/containers/<name>/<action>
@@ -392,6 +406,88 @@ pub class AgentService {
     fullchain = doc.str("fullchain_pem") ?? ""
     privkey = doc.str("privkey_pem") ?? ""
     void_result(self.nginx.sync_certificate(cert_id, fullchain, privkey))
+  }
+
+  fn handle_wg_reconcile(body: String): http.Response {
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return json_err(400, "invalid JSON: ${err.message}") }
+    }
+    ifname = doc.str("ifname") ?? "wg-airsailer"
+    listen_port = doc.int("listen_port") ?? 51820
+    tunnel_ip = doc.str("tunnel_ip") ?? ""
+    tunnel_prefix = doc.int("tunnel_prefix") ?? 24
+    priv_key = doc.str("private_key_b64") ?? ""
+    peers: Array(WgPeerSpec) = []
+    if p_iter = doc.arr("peers") {
+      for item in p_iter {
+        aips: Array(String) = []
+        if a_iter = item.arr("allowed_ips") {
+          for a in a_iter {
+            if s = a.str() { aips.push(s) }
+          }
+        }
+        peers.push(WgPeerSpec {
+          node_id: item.str("node_id") ?? "",
+          public_key: item.str("public_key") ?? "",
+          preshared_key: item.str("preshared_key") ?? "",
+          endpoint_ip: item.str("endpoint_ip") ?? "",
+          endpoint_port: item.int("endpoint_port") ?? 51820,
+          allowed_ips: aips,
+          keepalive_sec: item.int("keepalive_sec") ?? 25
+        })
+      }
+    }
+    spec = WgMeshSpec {
+      ifname: ifname,
+      listen_port: listen_port,
+      tunnel_ip: tunnel_ip,
+      tunnel_prefix: tunnel_prefix,
+      private_key_b64: priv_key,
+      peers: peers
+    }
+    mgr = WgManager.system()
+    // Validate the entire WireGuard spec BEFORE mutating nftables or kernel WireGuard state.
+    switch mgr.validate_mesh_spec(spec) {
+      case err: SailError { return json_err(400, err.message()) }
+      else { }
+    }
+    switch AgentFirewall.system().apply_wg_port(listen_port) {
+      case err: SailError { return json_err(500, err.message()) }
+      else { }
+    }
+    void_result(mgr.reconcile(spec))
+  }
+
+  fn handle_firewall_isolation(body: String): http.Response {
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return json_err(400, "invalid JSON: ${err.message}") }
+    }
+    cidr = doc.str("cluster_container_cidr") ?? "10.100.0.0/16"
+    pols: Array(ProjectNetPolicy) = []
+    if p_iter = doc.arr("policies") {
+      for item in p_iter {
+        cips: Array(String) = []
+        if c_iter = item.arr("container_ips") {
+          for c in c_iter {
+            if s = c.str() { cips.push(s) }
+          }
+        }
+        lips: Array(String) = []
+        if l_iter = item.arr("linked_ips") {
+          for l in l_iter {
+            if s = l.str() { lips.push(s) }
+          }
+        }
+        pols.push(ProjectNetPolicy {
+          project_id: item.str("project_id") ?? "",
+          container_ips: cips,
+          linked_ips: lips
+        })
+      }
+    }
+    void_result(AgentFirewall.system().apply_isolation(cidr, pols))
   }
 
   fn handle_acme_challenge(body: String, remove: Bool): http.Response {

@@ -8,6 +8,9 @@ sail_containers = { git = "https://github.com/airsailer/sail-containers.git", ta
 [link]
 sail_containers = "source"
 
+[c]
+sources = ["c/avant_wg_netlink.c"]
+
 [coverage]
 include = ["agent", "control"]
 exclude = ["deps", "tests"]

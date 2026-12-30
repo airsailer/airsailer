@@ -9,7 +9,15 @@ import std.sync { Mutex }
 import control.agent_client { is_valid_agent_segment, is_valid_canonical_ip }
 import control.cluster_ca { SignedNodeCert, init_cluster_ca, sign_node_csr }
 import control.crypto { ControlError, random_token_hex }
-import control.db { ClusterCaRow, ControlDb, JoinTicketIssued, JoinTicketRow, NodeRow, SessionRow }
+import control.db {
+  ClusterCaRow,
+  ControlDb,
+  JoinTicketIssued,
+  JoinTicketRow,
+  NodeRow,
+  SessionRow,
+  WgMeshPeerRow
+}
 import control.join_firewall { JoinFirewall }
 
 fn join_ok_json(body: String, status: Int = 200): http.Response {
@@ -22,6 +30,22 @@ fn join_err_json(status: Int, msg: String): http.Response {
   b = json.Json.object()
   b.set("error", msg)
   join_ok_json(b.end().to_s(), status)
+}
+
+fn is_valid_wg_pubkey(k: String): Bool {
+  bs = k.bytes
+  if bs.size != 44 || bs[43] != 61 { return false }
+  if k == "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" { return false }
+  // Canonical 32-byte base64: 43rd char (index 42) has low 2 bits == 0.
+  c42 = bs[42]
+  if !"AEIMQUYcgkosw048".contains(k.slice(42, 43)) { return false }
+  _ = c42
+  for i in 0..43 {
+    b = bs[i]
+    ok = (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 43 || b == 47
+    if !ok { return false }
+  }
+  true
 }
 
 // Ensures the singleton Cluster Root CA exists in SQLite (initializing it once on first use).
@@ -211,11 +235,19 @@ pub class JoinService {
     }
     join_token = (doc.str("join_token") ?? "").strip()
     csr_pem = doc.str("csr_pem") ?? ""
+    wg_pubkey = (doc.str("wg_public_key") ?? "").strip()
+    wg_port = doc.int("wg_port") ?? 51820
     if join_token.size == 0 || csr_pem.size == 0 {
       return join_err_json(400, "join_token and csr_pem are required")
     }
     if !csr_pem.contains("-----BEGIN CERTIFICATE REQUEST-----") {
       return join_err_json(400, "csr_pem missing BEGIN CERTIFICATE REQUEST header")
+    }
+    if wg_pubkey.size > 0 && !is_valid_wg_pubkey(wg_pubkey) {
+      return join_err_json(400, "invalid wg_public_key (expected 44-char base64 X25519 key)")
+    }
+    if wg_port < 1 || wg_port > 65535 {
+      return join_err_json(400, "invalid wg_port")
     }
 
     ticket = switch cdb.consume_join_ticket(join_token, source_ip, 0, kernel_ip_verified) {
@@ -274,13 +306,24 @@ pub class JoinService {
       subnet,
       signed.serial_hex,
       signed.cert_pem,
-      signed.expires_at
+      signed.expires_at,
+      wg_pubkey,
+      wg_port
     ) {
       case n: NodeRow { n }
       case err: ControlError { return join_err_json(500, "failed to register joined node: ${err.message()}") }
     }
     eff_src = if source_ip.size > 0 { source_ip } else { ticket.expected_ip }
     _ = cdb.record_audit(ticket.created_by, "node.join_complete", "${node.id}:${node.name}:${eff_src}")
+
+    peers: Array(WgMeshPeerRow) = if ticket.network_mode == "wireguard" {
+      switch cdb.list_wg_mesh_peers() {
+        case xs: Array(WgMeshPeerRow) { xs }
+        case err: ControlError { return join_err_json(500, "failed to list WireGuard peers: ${err.message()}") }
+      }
+    } else {
+      []
+    }
 
     b = json.Json.object()
     b.set("node_id", node.id)
@@ -293,6 +336,20 @@ pub class JoinService {
     b.set("node_cert_pem", signed.cert_pem)
     b.set("serial_hex", signed.serial_hex)
     b.set("expires_at", signed.expires_at)
+    _ = b.key("wg_peers").arr()
+    for pr in peers {
+      if pr.node_id == node.id { continue }
+      _ = b.obj()
+      b.set("node_id", pr.node_id)
+      b.set("node_name", pr.node_name)
+      b.set("public_key", pr.wg_public_key)
+      b.set("endpoint_ip", pr.public_ip)
+      b.set("endpoint_port", pr.wg_endpoint_port)
+      b.set("tunnel_ip", pr.private_ip)
+      b.set("container_subnet", pr.container_subnet)
+      _ = b.end()
+    }
+    _ = b.end()
     join_ok_json(b.end().to_s(), 201)
   }
 }
