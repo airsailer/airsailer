@@ -12,9 +12,21 @@ import agent.nginx_reconciler {
   render_proxy_config,
   upstream_name
 }
+import agent.server { AgentService }
 import agent.setup { SetupRunner, StepStatus }
-import sail_containers { CommandRunner, LxcfsChecker, LxcfsHealth, SailError, StorageMode }
+import sail_containers {
+  Client,
+  ClientConfig,
+  CommandRunner,
+  LxcDriver,
+  LxcfsChecker,
+  LxcfsHealth,
+  SailError,
+  StorageDriver,
+  StorageMode
+}
 import std.fs
+import std.http
 import std.process
 import std.testing
 
@@ -271,6 +283,158 @@ fn main {
     bad_sr = SetupRunner.create(bad_vg_cfg, "${dir}/sysctl.conf", ok_runner, healthy_lxcfs)
     t.check(bad_sr.step_lvm_thinpool(100).status == StepStatus.failed, "reject flag-injection VG")
     t.check(bad_sr.step_lvm_thinpool(-5).status == StepStatus.failed, "reject negative thinpool size")
+
+    _ = fs.remove_dir_all(dir)
+    nil
+  })
+
+  t.test("agent_server: full HTTP RPC router, auth, container lifecycle, proxy, certs, ACME, trim", () {
+    dir = make_tmp("srv")
+    lxc_dir = "${dir}/lxc"
+    http_dir = "${dir}/http"
+    stream_dir = "${dir}/stream"
+    certs_dir = "${dir}/certs"
+    acme_dir = "${dir}/acme"
+    _ = fs.make_dir(lxc_dir)
+    _ = fs.make_dir(http_dir)
+    _ = fs.make_dir(stream_dir)
+    _ = fs.make_dir(certs_dir)
+    _ = fs.make_dir(acme_dir)
+
+    defined = Hash(String, Bool).new()
+    running = Hash(String, Bool).new()
+    fake_drv = LxcDriver.new(
+      () { true },
+      () { "7.0.0" },
+      (n) { defined.has(n) },
+      (n) { running.has(n) },
+      (n) { if running.has(n) { "RUNNING" } else { "STOPPED" } },
+      (n) { if running.has(n) { 4242 } else { -1 } },
+      (n, _d, _r, _a, _b, _v, _t, _f, _s) {
+        defined[n] = true
+        _ = fs.make_dir("${lxc_dir}/${n}")
+        _ = fs.write("${lxc_dir}/${n}/config", "lxc.rootfs.path = dir:${lxc_dir}/${n}/rootfs\n")
+      },
+      (_s, d, _b, _sz, _sn) {
+        defined[d] = true
+        _ = fs.make_dir("${lxc_dir}/${d}")
+        _ = fs.write("${lxc_dir}/${d}/config", "lxc.rootfs.path = dir:${lxc_dir}/${d}/rootfs\n")
+      },
+      (n) { running[n] = true },
+      (n) { running.delete(n) },
+      (n, _to) { running.delete(n) },
+      (n, _to) { running[n] = true },
+      (n, _sn) {
+        running.delete(n)
+        defined.delete(n)
+        _ = fs.remove_dir_all("${lxc_dir}/${n}")
+      },
+      (_n, sub) {
+        if sub == "memory.current" { return "1048576" }
+        if sub == "memory.max" { return "536870912" }
+        if sub == "pids.current" { return "12" }
+        "usage_usec 9999\n"
+      },
+      (_n, _s, _v) { },
+      () {
+        xs: Array(String) = []
+        for k, _v in defined { xs.push(k) }
+        xs
+      },
+      (_n, _p, _a) { 0 }
+    )
+    ok_runner = CommandRunner.new((_p, _a) { process.Output.new(0, "", "") })
+    healthy_lxcfs = LxcfsChecker.new(() { LxcfsHealth { healthy: true, mount_path: "/var/lib/lxcfs", hook_present: true, detail: "ok" } })
+
+    svc = AgentService.new("")
+    svc.config = AgentConfig {
+      node_id: "node-1",
+      auth_token: "secret-tok",
+      lxc_base_path: lxc_dir,
+      nginx_http_dir: http_dir,
+      nginx_stream_dir: stream_dir,
+      certs_dir: certs_dir,
+      acme_webroot: acme_dir
+    }
+    svc.sail = Client.create(
+      ClientConfig { lxc_base_path: lxc_dir, total_cores: 4, shared_pool_cores: 2, total_ram_mb: 4096 },
+      fake_drv,
+      StorageDriver.dir(),
+      nil,
+      healthy_lxcfs
+    )
+    svc.nginx = NginxReconciler.new("node-1", http_dir, stream_dir, certs_dir, acme_dir, ok_runner)
+
+    mk = (m: String, p: String, body: String, tok: String): http.Request {
+      hs: Array(http.Header) = []
+      if tok.size > 0 { hs.push(http.Header { name: "authorization", value: "Bearer ${tok}" }) }
+      http.Request.build(m, p, hs, body.bytes)
+    }
+
+    // 401 without token
+    t.check_eq(svc.handle_request(mk("GET", "/v1/health", "", "")).status, 401, "agent 401 without auth")
+    // 200 health
+    r_h = svc.handle_request(mk("GET", "/v1/health", "", "secret-tok"))
+    t.check_eq(r_h.status, 200, "agent /v1/health 200")
+    t.check((r_h.body_text() ?? "").contains("\"lxc_version\":\"7.0.0\""), "health reports lxc 7.0.0")
+
+    // Create container (bad JSON + valid with network)
+    t.check_eq(svc.handle_request(mk("POST", "/v1/containers", "{bad", "secret-tok")).status, 400, "bad container JSON 400")
+    r_c = svc.handle_request(mk(
+      "POST",
+      "/v1/containers",
+      "{\"name\":\"web-1\",\"template\":\"debian\",\"distro_release\":\"trixie\",\"vcpus\":1,\"millicores\":250,\"shared_cpu\":true,\"ram_mb\":512,\"disk_gb\":5,\"autostart\":true,\"networks\":[{\"mode\":\"veth_routed\",\"ip\":\"10.0.0.5/32\",\"gateway\":\"10.0.0.1\"}]}",
+      "secret-tok"
+    ))
+    t.check_eq(r_c.status, 200, "agent POST /v1/containers 200")
+
+    // List, info, stats, stop, start, restart, resize, destroy
+    t.check_eq(svc.handle_request(mk("GET", "/v1/containers", "", "secret-tok")).status, 200, "agent GET /v1/containers 200")
+    t.check_eq(svc.handle_request(mk("GET", "/v1/containers/web-1", "", "secret-tok")).status, 200, "agent container info 200")
+    t.check_eq(svc.handle_request(mk("GET", "/v1/containers/ghost", "", "secret-tok")).status, 404, "agent missing container 404")
+    r_st = svc.handle_request(mk("GET", "/v1/containers/web-1/stats", "", "secret-tok"))
+    t.check_eq(r_st.status, 200, "agent container stats 200")
+    t.check((r_st.body_text() ?? "").contains("\"cpu_usage_usec\":9999"), "stats includes cpu_usage_usec")
+    t.check_eq(svc.handle_request(mk("POST", "/v1/containers/web-1/stop", "", "secret-tok")).status, 200, "agent stop 200")
+    t.check_eq(svc.handle_request(mk("POST", "/v1/containers/web-1/start", "", "secret-tok")).status, 200, "agent start 200")
+    t.check_eq(svc.handle_request(mk("POST", "/v1/containers/web-1/restart", "", "secret-tok")).status, 200, "agent restart 200")
+    t.check_eq(svc.handle_request(mk("POST", "/v1/containers/web-1/resize", "{\"disk_gb\":10}", "secret-tok")).status, 400, "dir resize rejected 400")
+    t.check_eq(svc.handle_request(mk("POST", "/v1/trim", "", "secret-tok")).status, 200, "agent trim 200")
+    t.check_eq(svc.handle_request(mk("DELETE", "/v1/containers/web-1", "", "secret-tok")).status, 200, "agent destroy 200")
+
+    // Proxies reconcile + delete, certs sync, ACME challenge write + delete, 404
+    t.check_eq(svc.handle_request(mk(
+      "POST",
+      "/v1/proxies/reconcile",
+      "{\"id\":\"p1\",\"kind\":\"http\",\"visibility\":\"public\",\"domains\":[\"a.example.com\"],\"listen_port\":80,\"backends\":[{\"node_id\":\"node-1\",\"ip\":\"10.0.0.5\",\"port\":8080}]}",
+      "secret-tok"
+    )).status, 200, "agent proxy reconcile 200")
+    t.check_eq(svc.handle_request(mk("DELETE", "/v1/proxies/p1", "{\"kind\":\"http\"}", "secret-tok")).status, 200, "agent proxy delete 200")
+    t.check_eq(svc.handle_request(mk(
+      "POST",
+      "/v1/certs/sync",
+      "{\"cert_id\":\"c1\",\"fullchain_pem\":\"-----BEGIN CERTIFICATE-----\\nX\\n-----END CERTIFICATE-----\\n\",\"privkey_pem\":\"-----BEGIN PRIVATE KEY-----\\nK\\n-----END PRIVATE KEY-----\\n\"}",
+      "secret-tok"
+    )).status, 200, "agent cert sync 200")
+    t.check_eq(svc.handle_request(mk("POST", "/v1/acme/challenge", "{\"token\":\"tok-1\",\"key_authorization\":\"tok-1.key\"}", "secret-tok")).status, 200, "agent acme write 200")
+    t.check_eq(svc.handle_request(mk("DELETE", "/v1/acme/challenge", "{\"token\":\"tok-1\"}", "secret-tok")).status, 200, "agent acme delete 200")
+    t.check_eq(svc.handle_request(mk("GET", "/v1/unknown", "", "secret-tok")).status, 404, "agent 404 unknown route")
+
+    // Config & nginx error edge cases
+    switch load_agent_config("${dir}/missing.json") {
+      case String { t.check(true, "missing config returns error") }
+      case AgentConfig { t.fail("missing config must fail") }
+    }
+    _ = fs.write("${dir}/bad.json", "{not-json")
+    switch load_agent_config("${dir}/bad.json") {
+      case String { t.check(true, "invalid JSON config returns error") }
+      case AgentConfig { t.fail("invalid json must fail") }
+    }
+    _ = fs.write("${dir}/disabled.json", "{\"mode\":\"local\",\"lxcfs_policy\":\"disabled\"}")
+    switch load_agent_config("${dir}/disabled.json") {
+      case AgentConfig { t.check(true, "lxcfs_policy disabled parsed") }
+      case err: String { t.fail(err) }
+    }
 
     _ = fs.remove_dir_all(dir)
     nil

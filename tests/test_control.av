@@ -14,6 +14,7 @@ import control.tls_engine {
   CertBundle,
   generate_self_signed,
   import_origin_certificate,
+  is_valid_cert_domain,
   select_http01_target_nodes
 }
 import std.fs
@@ -231,6 +232,44 @@ fn main {
       case Bytes { t.fail("must reject empty/padding-only base32") }
     }
     t.check(!totp_verify("".bytes, "000000", 59, 1), "empty TOTP secret rejected")
+
+    // Additional crypto & tls_engine edge cases
+    switch hash_password("short") {
+      case ControlError { t.check(true, "short password rejected") }
+      case String { t.fail("short password must fail") }
+    }
+    switch decrypt_secret(key32, "bad-prefix") {
+      case ControlError { t.check(true, "bad enc prefix rejected") }
+      case String { t.fail("bad prefix must fail") }
+    }
+    switch decrypt_secret(key32, "v1:zz") {
+      case ControlError { t.check(true, "bad hex rejected") }
+      case String { t.fail("bad hex must fail") }
+    }
+    switch base32_decode("jbsw-y3dp") {
+      case bs: Bytes { t.check(bs.size > 0, "lowercase+hyphen base32 decoded") }
+      case err: ControlError { t.fail(err.message()) }
+    }
+    switch base32_decode("AB=C") {
+      case ControlError { t.check(true, "char after base32 padding rejected") }
+      case Bytes { t.fail("post-padding char must fail") }
+    }
+    switch base32_decode("!!!invalid!!!") {
+      case ControlError { t.check(true, "invalid base32 char rejected") }
+      case Bytes { t.fail("invalid base32 char must fail") }
+    }
+    t.check(is_valid_cert_domain("*.example.com"), "wildcard cert domain valid")
+    t.check(!is_valid_cert_domain(""), "empty cert domain rejected")
+    t.check(!is_valid_cert_domain(".leading.com"), "leading dot rejected")
+    t.check(!is_valid_cert_domain("-bad.example.com"), "leading hyphen rejected")
+    switch generate_self_signed(key32, "valid.example.com", 4000) {
+      case ControlError { t.check(true, "days > 3650 rejected") }
+      case CertBundle { t.fail("days > 3650 must fail") }
+    }
+    switch import_origin_certificate(key32, "-----BEGIN CERTIFICATE-----\nX\n-----END CERTIFICATE-----\n", "not-a-key") {
+      case ControlError { t.check(true, "invalid private key PEM rejected") }
+      case CertBundle { t.fail("invalid key PEM must fail") }
+    }
     nil
   })
 

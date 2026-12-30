@@ -319,7 +319,28 @@ def main():
         assert_eq("Delete proxy status", st, 200)
         assert not os.path.exists(conf_path), f"Nginx config still present at {conf_path}"
 
-        print("==> 6. Audit Log Verification")
+        print("==> 6. Users, Projects, TLS Certificate Sync, and Logout")
+        st, _, body = http_req("POST", f"{control_url}/api/v1/users", {"email": "tenant@airsailer.io", "password": "TenantPassword!2026", "role": "user"}, auth)
+        assert_eq("Create tenant user status", st, 200)
+        tenant_id = json.loads(body)["id"]
+        st, _, _ = http_req("GET", f"{control_url}/api/v1/users", headers=auth)
+        assert_eq("List users status", st, 200)
+        st, _, _ = http_req("DELETE", f"{control_url}/api/v1/users/{tenant_id}", headers=auth)
+        assert_eq("Delete tenant user status", st, 200)
+
+        st, _, _ = http_req("POST", f"{control_url}/api/v1/projects", {"name": "e2e-project"}, auth)
+        assert_eq("Create project status", st, 200)
+        st, _, _ = http_req("GET", f"{control_url}/api/v1/projects", headers=auth)
+        assert_eq("List projects status", st, 200)
+
+        st, _, body = http_req("POST", f"{control_url}/api/v1/certificates", {"name": "e2e-cert", "mode": "self_signed", "domain": "e2e.airsailer.local", "days": 30}, auth)
+        assert_eq("Create & sync self-signed cert status", st, 200)
+        cert_id = json.loads(body)["id"]
+        assert os.path.exists(f"/etc/airsailer/certs/{cert_id}/fullchain.pem"), "cert fullchain not synced to agent"
+        st, _, _ = http_req("DELETE", f"{control_url}/api/v1/certificates/{cert_id}", headers=auth)
+        assert_eq("Delete cert status", st, 200)
+
+        print("==> 7. Audit Log & Logout Verification")
         st, _, body = http_req("GET", f"{control_url}/api/v1/audit", headers=auth)
         assert_eq("Audit log status", st, 200)
         actions = {row["action"] for row in json.loads(body)}
@@ -335,6 +356,11 @@ def main():
         ]:
             assert expected_act in actions, f"Missing audit action {expected_act} in {actions}"
         print(f"  [PASS] All {len(actions)} audit actions recorded")
+
+        st, _, _ = http_req("POST", f"{control_url}/api/v1/auth/logout", {}, auth)
+        assert_eq("Logout status", st, 200)
+        st_post, _, _ = http_req("GET", f"{control_url}/api/v1/auth/me", headers=auth)
+        assert_eq("Post-logout session revoked -> 401", st_post, 401)
         print("\n=== ALL AIRSAILER LIVE E2E CHECKS PASSED ===")
     finally:
         backend_srv.shutdown()

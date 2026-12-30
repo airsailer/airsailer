@@ -429,5 +429,109 @@ fn main {
     nil
   })
 
+  t.test("full control API surface: health, users, projects, nodes, containers lifecycle, proxies, certs, logout, RBAC", () {
+    db_path = "/tmp/airsailer-api-full-${now_ms()}.db"
+    cdb = switch ControlDb.open(db_path) {
+      case d: ControlDb { d }
+      case err: ControlError {
+        t.fail(err.message())
+        return nil
+      }
+    }
+    _ = cdb.reset_superadmin("admin@example.com", "Sup3rSecr3t!")
+    cdb.close()
+
+    fake_agent = AgentClient.new((_m, _u, _b, _t) {
+      AgentHttpReply { status: 200, body: "{\"ok\":true}" }
+    })
+    key32 = "0123456789abcdef0123456789abcdef".bytes
+    api = ControlApi.new(db_path, key32, "tok-1", fake_agent)
+
+    // Health + 404
+    t.check_eq(api.handle(make_req("GET", "/api/v1/health")).status, 200, "GET /api/v1/health 200")
+
+    // Login as super_admin
+    r_login = api.handle(make_req("POST", "/api/v1/auth/login", "{\"email\":\"admin@example.com\",\"password\":\"Sup3rSecr3t!\"}"))
+    tok = switch json.Json.parse(r_login.body_text() ?? "") {
+      case v: json.Json { v.str("token") ?? "" }
+      case json.JsonError { "" }
+    }
+    t.check_eq(api.handle(make_req("GET", "/api/v1/auth/me", "", tok)).status, 200, "GET /api/v1/auth/me 200")
+    t.check_eq(api.handle(make_req("GET", "/api/v1/nope", "", tok)).status, 404, "unknown route 404")
+
+    // Users list, create, delete + RBAC check for regular user
+    r_u = api.handle(make_req("POST", "/api/v1/users", "{\"email\":\"dev@example.com\",\"password\":\"DevPass123!\",\"role\":\"user\"}", tok))
+    t.check_eq(r_u.status, 200, "create user 200")
+    uid = switch json.Json.parse(r_u.body_text() ?? "") {
+      case v: json.Json { v.str("id") ?? "" }
+      case json.JsonError { "" }
+    }
+    t.check_eq(api.handle(make_req("GET", "/api/v1/users", "", tok)).status, 200, "list users 200")
+
+    r_dev = api.handle(make_req("POST", "/api/v1/auth/login", "{\"email\":\"dev@example.com\",\"password\":\"DevPass123!\"}"))
+    dev_tok = switch json.Json.parse(r_dev.body_text() ?? "") {
+      case v: json.Json { v.str("token") ?? "" }
+      case json.JsonError { "" }
+    }
+    t.check_eq(api.handle(make_req("GET", "/api/v1/users", "", dev_tok)).status, 403, "non-admin blocked from /users")
+    t.check_eq(api.handle(make_req("GET", "/api/v1/audit", "", dev_tok)).status, 403, "non-admin blocked from /audit")
+    t.check_eq(api.handle(make_req("POST", "/api/v1/nodes", "{\"name\":\"n\"}", dev_tok)).status, 403, "non-admin blocked from POST /nodes")
+    t.check_eq(api.handle(make_req("GET", "/api/v1/proxies", "", dev_tok)).status, 200, "tenant list proxies 200")
+    t.check_eq(api.handle(make_req("GET", "/api/v1/certificates", "", dev_tok)).status, 200, "tenant list certs 200")
+
+    // Projects list + create
+    t.check_eq(api.handle(make_req("GET", "/api/v1/projects", "", tok)).status, 200, "list projects 200")
+    t.check_eq(api.handle(make_req("POST", "/api/v1/projects", "{\"name\":\"staging\"}", tok)).status, 200, "create project 200")
+
+    // Nodes register + list
+    r_n = api.handle(make_req("POST", "/api/v1/nodes", "{\"name\":\"n1\",\"private_ip\":\"10.0.0.1\",\"public_ip\":\"1.2.3.4\",\"agent_url\":\"http://127.0.0.1:9443\"}", tok))
+    nid = switch json.Json.parse(r_n.body_text() ?? "") {
+      case v: json.Json { v.str("id") ?? "" }
+      case json.JsonError { "" }
+    }
+    t.check_eq(api.handle(make_req("GET", "/api/v1/nodes", "", tok)).status, 200, "list nodes 200")
+
+    // Containers create, list, start, stop, restart, unsupported action, delete
+    r_ct = api.handle(make_req("POST", "/api/v1/containers", "{\"node_id\":\"${nid}\",\"name\":\"app-1\",\"primary_ip\":\"10.0.0.20\"}", tok))
+    cid = switch json.Json.parse(r_ct.body_text() ?? "") {
+      case v: json.Json { v.str("id") ?? "" }
+      case json.JsonError { "" }
+    }
+    t.check_eq(api.handle(make_req("GET", "/api/v1/containers", "", tok)).status, 200, "list containers 200")
+    t.check_eq(api.handle(make_req("POST", "/api/v1/containers/${cid}/stop", "", tok)).status, 200, "stop container 200")
+    t.check_eq(api.handle(make_req("POST", "/api/v1/containers/${cid}/start", "", tok)).status, 200, "start container 200")
+    t.check_eq(api.handle(make_req("POST", "/api/v1/containers/${cid}/restart", "", tok)).status, 200, "restart container 200")
+    t.check_eq(api.handle(make_req("POST", "/api/v1/containers/${cid}/bogus", "", tok)).status, 400, "unsupported container action 400")
+    t.check_eq(api.handle(make_req("DELETE", "/api/v1/containers/${cid}", "", tok)).status, 200, "delete container 200")
+
+    // Certificates: self-signed create + origin import + list + delete
+    r_ss = api.handle(make_req("POST", "/api/v1/certificates", "{\"name\":\"ss-1\",\"mode\":\"self_signed\",\"domain\":\"app.example.com\",\"days\":30}", tok))
+    t.check_eq(r_ss.status, 200, "create self-signed cert 200")
+    cert_id = switch json.Json.parse(r_ss.body_text() ?? "") {
+      case v: json.Json { v.str("id") ?? "" }
+      case json.JsonError { "" }
+    }
+    r_imp = api.handle(make_req(
+      "POST",
+      "/api/v1/certificates",
+      "{\"name\":\"orig-1\",\"mode\":\"cloudflare_origin\",\"domain\":\"orig.example.com\",\"fullchain_pem\":\"-----BEGIN CERTIFICATE-----\\nFAKE\\n-----END CERTIFICATE-----\\n\",\"privkey_pem\":\"-----BEGIN PRIVATE KEY-----\\nKEY\\n-----END PRIVATE KEY-----\\n\"}",
+      tok
+    ))
+    t.check_eq(r_imp.status, 200, "import origin cert 200")
+    t.check_eq(api.handle(make_req("GET", "/api/v1/certificates", "", tok)).status, 200, "list certs 200")
+    t.check_eq(api.handle(make_req("DELETE", "/api/v1/certificates/${cert_id}", "", tok)).status, 200, "delete cert 200")
+
+    // List proxies, delete user, logout (verify session revoked)
+    t.check_eq(api.handle(make_req("GET", "/api/v1/proxies", "", tok)).status, 200, "admin list proxies 200")
+    t.check_eq(api.handle(make_req("DELETE", "/api/v1/users/${uid}", "", tok)).status, 200, "delete user 200")
+    t.check_eq(api.handle(make_req("POST", "/api/v1/auth/logout", "", tok)).status, 200, "logout 200")
+    t.check_eq(api.handle(make_req("GET", "/api/v1/auth/me", "", tok)).status, 401, "post-logout session revoked 401")
+
+    _ = fs.delete(db_path)
+    _ = fs.delete("${db_path}-wal")
+    _ = fs.delete("${db_path}-shm")
+    nil
+  })
+
   _ = t.finish()
 }
