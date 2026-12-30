@@ -511,6 +511,38 @@ pub class AgentClient {
     self.call_ok("DELETE", node.agent_url, "/v1/containers/${name}", "", token)
   }
 
+  pub fn container_stats(node: NodeRow, name: String, token: String = ""): String | ControlError {
+    if !is_valid_agent_segment(name) {
+      return ControlError.new_err("invalid container name: '${name}'")
+    }
+    self.call_ok("GET", node.agent_url, "/v1/containers/${name}/stats", "", token)
+  }
+
+  pub fn resize_container(node: NodeRow, name: String, resize_json: String, token: String = ""): String | ControlError {
+    if !is_valid_agent_segment(name) {
+      return ControlError.new_err("invalid container name: '${name}'")
+    }
+    fn_use = self.long_call_fn ?? self.call_fn
+    self.call_ok_with(fn_use, "POST", node.agent_url, "/v1/containers/${name}/resize", resize_json, token)
+  }
+
+  pub fn clone_container(
+    node: NodeRow,
+    name: String,
+    target_name: String,
+    snapshot: Bool = true,
+    token: String = ""
+  ): String | ControlError {
+    if !is_valid_agent_segment(name) || !is_valid_agent_segment(target_name) {
+      return ControlError.new_err("invalid container name for clone")
+    }
+    b = json.Json.object()
+    b.set("target_name", target_name)
+    b.set("snapshot", snapshot)
+    fn_use = self.long_call_fn ?? self.call_fn
+    self.call_ok_with(fn_use, "POST", node.agent_url, "/v1/containers/${name}/clone", b.end().to_s(), token)
+  }
+
   pub fn reconcile_proxy(node: NodeRow, proxy_json: String, token: String = ""): String | ControlError {
     self.call_ok("POST", node.agent_url, "/v1/proxies/reconcile", proxy_json, token)
   }

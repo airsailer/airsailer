@@ -5,6 +5,7 @@ import std.http
 import std.json
 import std.process
 import std.sync { Mutex }
+import std.time
 import std.tls
 import control.agent_client { AgentClient, is_valid_canonical_ip }
 import control.api { ControlApi }
@@ -14,17 +15,19 @@ import control.cluster_ca {
   write_public_file_0644,
   write_secret_file_0600
 }
-import control.crypto { ControlError, derive_master_key }
+import control.crypto { ControlError, derive_master_key, random_token_hex }
 import control.db { ClusterCaRow, ControlDb, UserRow }
 import control.join_firewall { JoinFirewall }
 import control.join_service { JoinService, ensure_cluster_ca }
+import control.telemetry { poll_all_nodes_once }
 import control.tls_engine { is_valid_cert_domain }
 
 fn print_usage {
   puts("airsailer-control — Airsailer multi-node control plane")
   puts("")
   puts("Usage:")
-  puts("  airsailer-control serve [--host=127.0.0.1] [--port=8080] [--db=/var/lib/airsailer/control.db] [--mtls-dir=/var/lib/airsailer/control/pki] [--join-host=HOST] [--join-port=9444] [--join-firewall]")
+  puts("  airsailer-control serve [--host=127.0.0.1] [--port=8080] [--db=/var/lib/airsailer/control.db] [--mtls-dir=/var/lib/airsailer/control/pki] [--join-host=HOST] [--join-port=9444] [--join-firewall] [--heartbeat-sec=30]")
+  puts("  airsailer-control backup --db=/var/lib/airsailer/control.db --out=/var/backups/airsailer-control.db")
   puts("  airsailer-control reset-superadmin --email=ADMIN_EMAIL [--password=NEW_PASS | env AIRSAILER_SUPERADMIN_PASSWORD] [--db=/var/lib/airsailer/control.db]")
   puts("")
   puts("Environment:")
@@ -58,6 +61,8 @@ fn main {
   join_host = ""
   join_port = 9444
   join_firewall = false
+  heartbeat_sec = 30
+  out_path = ""
   email = ""
   password = ""
 
@@ -70,8 +75,83 @@ fn main {
     if a.starts_with("--join-host=") { join_host = a.slice(12, a.size) }
     if a.starts_with("--join-port=") { join_port = a.slice(12, a.size).to_i() ?? 9444 }
     if a == "--join-firewall" { join_firewall = true }
+    if a.starts_with("--heartbeat-sec=") { heartbeat_sec = a.slice(16, a.size).to_i() ?? 30 }
+    if a.starts_with("--out=") { out_path = a.slice(6, a.size) }
     if a.starts_with("--email=") { email = a.slice(8, a.size) }
     if a.starts_with("--password=") { password = a.slice(11, a.size) }
+  }
+
+  if cmd == "backup" {
+    if out_path.size == 0 {
+      puts("error: --out=PATH is required for `airsailer-control backup`")
+      exit(1)
+    }
+    cdb = switch ControlDb.open(db_path, false) {
+      case d: ControlDb { d }
+      case err: ControlError {
+        puts("error: failed to open database '${db_path}': ${err.message()}")
+        exit(1)
+        return
+      }
+    }
+    defer cdb.close()
+
+    // Stage VACUUM INTO inside a private 0700 directory so the backup file is never world-readable.
+    stage_dir = "/tmp/airsailer-bak-${random_token_hex(8)}"
+    switch fs.make_dir(stage_dir) {
+      case err: IoError {
+        puts("error: failed to create backup staging dir: ${err.message()}")
+        exit(1)
+      }
+      else { }
+    }
+    defer { _ = fs.remove_dir_all(stage_dir) }
+    ch_dir = switch process.output("chmod", ["700", "--", stage_dir]) {
+      case o: process.Output { o }
+      case err: ProcessError {
+        puts("error: chmod 700 staging dir failed: ${err.message()}")
+        exit(1)
+        return
+      }
+    }
+    if ch_dir.status != 0 {
+      puts("error: chmod 700 staging dir failed: ${ch_dir.stderr.strip()}")
+      exit(1)
+    }
+    stage_file = "${stage_dir}/backup.db"
+    switch cdb.backup_to_file(stage_file) {
+      case err: ControlError {
+        puts("error: backup failed: ${err.message()}")
+        exit(1)
+      }
+      else { }
+    }
+    ch_file = switch process.output("chmod", ["600", "--", stage_file]) {
+      case o: process.Output { o }
+      case err: ProcessError {
+        puts("error: chmod 600 backup file failed: ${err.message()}")
+        exit(1)
+        return
+      }
+    }
+    if ch_file.status != 0 {
+      puts("error: chmod 600 backup file failed: ${ch_file.stderr.strip()}")
+      exit(1)
+    }
+    mv = switch process.output("mv", ["-f", "--", stage_file, out_path]) {
+      case o: process.Output { o }
+      case err: ProcessError {
+        puts("error: failed to move backup to '${out_path}': ${err.message()}")
+        exit(1)
+        return
+      }
+    }
+    if mv.status != 0 {
+      puts("error: failed to move backup to '${out_path}': ${mv.stderr.strip()}")
+      exit(1)
+    }
+    puts("Online SQLite backup created cleanly at '${out_path}' (mode 0600)")
+    return
   }
 
   if cmd == "reset-superadmin" {
@@ -293,6 +373,37 @@ fn main {
           }
           case err: tls.TlsError {
             puts("failed to start join TLS listener on ${j_host}:${j_port}: ${err.message()}")
+          }
+        }
+      }
+    }
+
+    // Background node heartbeat & LVM thin-pool telemetry poller.
+    if heartbeat_sec != 0 && (heartbeat_sec < 5 || heartbeat_sec > 86400) {
+      puts("error: --heartbeat-sec must be 0 (disabled) or between 5 and 86400")
+      exit(1)
+    }
+    if heartbeat_sec > 0 {
+      hb_db = db_path
+      hb_tok = agent_token
+      hb_ca = ca_file
+      hb_crt = ctrl_chain_file
+      hb_key = ctrl_key_file
+      hb_ms = heartbeat_sec * 1000
+      _ = spawn {
+        while true {
+          time.sleep_ms(hb_ms)
+          switch ControlDb.open(hb_db, false) {
+            case hdb: ControlDb {
+              hb_client = if hb_ca.size > 0 && hb_crt.size > 0 && hb_key.size > 0 {
+                AgentClient.mtls_client(hb_ca, hb_crt, hb_key, 5000, 10000)
+              } else {
+                AgentClient.http_client(5000, 10000)
+              }
+              _ = poll_all_nodes_once(hdb, hb_client, hb_tok)
+              hdb.close()
+            }
+            case ControlError { }
           }
         }
       }

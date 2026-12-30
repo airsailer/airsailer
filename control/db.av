@@ -118,6 +118,20 @@ pub struct JoinTicketIssued {
   pub raw_token: String
 }
 
+pub struct NodeTelemetryRow {
+  pub node_id: String
+  pub name: String
+  pub status: String
+  pub lxcfs_healthy: Bool
+  pub last_seen_at: Int
+  pub total_cores: Int
+  pub total_ram_mb: Int
+  pub used_ram_mb: Int
+  pub thinpool_data_percent: Float64
+  pub thinpool_metadata_percent: Float64
+  pub thinpool_alert: String
+}
+
 pub struct WgMeshPeerRow {
   pub node_id: String
   pub node_name: String
@@ -255,9 +269,15 @@ pub class ControlDb {
 
     self.exec_sql("CREATE TABLE IF NOT EXISTS project_members (project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, role TEXT NOT NULL CHECK(role IN ('admin', 'developer', 'viewer')), PRIMARY KEY (project_id, user_id));")?
 
-    self.exec_sql("CREATE TABLE IF NOT EXISTS nodes (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, private_ip TEXT NOT NULL, public_ip TEXT NOT NULL DEFAULT '', agent_url TEXT NOT NULL, container_subnet TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'online', lxcfs_healthy INTEGER NOT NULL DEFAULT 1, last_seen_at INTEGER NOT NULL DEFAULT 0, wg_public_key TEXT NOT NULL DEFAULT '', wg_endpoint_port INTEGER NOT NULL DEFAULT 51820);")?
+    self.exec_sql("CREATE TABLE IF NOT EXISTS nodes (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, private_ip TEXT NOT NULL, public_ip TEXT NOT NULL DEFAULT '', agent_url TEXT NOT NULL, container_subnet TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'online', lxcfs_healthy INTEGER NOT NULL DEFAULT 1, last_seen_at INTEGER NOT NULL DEFAULT 0, wg_public_key TEXT NOT NULL DEFAULT '', wg_endpoint_port INTEGER NOT NULL DEFAULT 51820, total_cores INTEGER NOT NULL DEFAULT 0, total_ram_mb INTEGER NOT NULL DEFAULT 0, used_ram_mb INTEGER NOT NULL DEFAULT 0, thinpool_data_percent REAL NOT NULL DEFAULT 0, thinpool_metadata_percent REAL NOT NULL DEFAULT 0, thinpool_alert TEXT NOT NULL DEFAULT 'ok');")?
     _ = self.exec_sql("ALTER TABLE nodes ADD COLUMN wg_public_key TEXT NOT NULL DEFAULT '';")
     _ = self.exec_sql("ALTER TABLE nodes ADD COLUMN wg_endpoint_port INTEGER NOT NULL DEFAULT 51820;")
+    _ = self.exec_sql("ALTER TABLE nodes ADD COLUMN total_cores INTEGER NOT NULL DEFAULT 0;")
+    _ = self.exec_sql("ALTER TABLE nodes ADD COLUMN total_ram_mb INTEGER NOT NULL DEFAULT 0;")
+    _ = self.exec_sql("ALTER TABLE nodes ADD COLUMN used_ram_mb INTEGER NOT NULL DEFAULT 0;")
+    _ = self.exec_sql("ALTER TABLE nodes ADD COLUMN thinpool_data_percent REAL NOT NULL DEFAULT 0;")
+    _ = self.exec_sql("ALTER TABLE nodes ADD COLUMN thinpool_metadata_percent REAL NOT NULL DEFAULT 0;")
+    _ = self.exec_sql("ALTER TABLE nodes ADD COLUMN thinpool_alert TEXT NOT NULL DEFAULT 'ok';")
 
     self.exec_sql("CREATE TABLE IF NOT EXISTS containers (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, node_id TEXT NOT NULL REFERENCES nodes(id), name TEXT NOT NULL, template TEXT NOT NULL, distro_release TEXT NOT NULL DEFAULT '', vcpus INTEGER NOT NULL, millicores INTEGER NOT NULL, shared_cpu INTEGER NOT NULL DEFAULT 0, ram_mb INTEGER NOT NULL, disk_gb INTEGER NOT NULL, primary_ip TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT 'STOPPED', owner_service_id TEXT, created_at INTEGER NOT NULL, UNIQUE(node_id, name));")?
 
@@ -2162,5 +2182,90 @@ pub class ControlDb {
       return st.col_int(0) != 0
     }
     false
+  }
+
+  // --- Node Telemetry, Container Resource Updates & Online SQLite Backup ---
+
+  pub fn update_node_telemetry(
+    node_id: String,
+    status: String,
+    lxcfs_healthy: Bool,
+    total_cores: Int,
+    total_ram_mb: Int,
+    used_ram_mb: Int,
+    tp_data_pct: Float64,
+    tp_meta_pct: Float64,
+    tp_alert: String
+  ): Void | ControlError {
+    ts = time.now().unix_ms()
+    st = self.prep("UPDATE nodes SET status = ?1, lxcfs_healthy = ?2, last_seen_at = ?3, total_cores = ?4, total_ram_mb = ?5, used_ram_mb = ?6, thinpool_data_percent = ?7, thinpool_metadata_percent = ?8, thinpool_alert = ?9 WHERE id = ?10 AND status != 'revoked'")?
+    defer { _ = st.close() }
+    bind_t(st, 1, status)?
+    bind_i(st, 2, if lxcfs_healthy { 1 } else { 0 })?
+    bind_i(st, 3, ts)?
+    bind_i(st, 4, total_cores)?
+    bind_i(st, 5, total_ram_mb)?
+    bind_i(st, 6, used_ram_mb)?
+    switch st.bind_float(7, tp_data_pct) {
+      case err: sqlite.SqliteError { return ControlError.new_err("sqlite bind_float(7): ${err.message()}") }
+      else { }
+    }
+    switch st.bind_float(8, tp_meta_pct) {
+      case err: sqlite.SqliteError { return ControlError.new_err("sqlite bind_float(8): ${err.message()}") }
+      else { }
+    }
+    bind_t(st, 9, tp_alert)?
+    bind_t(st, 10, node_id)?
+    _ = step_checked(st)?
+  }
+
+  pub fn mark_node_offline(node_id: String): Void | ControlError {
+    st = self.prep("UPDATE nodes SET status = 'offline' WHERE id = ?1 AND status != 'revoked'")?
+    defer { _ = st.close() }
+    bind_t(st, 1, node_id)?
+    _ = step_checked(st)?
+  }
+
+  pub fn list_node_telemetry: Array(NodeTelemetryRow) | ControlError {
+    st = self.prep("SELECT id, name, status, lxcfs_healthy, last_seen_at, total_cores, total_ram_mb, used_ram_mb, thinpool_data_percent, thinpool_metadata_percent, thinpool_alert FROM nodes ORDER BY name ASC")?
+    defer { _ = st.close() }
+    out: Array(NodeTelemetryRow) = []
+    while step_checked(st)? {
+      out.push(NodeTelemetryRow {
+        node_id: st.col_text(0),
+        name: st.col_text(1),
+        status: st.col_text(2),
+        lxcfs_healthy: st.col_int(3) != 0,
+        last_seen_at: st.col_int(4),
+        total_cores: st.col_int(5),
+        total_ram_mb: st.col_int(6),
+        used_ram_mb: st.col_int(7),
+        thinpool_data_percent: st.col_float(8),
+        thinpool_metadata_percent: st.col_float(9),
+        thinpool_alert: st.col_text(10)
+      })
+    }
+    out
+  }
+
+  pub fn update_container_resources(id: String, ram_mb: Int, disk_gb: Int): Void | ControlError {
+    st = self.prep("UPDATE containers SET ram_mb = CASE WHEN ?1 > 0 THEN ?1 ELSE ram_mb END, disk_gb = CASE WHEN ?2 > 0 THEN ?2 ELSE disk_gb END WHERE id = ?3")?
+    defer { _ = st.close() }
+    bind_i(st, 1, ram_mb)?
+    bind_i(st, 2, disk_gb)?
+    bind_t(st, 3, id)?
+    _ = step_checked(st)?
+  }
+
+  // Creates an online consistent snapshot of the live WAL SQLite database via parameterized VACUUM INTO.
+  pub fn backup_to_file(dest_path: String): Void | ControlError {
+    p = dest_path.strip()
+    if p.size == 0 || p.contains("'") || p.contains("\n") || p.contains("\r") || p.contains("\0") {
+      return ControlError.new_err("invalid backup destination path '${dest_path}'")
+    }
+    st = self.prep("VACUUM INTO ?1;")?
+    defer { _ = st.close() }
+    bind_t(st, 1, p)?
+    _ = step_checked(st)?
   }
 }

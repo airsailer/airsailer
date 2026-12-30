@@ -8,6 +8,7 @@ import std.json
 import std.process
 import std.sync { Mutex }
 import sail_containers {
+  Allocation,
   Client,
   ClientConfig,
   CommandRunner,
@@ -15,11 +16,13 @@ import sail_containers {
   ContainerSpec,
   ContainerStats,
   CpuSpec,
+  LxcConfigEditor,
   Network,
   NetworkMode,
   SailError,
   StorageMode
 }
+import control.agent_client { is_valid_agent_segment }
 import agent.config { AgentConfig, load_agent_config }
 import agent.firewall { AgentFirewall, ProjectNetPolicy }
 import agent.net_reconciler { NetReconciler }
@@ -196,6 +199,12 @@ pub class AgentService {
         if method == "POST" && action == "resize" {
           return self.handle_container_resize(name, body_str)
         }
+        if method == "POST" && action == "clone" {
+          return self.handle_container_clone(name, body_str)
+        }
+        if method == "POST" && action == "exec" {
+          return self.handle_container_exec(name, body_str)
+        }
       }
     }
 
@@ -349,13 +358,201 @@ pub class AgentService {
   }
 
   fn handle_container_resize(name: String, body: String): http.Response {
+    if !is_valid_agent_segment(name) {
+      return json_err(400, "invalid container name '${name}'")
+    }
+    if !self.sail.driver.is_defined(name) {
+      return json_err(404, "container '${name}' not found")
+    }
     doc = switch json.Json.parse(body) {
       case v: json.Json { v }
       case err: json.JsonError { return json_err(400, "invalid JSON: ${err.message}") }
     }
     gb = doc.int("disk_gb") ?? 0
+    ram_mb = doc.int("ram_mb") ?? 0
     fstype = doc.str("fstype") ?? "ext4"
-    void_result(self.sail.resize_disk(name, gb, fstype))
+    if gb < 0 || ram_mb < 0 {
+      return json_err(400, "disk_gb and ram_mb must not be negative")
+    }
+    if gb == 0 && ram_mb == 0 {
+      return json_err(400, "at least one of disk_gb (1..1048576) or ram_mb (64..1048576) is required")
+    }
+    if gb > 1048576 {
+      return json_err(400, "disk_gb must be <= 1048576")
+    }
+    if ram_mb > 0 && (ram_mb < 64 || ram_mb > 1048576) {
+      return json_err(400, "ram_mb must be between 64 and 1048576")
+    }
+
+    // Validate RAM capacity headroom BEFORE mutating disk or config.
+    cfg_path = "${self.config.lxc_base_path}/${name}/config"
+    prev_ram_val = ""
+    if ram_mb > 0 {
+      ed_chk = switch LxcConfigEditor.load(cfg_path) {
+        case e: LxcConfigEditor { e }
+        case err: SailError { return json_err(400, "failed to load container config: ${err.message()}") }
+      }
+      prev_ram_val = ed_chk.get("lxc.cgroup2.memory.max") ?? ""
+      old_mb = if prev_ram_val.ends_with("M") {
+        prev_ram_val.slice(0, prev_ram_val.size - 1).to_i() ?? 0
+      } else {
+        0
+      }
+      delta_mb = ram_mb - old_mb
+      if delta_mb > 0 {
+        hs = self.sail.host_status()
+        avail_mb = hs.capacity.total_ram_mb - hs.capacity.used_ram_mb
+        if delta_mb > avail_mb {
+          return json_err(400, "insufficient host RAM for resize (need +${delta_mb}M, available ${avail_mb}M)")
+        }
+      }
+    }
+
+    if gb > 0 {
+      switch self.sail.resize_disk(name, gb, fstype) {
+        case err: SailError { return json_err(400, err.message()) }
+        else { }
+      }
+    }
+    if ram_mb > 0 {
+      ed = switch LxcConfigEditor.load(cfg_path) {
+        case e: LxcConfigEditor { e }
+        case err: SailError { return json_err(400, "failed to load container config: ${err.message()}") }
+      }
+      ed.set("lxc.cgroup2.memory.max", "${ram_mb}M")
+      switch ed.save() {
+        case err: SailError { return json_err(500, "failed to save container config: ${err.message()}") }
+        else { }
+      }
+      if self.sail.driver.is_running(name) {
+        bytes_limit = ram_mb * 1024 * 1024
+        switch self.sail.driver.set_cgroup_item(name, "memory.max", "${bytes_limit}") {
+          case err: SailError {
+            // Roll back config to previous memory.max on live cgroup update failure.
+            if prev_ram_val.size > 0 {
+              ed.set("lxc.cgroup2.memory.max", prev_ram_val)
+              _ = ed.save()
+            }
+            return json_err(500, "failed to update live cgroup2 memory.max: ${err.message()}")
+          }
+          else { }
+        }
+      }
+    }
+    json_ok("{\"ok\":true}")
+  }
+
+  fn handle_container_clone(name: String, body: String): http.Response {
+    if !is_valid_agent_segment(name) {
+      return json_err(400, "invalid source container name '${name}'")
+    }
+    if !self.sail.driver.is_defined(name) {
+      return json_err(404, "source container '${name}' not found")
+    }
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return json_err(400, "invalid JSON: ${err.message}") }
+    }
+    target = (doc.str("target_name") ?? "").strip()
+    if !is_valid_agent_segment(target) || target == name {
+      return json_err(400, "invalid target_name '${target}'")
+    }
+    if self.sail.driver.is_defined(target) {
+      return json_err(409, "target container '${target}' already exists")
+    }
+
+    // Read source container RAM so we verify capacity and allocate fresh non-overlapping CPU/RAM.
+    src_cfg = "${self.config.lxc_base_path}/${name}/config"
+    src_ed = switch LxcConfigEditor.load(src_cfg) {
+      case e: LxcConfigEditor { e }
+      case err: SailError { return json_err(400, "failed to load source container config: ${err.message()}") }
+    }
+    mem_str = src_ed.get("lxc.cgroup2.memory.max") ?? "512M"
+    ram_mb = if mem_str.ends_with("M") { mem_str.slice(0, mem_str.size - 1).to_i() ?? 512 } else { 512 }
+    alloc = switch self.sail.resources.allocate(target, CpuSpec.shared(250, 1), ram_mb) {
+      case a: Allocation { a }
+      case err: SailError { return json_err(400, "insufficient resources for clone: ${err.message()}") }
+    }
+
+    snapshot = doc.bool("snapshot") ?? true
+    bdev = if self.config.storage_mode == StorageMode.lvm_thin { "lvm" } else { "dir" }
+    switch self.sail.driver.clone_container(name, target, bdev, 0, snapshot) {
+      case err: SailError {
+        self.sail.resources.release_allocation(target)
+        return json_err(400, err.message())
+      }
+      else { }
+    }
+
+    // Rewrite cloned config so it never inherits source's exclusive CPU cores or live IPv4 address.
+    dst_cfg = "${self.config.lxc_base_path}/${target}/config"
+    dst_ed = switch LxcConfigEditor.load(dst_cfg) {
+      case e: LxcConfigEditor { e }
+      case err: SailError {
+        _ = self.sail.driver.destroy(target, true)
+        self.sail.resources.release_allocation(target)
+        return json_err(500, "failed to load cloned container config: ${err.message()}")
+      }
+    }
+    dst_ed.set("lxc.uts.name", target)
+    dst_ed.set("lxc.start.auto", "0")
+    dst_ed.set("lxc.cgroup2.cpuset.cpus", alloc.cpuset_string())
+    cpu_max_val = if alloc.shared { "${alloc.millicores * 100} 100000" } else { "max" }
+    dst_ed.set("lxc.cgroup2.cpu.max", cpu_max_val)
+    dst_ed.clear_prefix("lxc.net.")
+    switch dst_ed.save() {
+      case err: SailError {
+        _ = self.sail.driver.destroy(target, true)
+        self.sail.resources.release_allocation(target)
+        return json_err(500, "failed to sanitize cloned container config: ${err.message()}")
+      }
+      else { }
+    }
+
+    b = json.Json.object()
+    b.set("ok", true)
+    b.set("source", name)
+    b.set("target_name", target)
+    b.set("snapshot", snapshot)
+    json_ok(b.end().to_s())
+  }
+
+  fn handle_container_exec(name: String, body: String): http.Response {
+    if !is_valid_agent_segment(name) {
+      return json_err(400, "invalid container name '${name}'")
+    }
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return json_err(400, "invalid JSON: ${err.message}") }
+    }
+    program = (doc.str("program") ?? "").strip()
+    if program.size == 0 || program.size > 256 {
+      return json_err(400, "program must be 1..256 characters")
+    }
+    exec_args: Array(String) = []
+    if a_iter = doc.arr("args") {
+      for item in a_iter {
+        if exec_args.size >= 32 {
+          return json_err(400, "too many exec args (max 32)")
+        }
+        s = switch item.str() {
+          case v: String { v }
+          case nil { return json_err(400, "all exec args must be strings") }
+        }
+        if s.size > 4096 {
+          return json_err(400, "exec arg exceeds 4096 bytes")
+        }
+        exec_args.push(s)
+      }
+    }
+    switch self.sail.exec(name, program, exec_args) {
+      case code: Int {
+        b = json.Json.object()
+        b.set("exit_code", code)
+        json_ok(b.end().to_s())
+      }
+      case err: SailError { json_err(400, err.message()) }
+    }
   }
 
   fn handle_reconcile_proxy(body: String): http.Response {

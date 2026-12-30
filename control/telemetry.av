@@ -1,0 +1,98 @@
+// Node heartbeat & LVM thin-pool telemetry poller for airsailer-control.
+// Periodically polls active (non-revoked) nodes' `/v1/health` endpoints,
+// updates live status/CPU/RAM/thin-pool percentages in SQLite, and classifies
+// LVM thin-pool alerts (`ok` < 80%, `warning` >= 80%, `critical` >= 90%).
+
+import std.json
+import control.agent_client { AgentClient }
+import control.crypto { ControlError }
+import control.db { ControlDb, NodeRow }
+
+pub struct HeartbeatSummary {
+  pub checked: Int
+  pub online: Int
+  pub offline: Int
+  pub warnings: Int
+  pub criticals: Int
+}
+
+fn clamp_pct(v: Float64): Float64 {
+  if v != v { return 100.0 }
+  if v < 0.0 { return 0.0 }
+  if v > 100.0 { return 100.0 }
+  v
+}
+
+// Classifies LVM thin-pool data/metadata utilization into alert severity.
+// A full LVM thin-pool freezes all containers on a host, so early warnings are essential.
+// NaN inputs fail closed as "critical" rather than silently downgrading to "ok".
+pub fn classify_thinpool_alert(data_pct: Float64, meta_pct: Float64): String {
+  if data_pct != data_pct || meta_pct != meta_pct {
+    return "critical"
+  }
+  peak = if meta_pct > data_pct { meta_pct } else { data_pct }
+  if peak >= 90.0 {
+    return "critical"
+  }
+  if peak >= 80.0 {
+    return "warning"
+  }
+  "ok"
+}
+
+// Polls all active (non-revoked) nodes once and persists fresh telemetry into SQLite.
+pub fn poll_all_nodes_once(
+  cdb: ControlDb,
+  agent: AgentClient,
+  agent_token: String
+): HeartbeatSummary | ControlError {
+  nodes = cdb.list_active_nodes()?
+  checked = 0
+  online = 0
+  offline = 0
+  warnings = 0
+  criticals = 0
+
+  for n in nodes {
+    if n.agent_url.size == 0 { continue }
+    checked = checked + 1
+    switch agent.health(n, agent_token) {
+      case body: String {
+        if doc = json.Json.parse(body) {
+          lxcfs_ok = doc.bool("lxcfs_healthy") ?? false
+          total_cores = doc.int("total_cores") ?? 0
+          if total_cores < 0 { total_cores = 0 }
+          total_ram_mb = doc.int("total_ram_mb") ?? 0
+          if total_ram_mb < 0 { total_ram_mb = 0 }
+          used_ram_mb = doc.int("used_ram_mb") ?? 0
+          if used_ram_mb < 0 { used_ram_mb = 0 }
+          tp_data = clamp_pct(doc.f64("thinpool_data_percent") ?? 0.0)
+          tp_meta = clamp_pct(doc.f64("thinpool_metadata_percent") ?? 0.0)
+          alert = classify_thinpool_alert(tp_data, tp_meta)
+          status = if alert == "critical" || !lxcfs_ok { "degraded" } else { "online" }
+          _ = cdb.update_node_telemetry(
+            n.id, status, lxcfs_ok, total_cores, total_ram_mb, used_ram_mb, tp_data, tp_meta, alert
+          )
+          online = online + 1
+          if alert == "warning" { warnings = warnings + 1 }
+          if alert == "critical" { criticals = criticals + 1 }
+        } else {
+          _ = cdb.mark_node_offline(n.id)
+          offline = offline + 1
+        }
+      }
+      case ControlError {
+        _ = cdb.mark_node_offline(n.id)
+        offline = offline + 1
+      }
+    }
+  }
+
+  HeartbeatSummary {
+    checked: checked,
+    online: online,
+    offline: offline,
+    warnings: warnings,
+    criticals: criticals
+  }
+}

@@ -28,9 +28,10 @@ airsailer-agent serve --config=/etc/airsailer/agent.json
 # Run safe fstrim across running containers
 airsailer-agent trim --config=/etc/airsailer/agent.json
 
-# Control plane & super-admin contingency recovery
+# Control plane, online SQLite backup, & super-admin contingency recovery
 airsailer-control reset-superadmin --email=admin@example.com --password=ChangeMe123!
-airsailer-control serve --host=127.0.0.1 --port=8080 --db=/var/lib/airsailer/control.db --mtls-dir=/var/lib/airsailer/control/pki --join-host=<control-ip> --join-port=9444 --join-firewall
+airsailer-control backup --db=/var/lib/airsailer/control.db --out=/var/backups/airsailer-control.db
+airsailer-control serve --host=127.0.0.1 --port=8080 --db=/var/lib/airsailer/control.db --mtls-dir=/var/lib/airsailer/control/pki --join-host=<control-ip> --join-port=9444 --join-firewall --heartbeat-sec=30
 ```
 
 ## Testing

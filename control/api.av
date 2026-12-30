@@ -31,6 +31,7 @@ import control.db {
   ContainerRow,
   ControlDb,
   NodeRow,
+  NodeTelemetryRow,
   ProjectRow,
   ProxyRow,
   SessionRow,
@@ -187,6 +188,10 @@ pub class ControlApi {
     }
 
     // Nodes
+    if method == "GET" && path == "/api/v1/nodes/telemetry" {
+      if !is_admin(sess) { return err_resp(403, "admin role required") }
+      return self.handle_node_telemetry(cdb)
+    }
     if path == "/api/v1/nodes" {
       if method == "GET" { return self.handle_list_nodes(cdb, sess) }
       if method == "POST" {
@@ -206,7 +211,16 @@ pub class ControlApi {
       if parts.size == 1 && method == "DELETE" {
         return self.handle_delete_container(cdb, sess, parts[0])
       }
+      if parts.size == 2 && method == "GET" && parts[1] == "stats" {
+        return self.handle_container_stats(cdb, sess, parts[0])
+      }
       if parts.size == 2 && method == "POST" {
+        if parts[1] == "resize" {
+          return self.handle_resize_container(cdb, sess, parts[0], body)
+        }
+        if parts[1] == "clone" {
+          return self.handle_clone_container(cdb, sess, parts[0], body)
+        }
         return self.handle_container_action(cdb, sess, parts[0], parts[1])
       }
     }
@@ -619,8 +633,8 @@ pub class ControlApi {
     shared = doc.bool("shared_cpu") ?? false
     ram_mb = doc.int("ram_mb") ?? 512
     disk_gb = doc.int("disk_gb") ?? 10
-    if vcpus < 1 || vcpus > 256 || millicores < 100 || millicores > (vcpus * 1000) || ram_mb < 64 || disk_gb < 1 {
-      return err_resp(400, "invalid container resources (require vcpus 1..256, millicores 100..vcpus*1000, ram_mb >= 64, disk_gb >= 1)")
+    if vcpus < 1 || vcpus > 256 || millicores < 100 || millicores > (vcpus * 1000) || ram_mb < 64 || ram_mb > 1048576 || disk_gb < 1 || disk_gb > 1048576 {
+      return err_resp(400, "invalid container resources (require vcpus 1..256, millicores 100..vcpus*1000, ram_mb 64..1048576, disk_gb 1..1048576)")
     }
     ip = (doc.str("primary_ip") ?? "").strip()
     if ip.size > 0 {
@@ -772,6 +786,185 @@ pub class ControlApi {
     _ = cdb.delete_container(ct.id)
     _ = cdb.record_audit(sess.user_id, "container.delete", ct.name)
     ok_json("{\"ok\":true}")
+  }
+
+  fn handle_node_telemetry(cdb: ControlDb): http.Response {
+    rows = switch cdb.list_node_telemetry() {
+      case xs: Array(NodeTelemetryRow) { xs }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    parts: Array(String) = []
+    for r in rows {
+      b = json.Json.object()
+      b.set("node_id", r.node_id)
+      b.set("name", r.name)
+      b.set("status", r.status)
+      b.set("lxcfs_healthy", r.lxcfs_healthy)
+      b.set("last_seen_at", r.last_seen_at)
+      b.set("total_cores", r.total_cores)
+      b.set("total_ram_mb", r.total_ram_mb)
+      b.set("used_ram_mb", r.used_ram_mb)
+      b.set("thinpool_data_percent", r.thinpool_data_percent)
+      b.set("thinpool_metadata_percent", r.thinpool_metadata_percent)
+      b.set("thinpool_alert", r.thinpool_alert)
+      parts.push(b.end().to_s())
+    }
+    ok_json("[${parts.join(",")}]")
+  }
+
+  fn handle_container_stats(cdb: ControlDb, sess: SessionRow, id: String): http.Response {
+    ct = switch cdb.get_container(id) {
+      case c: ContainerRow { c }
+      case nil { return err_resp(404, "container not found") }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    if !self.can_access_project(cdb, sess, ct.project_id) {
+      return err_resp(403, "access denied to container")
+    }
+    node = switch cdb.get_node(ct.node_id) {
+      case n: NodeRow { n }
+      case nil { return err_resp(404, "node not found") }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    if node.status == "revoked" || is_node_revoked(cdb, node.id) {
+      return err_resp(403, "node '${node.name}' certificate has been revoked")
+    }
+    if node.agent_url.size == 0 {
+      return err_resp(400, "node has no agent_url configured")
+    }
+    switch self.agent.container_stats(node, ct.name, self.agent_auth_token) {
+      case raw: String { ok_json(raw) }
+      case err: ControlError { err_resp(502, err.message()) }
+    }
+  }
+
+  fn handle_resize_container(cdb: ControlDb, sess: SessionRow, id: String, body: String): http.Response {
+    ct = switch cdb.get_container(id) {
+      case c: ContainerRow { c }
+      case nil { return err_resp(404, "container not found") }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    if !self.can_access_project(cdb, sess, ct.project_id) {
+      return err_resp(403, "access denied to container")
+    }
+    if ct.state == "CREATING" || ct.state == "DELETING" {
+      return err_resp(409, "container is currently transitioning (${ct.state})")
+    }
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return err_resp(400, "invalid JSON: ${err.message}") }
+    }
+    disk_gb = doc.int("disk_gb") ?? 0
+    ram_mb = doc.int("ram_mb") ?? 0
+    if disk_gb < 0 || ram_mb < 0 {
+      return err_resp(400, "disk_gb and ram_mb must not be negative")
+    }
+    if disk_gb == 0 && ram_mb == 0 {
+      return err_resp(400, "at least one of disk_gb (1..1048576) or ram_mb (64..1048576) is required")
+    }
+    if disk_gb > 1048576 {
+      return err_resp(400, "disk_gb must be <= 1048576")
+    }
+    if ram_mb > 0 && (ram_mb < 64 || ram_mb > 1048576) {
+      return err_resp(400, "ram_mb must be between 64 and 1048576")
+    }
+    node = switch cdb.get_node(ct.node_id) {
+      case n: NodeRow { n }
+      case nil { return err_resp(404, "node not found") }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    if node.status == "revoked" || is_node_revoked(cdb, node.id) {
+      return err_resp(403, "node '${node.name}' certificate has been revoked")
+    }
+    if node.agent_url.size > 0 {
+      rb = json.Json.object()
+      if disk_gb > 0 { rb.set("disk_gb", disk_gb) }
+      if ram_mb > 0 { rb.set("ram_mb", ram_mb) }
+      switch self.agent.resize_container(node, ct.name, rb.end().to_s(), self.agent_auth_token) {
+        case err: ControlError { return err_resp(502, err.message()) }
+        case String { }
+      }
+    }
+    switch cdb.update_container_resources(ct.id, ram_mb, disk_gb) {
+      case err: ControlError { return err_resp(500, err.message()) }
+      else { }
+    }
+    _ = cdb.record_audit(sess.user_id, "container.resize", "${ct.name}:ram=${ram_mb}:disk=${disk_gb}")
+    ok_json("{\"ok\":true}")
+  }
+
+  fn handle_clone_container(cdb: ControlDb, sess: SessionRow, id: String, body: String): http.Response {
+    ct = switch cdb.get_container(id) {
+      case c: ContainerRow { c }
+      case nil { return err_resp(404, "container not found") }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    if !self.can_access_project(cdb, sess, ct.project_id) {
+      return err_resp(403, "access denied to container")
+    }
+    if ct.state == "CREATING" || ct.state == "DELETING" {
+      return err_resp(409, "container is currently transitioning (${ct.state})")
+    }
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return err_resp(400, "invalid JSON: ${err.message}") }
+    }
+    target = (doc.str("target_name") ?? "").strip()
+    snapshot = doc.bool("snapshot") ?? true
+    if !is_valid_agent_segment(target) || target == ct.name {
+      return err_resp(400, "invalid target_name '${target}'")
+    }
+    node = switch cdb.get_node(ct.node_id) {
+      case n: NodeRow { n }
+      case nil { return err_resp(404, "node not found") }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    if node.status == "revoked" || is_node_revoked(cdb, node.id) {
+      return err_resp(403, "node '${node.name}' certificate has been revoked")
+    }
+    init_state = if node.agent_url.size > 0 { "CREATING" } else { "STOPPED" }
+    new_id = switch cdb.record_container(
+      ct.project_id,
+      ct.node_id,
+      target,
+      ct.template,
+      ct.distro_release,
+      ct.vcpus,
+      ct.millicores,
+      ct.shared_cpu,
+      ct.ram_mb,
+      ct.disk_gb,
+      "",
+      init_state
+    ) {
+      case cid: String { cid }
+      case err: ControlError {
+        msg = err.message()
+        if msg.contains("UNIQUE constraint") {
+          return err_resp(409, "container '${target}' already exists on node '${node.name}'")
+        }
+        return err_resp(400, msg)
+      }
+    }
+    if node.agent_url.size > 0 {
+      switch self.agent.clone_container(node, ct.name, target, snapshot, self.agent_auth_token) {
+        case err: ControlError {
+          _ = cdb.delete_container(new_id)
+          return err_resp(502, err.message())
+        }
+        case String {
+          _ = cdb.update_container_state(new_id, "STOPPED")
+        }
+      }
+    }
+    _ = cdb.record_audit(sess.user_id, "container.clone", "${ct.name}->${target}")
+    b = json.Json.object()
+    b.set("id", new_id)
+    b.set("name", target)
+    b.set("source_id", ct.id)
+    b.set("snapshot", snapshot)
+    b.set("state", "STOPPED")
+    ok_json(b.end().to_s())
   }
 
   fn handle_list_proxies(cdb: ControlDb, sess: SessionRow): http.Response {

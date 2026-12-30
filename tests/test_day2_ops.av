@@ -1,0 +1,312 @@
+// Unit and integration tests for Day-2 IaaS operations:
+// - Container live stats, disk/RAM resize, LVM thin-snapshot clone
+// - Background node heartbeat polling and LVM thin-pool alert classification
+// - Online SQLite WAL backup (`VACUUM INTO`)
+
+import std.fs
+import std.http
+import std.json
+import control.agent_client { AgentClient, AgentHttpReply }
+import control.api { ControlApi }
+import control.crypto { ControlError, derive_master_key, random_token_hex }
+import control.db { ContainerRow, ControlDb, NodeRow, NodeTelemetryRow, UserRow }
+import control.telemetry { HeartbeatSummary, classify_thinpool_alert, poll_all_nodes_once }
+
+fn assert_true(cond: Bool, name: String) {
+  if cond {
+    puts("PASS ${name}")
+  } else {
+    puts("FAIL ${name}")
+    exit(1)
+  }
+}
+
+fn test_thinpool_alert_classification {
+  assert_true(classify_thinpool_alert(0.0, 0.0) == "ok", "0% thinpool is ok")
+  assert_true(classify_thinpool_alert(79.9, 50.0) == "ok", "79.9% thinpool is ok")
+  assert_true(classify_thinpool_alert(80.0, 10.0) == "warning", "80.0% data triggers warning")
+  assert_true(classify_thinpool_alert(20.0, 85.5) == "warning", "85.5% metadata triggers warning")
+  assert_true(classify_thinpool_alert(90.0, 10.0) == "critical", "90.0% data triggers critical")
+  assert_true(classify_thinpool_alert(10.0, 95.0) == "critical", "95.0% metadata triggers critical")
+  nan = 0.0 / 0.0
+  assert_true(classify_thinpool_alert(nan, 10.0) == "critical", "NaN data fails closed as critical")
+  assert_true(classify_thinpool_alert(10.0, nan) == "critical", "NaN metadata fails closed as critical")
+}
+
+fn test_day2_ops_telemetry_and_backup {
+  tmp_db = "/tmp/airsailer-test-day2-${random_token_hex(6)}.db"
+  bak_db = "/tmp/airsailer-test-day2-bak-${random_token_hex(6)}.db"
+  defer {
+    _ = fs.delete(tmp_db)
+    _ = fs.delete("${tmp_db}-wal")
+    _ = fs.delete("${tmp_db}-shm")
+    _ = fs.delete(bak_db)
+  }
+
+  key32 = switch derive_master_key("test-day2-master-key-0123456789abcdef") {
+    case k: Bytes { k }
+    case err: ControlError {
+      puts("FAIL key: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  cdb = switch ControlDb.open(tmp_db, true) {
+    case d: ControlDb { d }
+    case err: ControlError {
+      puts("FAIL open db: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  defer cdb.close()
+
+  admin = switch cdb.create_user("boss@airsailer.test", "StrongPass123!", "super_admin") {
+    case u: UserRow { u }
+    case err: ControlError {
+      puts("FAIL admin: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  tenant = switch cdb.create_user("tenant@airsailer.test", "StrongPass123!", "user") {
+    case u: UserRow { u }
+    case err: ControlError {
+      puts("FAIL tenant: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  admin_tok = switch cdb.create_session(admin.id, true) {
+    case t: String { t }
+    case err: ControlError {
+      puts("FAIL admin sess: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  tenant_tok = switch cdb.create_session(tenant.id, true) {
+    case t: String { t }
+    case err: ControlError {
+      puts("FAIL tenant sess: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+
+  n_ok = switch cdb.register_node("wing1", "10.99.0.1", "147.135.39.208", "https://10.99.0.1:9443", "10.100.1.0/24") {
+    case n: NodeRow { n }
+    case err: ControlError {
+      puts("FAIL n1: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  n_warn = switch cdb.register_node("wing2", "10.99.0.2", "147.135.39.204", "https://10.99.0.2:9443", "10.100.2.0/24") {
+    case n: NodeRow { n }
+    case err: ControlError {
+      puts("FAIL n2: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  n_crit = switch cdb.register_node("wing3", "10.99.0.3", "147.135.39.203", "https://10.99.0.3:9443", "10.100.3.0/24") {
+    case n: NodeRow { n }
+    case err: ControlError {
+      puts("FAIL n3: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  _ = switch cdb.register_node("wing4", "10.99.0.4", "147.135.39.210", "https://10.99.0.4:9443", "10.100.4.0/24") {
+    case n: NodeRow { n }
+    case err: ControlError {
+      puts("FAIL n4: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  _ = n_warn
+  _ = n_crit
+
+  // Mock agent responses for heartbeat polling, stats, resize, and clone
+  clone_should_fail = false
+  fake_agent = AgentClient.new((method, url, body, _tok) {
+    if method == "GET" && url == "https://10.99.0.1:9443/v1/health" {
+      return AgentHttpReply {
+        status: 200,
+        body: "{\"lxcfs_healthy\":true,\"total_cores\":12,\"total_ram_mb\":128000,\"used_ram_mb\":4096,\"thinpool_data_percent\":25.5,\"thinpool_metadata_percent\":12.0}"
+      }
+    }
+    if method == "GET" && url == "https://10.99.0.2:9443/v1/health" {
+      return AgentHttpReply {
+        status: 200,
+        body: "{\"lxcfs_healthy\":true,\"total_cores\":12,\"total_ram_mb\":128000,\"used_ram_mb\":16384,\"thinpool_data_percent\":84.2,\"thinpool_metadata_percent\":30.0}"
+      }
+    }
+    if method == "GET" && url == "https://10.99.0.3:9443/v1/health" {
+      return AgentHttpReply {
+        status: 200,
+        body: "{\"lxcfs_healthy\":true,\"total_cores\":12,\"total_ram_mb\":128000,\"used_ram_mb\":32768,\"thinpool_data_percent\":40.0,\"thinpool_metadata_percent\":92.5}"
+      }
+    }
+    if method == "GET" && url == "https://10.99.0.4:9443/v1/health" {
+      return ControlError.new_err("connection refused")
+    }
+    if method == "GET" && url.ends_with("/stats") {
+      return AgentHttpReply { status: 200, body: "{\"name\":\"web-1\",\"running\":true,\"memory_current_bytes\":67108864,\"pids_current\":12}" }
+    }
+    if method == "POST" && url.ends_with("/resize") {
+      return AgentHttpReply { status: 200, body: "{\"ok\":true}" }
+    }
+    if method == "POST" && url.ends_with("/clone") {
+      if body.contains("fail-clone") {
+        return AgentHttpReply { status: 500, body: "{\"error\":\"clone failed\"}" }
+      }
+      return AgentHttpReply { status: 200, body: "{\"ok\":true}" }
+    }
+    AgentHttpReply { status: 200, body: "{\"name\":\"web-1\",\"state\":\"RUNNING\"}" }
+  })
+  _ = clone_should_fail
+
+  // 1. Poll all 4 nodes once and verify telemetry summary
+  sum = switch poll_all_nodes_once(cdb, fake_agent, "tok") {
+    case s: HeartbeatSummary { s }
+    case err: ControlError {
+      puts("FAIL poll_all_nodes_once: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  assert_true(sum.checked == 4 && sum.online == 3 && sum.offline == 1 && sum.warnings == 1 && sum.criticals == 1, "heartbeat poll classified online/offline/warning/critical accurately")
+
+  api = ControlApi.new(tmp_db, key32, "tok", fake_agent)
+
+  // 2. GET /api/v1/nodes/telemetry (admin 200, tenant 403)
+  r_tel_deny = api.handle(http.Request.build("GET", "/api/v1/nodes/telemetry", [
+    http.Header { name: "Authorization", value: "Bearer ${tenant_tok}" }
+  ]))
+  assert_true(r_tel_deny.status == 403, "non-admin blocked from GET /api/v1/nodes/telemetry")
+
+  r_tel = api.handle(http.Request.build("GET", "/api/v1/nodes/telemetry", [
+    http.Header { name: "Authorization", value: "Bearer ${admin_tok}" }
+  ]))
+  assert_true(r_tel.status == 200, "admin GET /api/v1/nodes/telemetry returns 200")
+  tel_body = r_tel.body_text() ?? ""
+  assert_true(tel_body.contains("\"thinpool_alert\":\"warning\"") && tel_body.contains("\"thinpool_alert\":\"critical\"") && tel_body.contains("\"status\":\"offline\""), "telemetry JSON includes thinpool alerts and offline status")
+
+  // 3. Create container, fetch stats, resize disk+RAM, and clone
+  r_ct = api.handle(http.Request.build("POST", "/api/v1/containers", [
+    http.Header { name: "Authorization", value: "Bearer ${admin_tok}" }
+  ], "{\"node_id\":\"${n_ok.id}\",\"name\":\"web-1\",\"ram_mb\":512,\"disk_gb\":10}".bytes))
+  assert_true(r_ct.status == 200, "created container web-1")
+  ct_doc = switch json.Json.parse(r_ct.body_text() ?? "") {
+    case v: json.Json { v }
+    case err: json.JsonError {
+      puts("FAIL parse ct: ${err.message}")
+      exit(1)
+      return
+    }
+  }
+  cid = ct_doc.str("id") ?? ""
+
+  // Stats
+  r_stats = api.handle(http.Request.build("GET", "/api/v1/containers/${cid}/stats", [
+    http.Header { name: "Authorization", value: "Bearer ${admin_tok}" }
+  ]))
+  assert_true(r_stats.status == 200 && (r_stats.body_text() ?? "").contains("\"pids_current\":12"), "GET /api/v1/containers/:id/stats returns live cgroup2 stats")
+
+  r_stats_deny = api.handle(http.Request.build("GET", "/api/v1/containers/${cid}/stats", [
+    http.Header { name: "Authorization", value: "Bearer ${tenant_tok}" }
+  ]))
+  assert_true(r_stats_deny.status == 403, "cross-tenant blocked from container stats")
+
+  // Resize
+  r_res_bad = api.handle(http.Request.build("POST", "/api/v1/containers/${cid}/resize", [
+    http.Header { name: "Authorization", value: "Bearer ${admin_tok}" }
+  ], "{\"ram_mb\":16}".bytes))
+  assert_true(r_res_bad.status == 400, "resize rejects ram_mb < 64")
+
+  r_res_ovf = api.handle(http.Request.build("POST", "/api/v1/containers/${cid}/resize", [
+    http.Header { name: "Authorization", value: "Bearer ${admin_tok}" }
+  ], "{\"ram_mb\":9000000000000}".bytes))
+  assert_true(r_res_ovf.status == 400, "resize rejects ram_mb > 1048576 (prevents byte overflow)")
+
+  r_res_neg = api.handle(http.Request.build("POST", "/api/v1/containers/${cid}/resize", [
+    http.Header { name: "Authorization", value: "Bearer ${admin_tok}" }
+  ], "{\"disk_gb\":-5,\"ram_mb\":512}".bytes))
+  assert_true(r_res_neg.status == 400, "resize rejects negative disk_gb")
+
+  r_res_ok = api.handle(http.Request.build("POST", "/api/v1/containers/${cid}/resize", [
+    http.Header { name: "Authorization", value: "Bearer ${admin_tok}" }
+  ], "{\"disk_gb\":25,\"ram_mb\":2048}".bytes))
+  assert_true(r_res_ok.status == 200, "POST /api/v1/containers/:id/resize succeeds")
+
+  updated = switch cdb.get_container(cid) {
+    case c: ContainerRow { c }
+    case nil {
+      puts("FAIL container missing after resize")
+      exit(1)
+      return
+    }
+    case err: ControlError {
+      puts("FAIL get container: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  assert_true(updated.ram_mb == 2048 && updated.disk_gb == 25, "resized ram_mb and disk_gb persisted in SQLite")
+
+  // Clone (success + rollback on agent failure)
+  r_clone_ok = api.handle(http.Request.build("POST", "/api/v1/containers/${cid}/clone", [
+    http.Header { name: "Authorization", value: "Bearer ${admin_tok}" }
+  ], "{\"target_name\":\"web-1-snap\",\"snapshot\":true}".bytes))
+  assert_true(r_clone_ok.status == 200 && (r_clone_ok.body_text() ?? "").contains("\"name\":\"web-1-snap\""), "POST /api/v1/containers/:id/clone creates thin snapshot clone")
+
+  r_clone_dup = api.handle(http.Request.build("POST", "/api/v1/containers/${cid}/clone", [
+    http.Header { name: "Authorization", value: "Bearer ${admin_tok}" }
+  ], "{\"target_name\":\"web-1-snap\",\"snapshot\":true}".bytes))
+  assert_true(r_clone_dup.status == 409, "duplicate clone target returns 409 conflict")
+
+  r_clone_fail = api.handle(http.Request.build("POST", "/api/v1/containers/${cid}/clone", [
+    http.Header { name: "Authorization", value: "Bearer ${admin_tok}" }
+  ], "{\"target_name\":\"fail-clone\",\"snapshot\":true}".bytes))
+  assert_true(r_clone_fail.status == 502, "failed agent clone returns 502 and rolls back DB row")
+
+  // 4. Online SQLite backup via VACUUM INTO
+  bad_bak = switch cdb.backup_to_file("/tmp/bad'quote.db") {
+    case ControlError { true }
+    else { false }
+  }
+  assert_true(bad_bak, "backup_to_file rejects SQL quote in path")
+
+  switch cdb.backup_to_file(bak_db) {
+    case err: ControlError {
+      puts("FAIL backup_to_file: ${err.message()}")
+      exit(1)
+    }
+    else { }
+  }
+  b_conn = switch ControlDb.open(bak_db, false) {
+    case d: ControlDb { d }
+    case err: ControlError {
+      puts("FAIL open backup db: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  defer b_conn.close()
+  b_nodes = switch b_conn.list_node_telemetry() {
+    case xs: Array(NodeTelemetryRow) { xs }
+    case ControlError {
+      empty: Array(NodeTelemetryRow) = []
+      empty
+    }
+  }
+  assert_true(b_nodes.size == 4, "online SQLite backup opens cleanly and preserves all 4 nodes")
+}
+
+fn main {
+  test_thinpool_alert_classification()
+  test_day2_ops_telemetry_and_backup()
+}
