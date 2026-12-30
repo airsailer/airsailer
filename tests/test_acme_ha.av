@@ -1,0 +1,336 @@
+// Unit & integration tests for multi-node targeted ACME HTTP-01 node selection,
+// pluggable DnsProvider DNS-01 challenge orchestration (with guaranteed cleanup),
+// certificate auto-renewal loop (including DB rollback on fanout error), and
+// GET /api/v1/certificates/expiring.
+
+import std.fs
+import std.time
+import control.acme {
+  CloudflareDnsClient,
+  RenewalSummary,
+  cert_needs_renewal,
+  orchestrate_dns01_challenge,
+  orchestrate_http01_challenge,
+  renew_expiring_certificates,
+  select_domain_target_nodes
+}
+import control.agent_client { AgentClient, AgentHttpReply }
+import control.crypto { ControlError, derive_master_key, random_token_hex }
+import control.db { CertificateRow, ControlDb, NodeRow, ProjectRow, ProxyRow, UserRow }
+import control.tls_engine { CertBundle, generate_self_signed }
+
+fn assert_true(cond: Bool, name: String) {
+  if cond {
+    puts("PASS ${name}")
+  } else {
+    puts("FAIL ${name}")
+    exit(1)
+  }
+}
+
+fn test_dns01_provider_cleanup {
+  events: Array(String) = []
+  cf = CloudflareDnsClient.new("cf-tok", "zone123", (method, url, _body, _bearer) {
+    events.push("${method} ${url}")
+    if method == "POST" {
+      return AgentHttpReply { status: 200, body: "{\"result\":{\"id\":\"rec_abc123\"}}" }
+    }
+    AgentHttpReply { status: 200, body: "{\"success\":true}" }
+  })
+  prov = cf.as_provider()
+
+  // Success path creates and cleans up TXT record
+  switch orchestrate_dns01_challenge(prov, "app.example.com", "txt-val-1", () { }) {
+    case err: ControlError {
+      puts("FAIL dns01 success: ${err.message()}")
+      exit(1)
+    }
+    else { }
+  }
+  assert_true(events.size == 2 && events[0].starts_with("POST ") && events[1].ends_with("/rec_abc123"), "DNS-01 creates and deletes TXT record on success")
+
+  // Validation failure STILL deletes TXT record
+  events = []
+  fail_res = switch orchestrate_dns01_challenge(prov, "*.example.com", "txt-val-2", () {
+    ControlError.new_err("ACME validation failed")
+  }) {
+    case ControlError { true }
+    else { false }
+  }
+  assert_true(fail_res && events.size == 2 && events[1].ends_with("/rec_abc123"), "DNS-01 guarantees TXT cleanup even when validation fails")
+
+  // Empty txt_value and invalid domain rejected
+  empty_rej = switch orchestrate_dns01_challenge(prov, "app.example.com", "   ", () { }) {
+    case ControlError { true }
+    else { false }
+  }
+  assert_true(empty_rej, "DNS-01 rejects empty txt_value")
+
+  bad_dom_rej = switch orchestrate_dns01_challenge(prov, "bad domain!", "txt-val", () { }) {
+    case ControlError { true }
+    else { false }
+  }
+  assert_true(bad_dom_rej, "DNS-01 rejects invalid domain before calling provider")
+}
+
+fn test_targeted_http01_and_renewal_loop {
+  tmp_db = "/tmp/airsailer-test-acme-${random_token_hex(6)}.db"
+  defer {
+    _ = fs.delete(tmp_db)
+    _ = fs.delete("${tmp_db}-wal")
+    _ = fs.delete("${tmp_db}-shm")
+  }
+  key32 = switch derive_master_key("test-acme-master-key-0123456789abcdef") {
+    case k: Bytes { k }
+    case err: ControlError {
+      puts("FAIL key: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  cdb = switch ControlDb.open(tmp_db, true) {
+    case d: ControlDb { d }
+    case err: ControlError {
+      puts("FAIL open db: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  defer cdb.close()
+
+  admin = switch cdb.create_user("acme-admin@airsailer.test", "StrongPass123!", "super_admin") {
+    case u: UserRow { u }
+    case err: ControlError {
+      puts("FAIL admin: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  prjs = switch cdb.list_projects_for_user(admin.id) {
+    case xs: Array(ProjectRow) { xs }
+    case err: ControlError {
+      puts("FAIL prj: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  prj = prjs[0]
+
+  // Register 3 nodes: wing1 + wing2 host app.example.com, wing3 is unrelated!
+  n1 = switch cdb.register_node("wing1", "10.99.0.1", "147.135.39.208", "https://10.99.0.1:9443", "10.100.1.0/24") {
+    case n: NodeRow { n }
+    case err: ControlError {
+      puts("FAIL n1: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  n2 = switch cdb.register_node("wing2", "10.99.0.2", "147.135.39.204", "https://10.99.0.2:9443", "10.100.2.0/24") {
+    case n: NodeRow { n }
+    case err: ControlError {
+      puts("FAIL n2: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  _ = switch cdb.register_node("wing3", "10.99.0.3", "147.135.39.203", "https://10.99.0.3:9443", "10.100.3.0/24") {
+    case n: NodeRow { n }
+    case err: ControlError {
+      puts("FAIL n3: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+
+  // Bind proxy for app.example.com ONLY to wing1 and wing2
+  backends_json = "[{\"node_id\":\"${n1.id}\",\"ip\":\"10.100.1.10\",\"port\":8080},{\"node_id\":\"${n2.id}\",\"ip\":\"10.100.2.10\",\"port\":8080}]"
+  _ = switch cdb.create_proxy(prj.id, "app-ha", "http", "public", "[\"app.example.com\"]", 80, "", backends_json) {
+    case p: ProxyRow { p }
+    case err: ControlError {
+      puts("FAIL proxy: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+
+  // 1. select_domain_target_nodes returns ONLY wing1 & wing2 (NOT wing3!)
+  targets = switch select_domain_target_nodes(cdb, "APP.EXAMPLE.COM") {
+    case xs: Array(NodeRow) { xs }
+    case err: ControlError {
+      puts("FAIL select_domain_target_nodes: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  assert_true(targets.size == 2 && targets[0].name == "wing1" && targets[1].name == "wing2", "select_domain_target_nodes targets ONLY wing1 & wing2 (excludes unrelated wing3)")
+
+  // 2. Targeted HTTP-01 challenge pushes & cleans up ONLY on wing1 & wing2
+  chal_urls: Array(String) = []
+  fake_agent = AgentClient.new((method, url, _body, _tok) {
+    chal_urls.push("${method} ${url}")
+    AgentHttpReply { status: 200, body: "{\"ok\":true}" }
+  })
+  switch orchestrate_http01_challenge(fake_agent, targets, "tok12345", "tok12345.thumb", "ag-tok", () { }) {
+    case err: ControlError {
+      puts("FAIL http01: ${err.message()}")
+      exit(1)
+    }
+    else { }
+  }
+  assert_true(chal_urls.size == 4 && !chal_urls.join(" ").contains("10.99.0.3"), "HTTP-01 pushed & cleaned ONLY on wing1 & wing2, never wing3")
+
+  // 3. Create one expiring ACME HTTP-01 cert (10 days left) and one Cloudflare Origin cert (never auto-renewed)
+  now = time.now().unix_ms()
+  soon_exp = now + 10 * 86400 * 1000
+  b1 = switch generate_self_signed(key32, "app.example.com", 10, "cert:${prj.id}") {
+    case b: CertBundle { b }
+    case err: ControlError {
+      puts("FAIL gen cert: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  c_acme = switch cdb.create_certificate(prj.id, "app-tls", "acme_http01", "[\"app.example.com\"]", b1.fullchain_pem, b1.privkey_enc, soon_exp) {
+    case c: CertificateRow { c }
+    case err: ControlError {
+      puts("FAIL create acme cert: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  c_cf = switch cdb.create_certificate(prj.id, "cf-origin", "cloudflare_origin", "[\"cf.example.com\"]", b1.fullchain_pem, b1.privkey_enc, soon_exp) {
+    case c: CertificateRow { c }
+    case err: ControlError {
+      puts("FAIL create cf cert: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  assert_true(cert_needs_renewal(c_acme, now, 30), "expiring acme_http01 cert flagged for renewal")
+  assert_true(!cert_needs_renewal(c_cf, now, 30), "cloudflare_origin cert skipped by auto-renewal")
+
+  // 4. Wildcard proxy matches single-label subdomain in select_domain_target_nodes
+  _ = switch cdb.create_proxy(prj.id, "wc-ha", "http", "public", "[\"*.wc.example.com\"]", 80, "", "[{\"node_id\":\"${n1.id}\",\"ip\":\"10.100.1.20\",\"port\":8080}]") {
+    case p: ProxyRow { p }
+    case err: ControlError {
+      puts("FAIL wc proxy: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  wc_targets = switch select_domain_target_nodes(cdb, "sub.wc.example.com") {
+    case xs: Array(NodeRow) { xs }
+    case err: ControlError {
+      puts("FAIL wc targets: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  assert_true(wc_targets.size == 1 && wc_targets[0].name == "wing1", "wildcard proxy matches single-label subdomain")
+
+  // 5. Run renewal loop and verify targeted nodes + DB update + fanout sync
+  saw_target_count = 0
+  rsum = switch renew_expiring_certificates(cdb, key32, fake_agent, "ag-tok", (cert, tnodes) {
+    saw_target_count = tnodes.size
+    generate_self_signed(key32, "app.example.com", 90, "cert:${cert.project_id}")
+  }, 90, 30, now) {
+    case s: RenewalSummary { s }
+    case err: ControlError {
+      puts("FAIL renew loop: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  assert_true(rsum.checked == 1 && rsum.renewed == 1 && rsum.failed == 0 && saw_target_count == 2, "renewal loop renewed 1 cert targeting exact 2 domain nodes")
+
+  // Additional ACME validation & error-accounting branches
+  assert_true(switch orchestrate_dns01_challenge(DnsProvider { create_txt: (_d, _v) { "id" }, delete_txt: (_i) { } }, "", "val", () { }) {
+    case ControlError { true }
+    else { false }
+  }, "orchestrate_dns01_challenge rejects empty domain")
+  assert_true(switch renew_expiring_certificates(cdb, key32, fake_agent, "ag-tok", (_c, _n) {
+    ControlError.new_err("unused")
+  }, 0, 30, now) {
+    case ControlError { true }
+    else { false }
+  }, "renew_expiring_certificates rejects new_validity_days <= 0")
+  assert_true(switch renew_expiring_certificates(cdb, key32, fake_agent, "ag-tok", (_c, _n) {
+    ControlError.new_err("unused")
+  }, 90, -1, now) {
+    case ControlError { true }
+    else { false }
+  }, "renew_expiring_certificates rejects renew_before_days < 0")
+
+  refreshed = switch cdb.get_certificate(c_acme.id) {
+    case c: CertificateRow { c }
+    case nil {
+      puts("FAIL cert missing after renewal")
+      exit(1)
+      return
+    }
+    case err: ControlError {
+      puts("FAIL get cert: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  assert_true(refreshed.expires_at > soon_exp + 70 * 86400 * 1000, "renewed certificate expires_at extended by 90 days")
+
+  // 6. Partial fanout failure during renewal re-syncs PREVIOUS cert (never deletes live cert!)
+  c_partial = switch cdb.create_certificate(prj.id, "partial-tls", "acme_http01", "[]", b1.fullchain_pem, b1.privkey_enc, soon_exp) {
+    case c: CertificateRow { c }
+    case err: ControlError {
+      puts("FAIL create partial cert: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  partial_ops: Array(String) = []
+  partial_empty_targets = -1
+  partial_agent = AgentClient.new((method, url, _body, _tok) {
+    partial_ops.push("${method} ${url}")
+    if url.contains("10.99.0.2") {
+      return AgentHttpReply { status: 500, body: "{\"error\":\"disk full\"}" }
+    }
+    AgentHttpReply { status: 200, body: "{\"ok\":true}" }
+  })
+  psum = switch renew_expiring_certificates(cdb, key32, partial_agent, "ag-tok", (cert, tnodes) {
+    partial_empty_targets = tnodes.size
+    generate_self_signed(key32, "partial.example.com", 90, "cert:${cert.project_id}")
+  }, 90, 30, now) {
+    case s: RenewalSummary { s }
+    case err: ControlError {
+      puts("FAIL partial renew: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  assert_true(psum.failed == 1 && partial_empty_targets == 0, "empty domains_json passes 0 target nodes and partial fanout records failure")
+  assert_true(!partial_ops.join(" ").contains("DELETE "), "partial renewal fanout rollback re-syncs previous cert instead of DELETE")
+  _ = c_partial
+
+  // 7. Renewal loop records renew_fn failure cleanly
+  rsum_fail = switch renew_expiring_certificates(cdb, key32, fake_agent, "ag-tok", (_c, _n) {
+    ControlError.new_err("acme server down")
+  }, 90, 30, now) {
+    case s: RenewalSummary { s }
+    case err: ControlError {
+      puts("FAIL renew fail pass: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  assert_true(rsum_fail.failed == 1 && rsum_fail.renewed == 0, "renewal loop records renew_fn failure cleanly")
+
+  // 7. update_certificate_bundle rejects missing/deleted cert ID
+  missing_upd = switch cdb.update_certificate_bundle("crt_doesnotexist", "pem", "enc", now) {
+    case ControlError { true }
+    else { false }
+  }
+  assert_true(missing_upd, "update_certificate_bundle returns error for deleted/missing cert ID")
+}
+
+fn main {
+  test_dns01_provider_cleanup()
+  test_targeted_http01_and_renewal_loop()
+}

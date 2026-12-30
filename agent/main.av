@@ -1,9 +1,18 @@
 // airsailer-agent CLI entrypoint: `setup`, `serve`, and `trim`.
 
+import std.fs
 import std.http
+import std.json
 import std.process
 import std.sync { Mutex }
+import std.tls
 import agent.config { AgentConfig, AgentMode, is_loopback_host, load_agent_config }
+import agent.join_client {
+  JoinClientResult,
+  execute_node_join_live,
+  format_join_success_summary,
+  parse_agent_join_args
+}
 import agent.net_reconciler { NetReconciler }
 import agent.server { AgentService }
 import agent.setup {
@@ -14,6 +23,8 @@ import agent.setup {
   write_agent_config_file,
   write_agent_nginx_mtls_file
 }
+import agent.wireguard { WgKeypair, WgManager, WgMeshSpec, parse_wg_mesh_json, wg_generate_keypair }
+import control.crypto { ControlError }
 import sail_containers { SailError }
 
 fn print_usage {
@@ -21,8 +32,25 @@ fn print_usage {
   puts("")
   puts("Usage:")
   puts("  airsailer-agent setup [--interactive] [--mode=local|production] [--10g] [--vg=vg] [--thinpool=airsailer] [--thinpool-gb=0] [--write-config=/etc/airsailer/agent.json] [--write-nginx-mtls=/etc/nginx/sites-enabled/airsailer-agent-mtls.conf]")
+  puts("  airsailer-agent join  --control=https://HOST:9444 --token=TOKEN --ca-sha256=FP [--node-ip=IP] [--config=/etc/airsailer/agent.json]")
+  puts("  airsailer-agent wg-keygen")
+  puts("  airsailer-agent wg-up --spec=/etc/airsailer/wg-mesh.json")
+  puts("  airsailer-agent wg-status [--ifname=wg-airsailer]")
   puts("  airsailer-agent serve [--config=/etc/airsailer/agent.json]")
   puts("  airsailer-agent trim  [--config=/etc/airsailer/agent.json]")
+}
+
+fn run_agent_join(args: Array(String), cfg_path: String) {
+  ja = parse_agent_join_args(args)
+  res = switch execute_node_join_live(ja.control_url, ja.join_token, ja.ca_sha256, ja.node_ip, ja.certs_dir) {
+    case r: JoinClientResult { r }
+    case err: ControlError {
+      puts("error: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  puts(format_join_success_summary(res, cfg_path))
 }
 
 fn main {
@@ -101,6 +129,83 @@ fn main {
     return
   }
 
+  if cmd == "wg-keygen" {
+    kp = switch wg_generate_keypair() {
+      case k: WgKeypair { k }
+      case err: SailError {
+        puts("error: ${err.message()}")
+        exit(1)
+        return
+      }
+    }
+    b = json.Json.object()
+    b.set("private_key", kp.private_key)
+    b.set("public_key", kp.public_key)
+    puts(b.end().to_s())
+    return
+  }
+
+  if cmd == "wg-status" {
+    ifname = "wg-airsailer"
+    for i in 2..args.size {
+      if args[i].starts_with("--ifname=") { ifname = args[i].slice(9, args[i].size) }
+    }
+    switch WgManager.system().peers_json(ifname) {
+      case js: String { puts(js) }
+      case err: SailError {
+        puts("error: ${err.message()}")
+        exit(1)
+      }
+    }
+    return
+  }
+
+  if cmd == "wg-up" {
+    spec_path = ""
+    for i in 2..args.size {
+      if args[i].starts_with("--spec=") { spec_path = args[i].slice(7, args[i].size) }
+    }
+    if spec_path.size == 0 {
+      puts("error: --spec=PATH is required")
+      exit(1)
+    }
+    raw = switch fs.read(spec_path) {
+      case s: String { s }
+      case err: IoError {
+        puts("error: failed to read '${spec_path}': ${err.message()}")
+        exit(1)
+        return
+      }
+    }
+    spec = switch parse_wg_mesh_json(raw) {
+      case s: WgMeshSpec { s }
+      case err: SailError {
+        puts("error: invalid WireGuard spec in '${spec_path}': ${err.message()}")
+        exit(1)
+        return
+      }
+    }
+    switch WgManager.system().reconcile(spec) {
+      case err: SailError {
+        puts("error: wireguard reconcile failed: ${err.message()}")
+        exit(1)
+      }
+      else {
+        puts("WireGuard interface ${spec.ifname} (${spec.tunnel_ip}/${spec.tunnel_prefix}) reconciled with ${spec.peers.size} peer(s).")
+      }
+    }
+    return
+  }
+
+  if cmd == "join" {
+    cfg_path = ""
+    for i in 2..args.size {
+      if args[i].starts_with("--config=") { cfg_path = args[i].slice(9, args[i].size) }
+    }
+    run_agent_join(args, cfg_path)
+    return
+  }
+
   cfg_path = ""
   for i in 2..args.size {
     a = args[i]
@@ -127,8 +232,10 @@ fn main {
   }
 
   if cmd == "serve" {
-    if cfg.tls_cert_path.size > 0 || cfg.tls_key_path.size > 0 || cfg.tls_ca_path.size > 0 {
-      puts("error: direct TLS paths configured; terminate mTLS via local Nginx on private_ip and bind agent listen_addr to 127.0.0.1:9443")
+    has_any_tls = cfg.tls_cert_path.size > 0 || cfg.tls_key_path.size > 0 || cfg.tls_ca_path.size > 0
+    has_all_tls = cfg.tls_cert_path.size > 0 && cfg.tls_key_path.size > 0 && cfg.tls_ca_path.size > 0
+    if has_any_tls && !has_all_tls {
+      puts("error: partial TLS configuration; set all three of tls_cert_path, tls_key_path, and tls_ca_path for native mTLS, or leave all empty for loopback-only HTTP")
       exit(1)
     }
 
@@ -154,8 +261,8 @@ fn main {
       // Bare IPv6 literal without port (e.g. "::1").
       host = addr
     }
-    if !is_loopback_host(host) {
-      puts("error: refusing to bind plaintext agent on non-loopback host '${host}'; bind 127.0.0.1:9443 and terminate mTLS via local Nginx on private_ip")
+    if !has_all_tls && !is_loopback_host(host) {
+      puts("error: refusing to bind plaintext agent on non-loopback host '${host}'; configure native mTLS (tls_cert_path/tls_key_path/tls_ca_path) or bind 127.0.0.1:9443 behind local Nginx mTLS")
       exit(1)
     }
     if cfg.auth_token.size == 0 {
@@ -174,21 +281,13 @@ fn main {
       else { }
     }
 
-    puts("airsailer-agent listening on ${host}:${port} (node=${cfg.node_id})")
-    srv = switch http.listen(port, host) {
-      case s: http.Server { s }
-      case err: http.HttpError {
-        puts("failed to listen: ${err.message}")
-        exit(1)
-        return
-      }
-    }
     // Scope mutexes by subsystem so slow container creation or fstrim never blocks
     // /v1/health or Nginx/cert/ACME reconciliation across worker threads.
     nginx_gate = Mutex(Int).new(0)
     container_gate = Mutex(Int).new(0)
-    _ = srv.fallback((req: http.Request): http.Response {
-      p = req.path
+    net_gate = Mutex(Int).new(0)
+
+    dispatch = (method: String, p: String, auth: String, body_str: String): http.Response {
       run_req = (): http.Response {
         req_cfg = if cfg_path.size > 0 {
           switch load_agent_config(cfg_path) {
@@ -198,7 +297,7 @@ fn main {
         } else {
           cfg
         }
-        AgentService.new(req_cfg).handle_request(req)
+        AgentService.new(req_cfg).handle_parts(method, p, auth, body_str)
       }
       if p.starts_with("/v1/proxies") || p.starts_with("/v1/certs") || p.starts_with("/v1/acme") {
         return nginx_gate.with((_g): http.Response { run_req() })
@@ -206,7 +305,55 @@ fn main {
       if p.starts_with("/v1/containers") {
         return container_gate.with((_g): http.Response { run_req() })
       }
+      if p.starts_with("/v1/wireguard") || p.starts_with("/v1/firewall") {
+        return net_gate.with((_g): http.Response { run_req() })
+      }
       run_req()
+    }
+
+    if has_all_tls {
+      puts("airsailer-agent listening on https://${host}:${port} (native mTLS, node=${cfg.node_id})")
+      listener = switch tls.listen(port, cfg.tls_cert_path, cfg.tls_key_path, host, cfg.tls_ca_path) {
+        case l: tls.Listener { l }
+        case err: tls.TlsError {
+          puts("failed to start mTLS listener: ${err.message()}")
+          exit(1)
+          return
+        }
+      }
+      defer listener.close()
+      while true {
+        conn = switch listener.accept() {
+          case c: tls.Conn { c }
+          case tls.TlsError { continue }
+        }
+        // Avant std.tls.Conn is single-thread-affine (cannot be moved across spawn), so direct
+        // mTLS serves inline with a tight 30s timeout; for high-concurrency production nodes,
+        // terminate mTLS via local Nginx on private_ip proxying to multi-threaded 127.0.0.1:9443.
+        _ = tls.serve_https_conn(conn, (req: tls.HttpsRequest): tls.HttpsReply {
+          resp = dispatch(req.method, req.path, req.header("authorization") ?? "", req.body_text() ?? "")
+          tls.HttpsReply {
+            status: resp.status,
+            content_type: "application/json",
+            body: resp.body
+          }
+        }, 4194304, 30000)
+        conn.close()
+      }
+      return
+    }
+
+    puts("airsailer-agent listening on http://${host}:${port} (loopback, node=${cfg.node_id})")
+    srv = switch http.listen(port, host) {
+      case s: http.Server { s }
+      case err: http.HttpError {
+        puts("failed to listen: ${err.message}")
+        exit(1)
+        return
+      }
+    }
+    _ = srv.fallback((req: http.Request): http.Response {
+      dispatch(req.method, req.path, req.headers().get("authorization") ?? "", req.body_text() ?? "")
     })
     srv.serve()
     return

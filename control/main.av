@@ -2,16 +2,32 @@
 
 import std.http
 import std.process
+import std.sync { Mutex }
+import std.time
+import std.tls
 import control.agent_client { AgentClient }
 import control.api { ControlApi }
 import control.crypto { ControlError, derive_master_key }
 import control.db { ControlDb, UserRow }
+import control.join_firewall { JoinFirewall }
+import control.join_service {
+  ControlCliFlags,
+  ControlPkiPaths,
+  JoinService,
+  bootstrap_control_pki,
+  dispatch_join_tls_request,
+  parse_control_cli_flags,
+  resolve_effective_mtls_dir,
+  validate_control_serve_flags
+}
+import control.telemetry { poll_all_nodes_once }
 
 fn print_usage {
   puts("airsailer-control — Airsailer multi-node control plane")
   puts("")
   puts("Usage:")
-  puts("  airsailer-control serve [--host=127.0.0.1] [--port=8080] [--db=/var/lib/airsailer/control.db]")
+  puts("  airsailer-control serve [--host=127.0.0.1] [--port=8080] [--db=/var/lib/airsailer/control.db] [--mtls-dir=/var/lib/airsailer/control/pki] [--join-host=HOST] [--join-port=9444] [--join-firewall] [--heartbeat-sec=30]")
+  puts("  airsailer-control backup --db=/var/lib/airsailer/control.db --out=/var/backups/airsailer-control.db")
   puts("  airsailer-control reset-superadmin --email=ADMIN_EMAIL [--password=NEW_PASS | env AIRSAILER_SUPERADMIN_PASSWORD] [--db=/var/lib/airsailer/control.db]")
   puts("")
   puts("Environment:")
@@ -38,19 +54,43 @@ fn main {
   }
   cmd = args[1]
 
-  db_path = "/var/lib/airsailer/control.db"
-  host = "127.0.0.1"
-  port = 8080
-  email = ""
-  password = ""
+  fl = parse_control_cli_flags(args)
+  db_path = fl.db_path
+  host = fl.host
+  port = fl.port
+  mtls_dir = fl.mtls_dir
+  join_host = fl.join_host
+  join_port = fl.join_port
+  join_firewall = fl.join_firewall
+  heartbeat_sec = fl.heartbeat_sec
+  out_path = fl.out_path
+  email = fl.email
+  password = fl.password
 
-  for i in 2..args.size {
-    a = args[i]
-    if a.starts_with("--db=") { db_path = a.slice(5, a.size) }
-    if a.starts_with("--host=") { host = a.slice(7, a.size) }
-    if a.starts_with("--port=") { port = a.slice(7, a.size).to_i() ?? 8080 }
-    if a.starts_with("--email=") { email = a.slice(8, a.size) }
-    if a.starts_with("--password=") { password = a.slice(11, a.size) }
+  if cmd == "backup" {
+    if out_path.size == 0 {
+      puts("error: --out=PATH is required for `airsailer-control backup`")
+      exit(1)
+    }
+    cdb = switch ControlDb.open(db_path, false) {
+      case d: ControlDb { d }
+      case err: ControlError {
+        puts("error: failed to open database '${db_path}': ${err.message()}")
+        exit(1)
+        return
+      }
+    }
+    defer cdb.close()
+    switch cdb.backup_staged_0600(out_path) {
+      case err: ControlError {
+        puts("error: backup failed: ${err.message()}")
+        exit(1)
+      }
+      else {
+        puts("Online SQLite backup created cleanly at '${out_path}' (mode 0600)")
+      }
+    }
+    return
   }
 
   if cmd == "reset-superadmin" {
@@ -100,14 +140,146 @@ fn main {
     }
 
     // Initialize schema once on startup and restrict database file permissions to 0600.
-    switch ControlDb.open(db_path, true) {
-      case d: ControlDb { d.close() }
+    init_db = switch ControlDb.open(db_path, true) {
+      case d: ControlDb { d }
       case err: ControlError {
         puts("failed to initialize database '${db_path}': ${err.message()}")
         exit(1)
+        return
       }
     }
     restrict_db_permissions(db_path)
+
+    // Bootstrap Cluster CA and control-plane mTLS credentials if --mtls-dir or --join-host is set.
+    eff_mtls_dir = resolve_effective_mtls_dir(mtls_dir, join_host, db_path)
+    ca_file = ""
+    ctrl_chain_file = ""
+    ctrl_key_file = ""
+    if eff_mtls_dir.size > 0 {
+      pki = switch bootstrap_control_pki(init_db, key32, eff_mtls_dir, join_host) {
+        case p: ControlPkiPaths { p }
+        case err: ControlError {
+          puts("failed to bootstrap control PKI: ${err.message()}")
+          init_db.close()
+          exit(1)
+          return
+        }
+      }
+      ca_file = pki.ca_file
+      ctrl_chain_file = pki.chain_file
+      ctrl_key_file = pki.key_file
+      puts("Cluster CA ready: sha256:${pki.ca_fingerprint}")
+    }
+
+    join_pub_host = if join_host.size > 0 { join_host } else { "127.0.0.1" }
+    fw_gate = Mutex(Int).new(0)
+
+    // Enforce fail-closed firewall on non-loopback join listeners & validate heartbeat interval.
+    switch validate_control_serve_flags(join_host, join_firewall, heartbeat_sec) {
+      case err: ControlError {
+        puts("error: ${err.message()}")
+        init_db.close()
+        exit(1)
+      }
+      else { }
+    }
+    if join_host.size > 0 && join_firewall {
+      boot_join_svc = JoinService.create(key32, JoinFirewall.system(), join_port, join_pub_host, true, fw_gate)
+      switch boot_join_svc.sync_active_firewall(init_db) {
+        case err: ControlError {
+          puts("error: failed to initialize join firewall default-drop table: ${err.message()}")
+          init_db.close()
+          exit(1)
+        }
+        else { }
+      }
+    }
+    init_db.close()
+
+    // Launch dedicated ephemeral join TLS listener on port 9444 when --join-host is configured.
+    if join_host.size > 0 && ctrl_chain_file.size > 0 && ctrl_key_file.size > 0 {
+      puts("airsailer-control join endpoint starting on https://${join_host}:${join_port} (nftables_whitelist=${join_firewall})")
+      j_db_path = db_path
+      j_key32 = key32
+      j_host = join_host
+      j_port = join_port
+      j_pub = join_pub_host
+      j_fw = join_firewall
+      j_chain = ctrl_chain_file
+      j_key = ctrl_key_file
+      j_gate = fw_gate
+      _ = spawn {
+        switch tls.listen(j_port, j_chain, j_key, j_host) {
+          case j_listener: tls.Listener {
+            defer j_listener.close()
+            j_svc = JoinService.create(j_key32, JoinFirewall.system(), j_port, j_pub, j_fw, j_gate)
+            while true {
+              conn = switch j_listener.accept() {
+                case c: tls.Conn { c }
+                case tls.TlsError { continue }
+              }
+              _ = tls.serve_https_conn(conn, (req: tls.HttpsRequest): tls.HttpsReply {
+                dispatch_join_tls_request(j_db_path, j_svc, j_fw, req)
+              }, 65536, 5000)
+              conn.close()
+            }
+          }
+          case err: tls.TlsError {
+            puts("failed to start join TLS listener on ${j_host}:${j_port}: ${err.message()}")
+          }
+        }
+      }
+    }
+
+    // Periodic reaper expiring stale join tickets and re-syncing `table inet airsailer_join`
+    // so expired IPs never remain whitelisted on port 9444.
+    if join_host.size > 0 && join_firewall {
+      r_db = db_path
+      r_key32 = key32
+      r_port = join_port
+      r_pub = join_pub_host
+      r_gate = fw_gate
+      _ = spawn {
+        r_svc = JoinService.create(r_key32, JoinFirewall.system(), r_port, r_pub, true, r_gate)
+        while true {
+          time.sleep_ms(15000)
+          switch ControlDb.open(r_db, false) {
+            case rdb: ControlDb {
+              _ = r_svc.sync_active_firewall(rdb)
+              rdb.close()
+            }
+            case ControlError { }
+          }
+        }
+      }
+    }
+
+    // Background node heartbeat & LVM thin-pool telemetry poller.
+    if heartbeat_sec > 0 {
+      hb_db = db_path
+      hb_tok = agent_token
+      hb_ca = ca_file
+      hb_crt = ctrl_chain_file
+      hb_key = ctrl_key_file
+      hb_ms = heartbeat_sec * 1000
+      _ = spawn {
+        while true {
+          time.sleep_ms(hb_ms)
+          switch ControlDb.open(hb_db, false) {
+            case hdb: ControlDb {
+              hb_client = if hb_ca.size > 0 && hb_crt.size > 0 && hb_key.size > 0 {
+                AgentClient.mtls_client(hb_ca, hb_crt, hb_key, 5000, 10000)
+              } else {
+                AgentClient.http_client(5000, 10000)
+              }
+              _ = poll_all_nodes_once(hdb, hb_client, hb_tok)
+              hdb.close()
+            }
+            case ControlError { }
+          }
+        }
+      }
+    }
 
     if !is_loopback(host) {
       puts("warning: binding plaintext HTTP control plane on non-loopback host '${host}'; terminate TLS via reverse proxy")
@@ -124,7 +296,13 @@ fn main {
     // Per-request SQLite WAL connections with busy_timeout=5000 + BEGIN IMMEDIATE
     // allow concurrent requests without blocking /health or UI behind slow agent fan-outs.
     _ = srv.fallback((req: http.Request): http.Response {
-      api = ControlApi.new(db_path, key32, agent_token, AgentClient.http_client())
+      client = if ca_file.size > 0 && ctrl_chain_file.size > 0 && ctrl_key_file.size > 0 {
+        AgentClient.mtls_client(ca_file, ctrl_chain_file, ctrl_key_file)
+      } else {
+        AgentClient.http_client()
+      }
+      req_join_svc = JoinService.create(key32, JoinFirewall.system(), join_port, join_pub_host, join_firewall, fw_gate)
+      api = ControlApi.new(db_path, key32, agent_token, client, req_join_svc)
       api.handle(req)
     })
     srv.serve()

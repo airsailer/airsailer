@@ -1,0 +1,343 @@
+// Clean-room MIT WireGuard Netlink manager for airsailer-agent.
+// Talks directly to Linux's in-kernel `wireguard.ko` via `c/avant_wg_netlink.c`
+// (AF_NETLINK + OpenSSL X25519) with zero `wireguard-tools` dependency.
+
+import std.crypto
+import std.json
+import control.agent_client { is_valid_canonical_ip, parse_ipv4_u32, parse_ipv6_bytes }
+import sail_containers { CommandRunner, SailError }
+
+lib wg_c {
+  fun avant_wg_last_error: String
+  fun avant_wg_cleanse_str
+  fun avant_wg_generate_keypair_str: String
+  fun avant_wg_pubkey_from_privkey_str(priv_b64: String): String
+  fun avant_wg_generate_psk_str: String
+  fun avant_wg_create_device(ifname: String): Int32
+  fun avant_wg_delete_device(ifname: String): Int32
+  fun avant_wg_set_device(ifname: String, priv_b64: String, listen_port: Int32, replace_peers: Int32): Int32
+  fun avant_wg_set_peer(
+    ifname: String,
+    pub_b64: String,
+    psk_b64: String,
+    endpoint_ip: String,
+    endpoint_port: Int32,
+    allowed_ips_csv: String,
+    keepalive_sec: Int32
+  ): Int32
+  fun avant_wg_remove_peer(ifname: String, pub_b64: String): Int32
+  fun avant_wg_get_peers_json(ifname: String): String
+}
+
+pub struct WgKeypair {
+  pub private_key: String
+  pub public_key: String
+}
+
+pub struct WgPeerSpec {
+  pub node_id: String
+  pub public_key: String
+  pub preshared_key: String = ""
+  pub endpoint_ip: String
+  pub endpoint_port: Int = 51820
+  pub allowed_ips: Array(String) = []
+  pub keepalive_sec: Int = 25
+}
+
+pub struct WgMeshSpec {
+  pub ifname: String = "wg-airsailer"
+  pub listen_port: Int = 51820
+  pub tunnel_ip: String
+  pub tunnel_prefix: Int = 24
+  pub private_key_b64: String
+  pub peers: Array(WgPeerSpec) = []
+}
+
+// Parses a JSON WireGuard mesh specification shared by `airsailer-agent wg-up`
+// and `POST /v1/wireguard/reconcile`.
+pub fn parse_wg_mesh_json(raw: String): WgMeshSpec | SailError {
+  doc = switch json.Json.parse(raw) {
+    case v: json.Json { v }
+    case err: json.JsonError { return SailError.invalid_config("invalid JSON: ${err.message}") }
+  }
+  peers: Array(WgPeerSpec) = []
+  if p_iter = doc.arr("peers") {
+    for item in p_iter {
+      aips: Array(String) = []
+      if a_iter = item.arr("allowed_ips") {
+        for a in a_iter {
+          if s = a.str() { aips.push(s) }
+        }
+      }
+      peers.push(WgPeerSpec {
+        node_id: item.str("node_id") ?? "",
+        public_key: item.str("public_key") ?? "",
+        preshared_key: item.str("preshared_key") ?? "",
+        endpoint_ip: item.str("endpoint_ip") ?? "",
+        endpoint_port: item.int("endpoint_port") ?? 51820,
+        allowed_ips: aips,
+        keepalive_sec: item.int("keepalive_sec") ?? 25
+      })
+    }
+  }
+  WgMeshSpec {
+    ifname: doc.str("ifname") ?? "wg-airsailer",
+    listen_port: doc.int("listen_port") ?? 51820,
+    tunnel_ip: doc.str("tunnel_ip") ?? "",
+    tunnel_prefix: doc.int("tunnel_prefix") ?? 24,
+    private_key_b64: doc.str("private_key_b64") ?? "",
+    peers: peers
+  }
+}
+
+fn c_last_wg_error(fallback: String): String {
+  s = wg_c.avant_wg_last_error()
+  if s.size > 0 { s } else { fallback }
+}
+
+pub fn is_valid_wg_ifname(name: String): Bool {
+  bs = name.bytes
+  if bs.size == 0 || bs.size > 15 { return false }
+  if bs[0] == 45 { return false }
+  for i in 0..bs.size {
+    b = bs[i]
+    ok = (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 45 || b == 95
+    if !ok { return false }
+  }
+  true
+}
+
+fn is_strict_digits(s: String): Bool {
+  bs = s.bytes
+  if bs.size == 0 { return false }
+  if bs.size > 1 && bs[0] == 48 { return false }
+  for i in 0..bs.size {
+    if bs[i] < 48 || bs[i] > 57 { return false }
+  }
+  true
+}
+
+pub fn is_valid_wg_cidr(cidr: String): Bool {
+  if cidr.strip() != cidr { return false }
+  parts = cidr.split("/")
+  if parts.size != 2 || !is_strict_digits(parts[1]) { return false }
+  pfx = parts[1].to_i() ?? -1
+  if _ = parse_ipv4_u32(parts[0]) {
+    return pfx >= 0 && pfx <= 32
+  }
+  if _ = parse_ipv6_bytes(parts[0]) {
+    return pfx >= 0 && pfx <= 128
+  }
+  false
+}
+
+pub fn is_valid_wg_key_b64(k: String): Bool {
+  bs = k.bytes
+  if bs.size != 44 || bs[43] != 61 { return false }
+  if k == "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" { return false }
+  if !"AEIMQUYcgkosw048".contains(k.slice(42, 43)) { return false }
+  for i in 0..43 {
+    b = bs[i]
+    ok = (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 43 || b == 47
+    if !ok { return false }
+  }
+  true
+}
+
+pub fn wg_generate_keypair: WgKeypair | SailError {
+  // Touch std.crypto so the linker always pulls in -lcrypto for X25519 keygen.
+  _ = crypto.constant_time_eq("a".bytes, "a".bytes)
+  pair = wg_c.avant_wg_generate_keypair_str()
+  wg_c.avant_wg_cleanse_str()
+  sep = switch pair.index_of("|") {
+    case idx: Int { idx }
+    case nil { return SailError.storage(c_last_wg_error("wg_generate_keypair failed")) }
+  }
+  WgKeypair {
+    private_key: pair.slice(0, sep),
+    public_key: pair.slice(sep + 1, pair.size)
+  }
+}
+
+pub fn wg_pubkey_from_privkey(priv_b64: String): String | SailError {
+  _ = crypto.constant_time_eq("a".bytes, "a".bytes)
+  if !is_valid_wg_key_b64(priv_b64) {
+    return SailError.invalid_config("invalid base64 WireGuard private key")
+  }
+  pub_k = wg_c.avant_wg_pubkey_from_privkey_str(priv_b64)
+  wg_c.avant_wg_cleanse_str()
+  if pub_k.size == 0 {
+    return SailError.storage(c_last_wg_error("wg_pubkey_from_privkey failed"))
+  }
+  pub_k
+}
+
+pub fn wg_generate_psk: String | SailError {
+  _ = crypto.constant_time_eq("a".bytes, "a".bytes)
+  psk = wg_c.avant_wg_generate_psk_str()
+  wg_c.avant_wg_cleanse_str()
+  if psk.size == 0 {
+    return SailError.storage(c_last_wg_error("wg_generate_psk failed"))
+  }
+  psk
+}
+
+pub struct WgNetlinkOps {
+  pub create_device: fn(String): Int
+  pub set_device: fn(String, String, Int, Int): Int
+  pub set_peer: fn(String, String, String, String, Int, String, Int): Int
+  pub get_peers_json: fn(String): String
+  pub delete_device: fn(String): Int
+
+  pub fn self.kernel: WgNetlinkOps {
+    WgNetlinkOps {
+      create_device: (ifname: String): Int { wg_c.avant_wg_create_device(ifname).to_i() },
+      set_device: (ifname: String, priv: String, port: Int, replace: Int): Int {
+        wg_c.avant_wg_set_device(ifname, priv, port.to_i32(), replace.to_i32()).to_i()
+      },
+      set_peer: (ifname: String, pubk: String, psk: String, ep_ip: String, ep_port: Int, csv: String, ka: Int): Int {
+        wg_c.avant_wg_set_peer(ifname, pubk, psk, ep_ip, ep_port.to_i32(), csv, ka.to_i32()).to_i()
+      },
+      get_peers_json: (ifname: String): String { wg_c.avant_wg_get_peers_json(ifname) },
+      delete_device: (ifname: String): Int { wg_c.avant_wg_delete_device(ifname).to_i() }
+    }
+  }
+}
+
+pub class WgManager {
+  runner: CommandRunner
+  ops: WgNetlinkOps
+
+  pub fn self.system: WgManager {
+    WgManager.new(CommandRunner.system(), WgNetlinkOps.kernel())
+  }
+
+  pub fn self.with_runner(r: CommandRunner): WgManager {
+    WgManager.new(r, WgNetlinkOps.kernel())
+  }
+
+  pub fn self.with_ops(r: CommandRunner, ops: WgNetlinkOps): WgManager {
+    WgManager.new(r, ops)
+  }
+
+  fn initialize(self.runner, self.ops) {
+  }
+
+  pub fn validate_mesh_spec(spec: WgMeshSpec): Void | SailError {
+    if !is_valid_wg_ifname(spec.ifname) {
+      return SailError.invalid_config("invalid WireGuard interface name '${spec.ifname}'")
+    }
+    if spec.listen_port < 1 || spec.listen_port > 65535 {
+      return SailError.invalid_config("invalid WireGuard listen_port ${spec.listen_port}")
+    }
+    if spec.tunnel_ip.strip() != spec.tunnel_ip || !is_valid_canonical_ip(spec.tunnel_ip) {
+      return SailError.invalid_config("invalid WireGuard tunnel_ip '${spec.tunnel_ip}'")
+    }
+    max_pfx = if spec.tunnel_ip.contains(":") { 128 } else { 32 }
+    if spec.tunnel_prefix < 8 || spec.tunnel_prefix > max_pfx {
+      return SailError.invalid_config("invalid WireGuard tunnel_prefix ${spec.tunnel_prefix}")
+    }
+    if !is_valid_wg_key_b64(spec.private_key_b64) {
+      return SailError.invalid_config("invalid WireGuard private_key_b64")
+    }
+    for p in spec.peers {
+      if !is_valid_wg_key_b64(p.public_key) {
+        return SailError.invalid_config("invalid peer public_key for node '${p.node_id}'")
+      }
+      if p.preshared_key.size > 0 && !is_valid_wg_key_b64(p.preshared_key) {
+        return SailError.invalid_config("invalid peer preshared_key for node '${p.node_id}'")
+      }
+      if p.endpoint_ip.size > 0 && (p.endpoint_ip.strip() != p.endpoint_ip || !is_valid_canonical_ip(p.endpoint_ip)) {
+        return SailError.invalid_config("invalid peer endpoint_ip '${p.endpoint_ip}'")
+      }
+      if p.endpoint_port < 0 || p.endpoint_port > 65535 {
+        return SailError.invalid_config("invalid peer endpoint_port ${p.endpoint_port}")
+      }
+      if p.keepalive_sec < 0 || p.keepalive_sec > 65535 {
+        return SailError.invalid_config("invalid peer keepalive_sec ${p.keepalive_sec}")
+      }
+      for cidr in p.allowed_ips {
+        if !is_valid_wg_cidr(cidr) {
+          return SailError.invalid_config("invalid peer allowed_ip CIDR '${cidr}'")
+        }
+      }
+    }
+  }
+
+  // Reconciles the kernel WireGuard interface, peers, tunnel IP, link UP, and peer subnet routes.
+  pub fn reconcile(spec: WgMeshSpec): Void | SailError {
+    self.validate_mesh_spec(spec)?
+    _ = self.runner.run("modprobe", ["wireguard"])
+
+    if (self.ops.create_device)(spec.ifname) != 0 {
+      return SailError.storage(c_last_wg_error("failed to create WireGuard device '${spec.ifname}'"))
+    }
+    if (self.ops.set_device)(spec.ifname, spec.private_key_b64, spec.listen_port, 1) != 0 {
+      return SailError.storage(c_last_wg_error("failed to configure WireGuard device '${spec.ifname}'"))
+    }
+
+    for p in spec.peers {
+      csv = p.allowed_ips.join(",")
+      if (self.ops.set_peer)(
+        spec.ifname,
+        p.public_key,
+        p.preshared_key,
+        p.endpoint_ip,
+        p.endpoint_port,
+        csv,
+        p.keepalive_sec
+      ) != 0 {
+        return SailError.storage(c_last_wg_error("failed to configure WireGuard peer '${p.node_id}'"))
+      }
+    }
+
+    // Assign tunnel IP, bring interface UP, and ensure routes exist for all peer allowed_ips.
+    addr_args = if spec.tunnel_ip.contains(":") {
+      ["-6", "addr", "replace", "${spec.tunnel_ip}/${spec.tunnel_prefix}", "dev", spec.ifname]
+    } else {
+      ["addr", "replace", "${spec.tunnel_ip}/${spec.tunnel_prefix}", "dev", spec.ifname]
+    }
+    addr_out = self.runner.run("ip", addr_args)?
+    if addr_out.status != 0 {
+      return SailError.storage("ip addr replace failed on ${spec.ifname}: ${addr_out.stderr.strip()}")
+    }
+    up = self.runner.run("ip", ["link", "set", "up", "dev", spec.ifname])?
+    if up.status != 0 {
+      return SailError.storage("ip link set up dev ${spec.ifname} failed: ${up.stderr.strip()}")
+    }
+    for p in spec.peers {
+      for cidr in p.allowed_ips {
+        rt_args = if cidr.contains(":") {
+          ["-6", "route", "replace", cidr, "dev", spec.ifname]
+        } else {
+          ["route", "replace", cidr, "dev", spec.ifname]
+        }
+        rt_out = self.runner.run("ip", rt_args)?
+        if rt_out.status != 0 {
+          return SailError.storage("ip route replace ${cidr} dev ${spec.ifname} failed: ${rt_out.stderr.strip()}")
+        }
+      }
+    }
+  }
+
+  // Reads live peer handshake timestamps and RX/TX byte counters directly from kernel Netlink.
+  pub fn peers_json(ifname: String = "wg-airsailer"): String | SailError {
+    if !is_valid_wg_ifname(ifname) {
+      return SailError.invalid_config("invalid WireGuard interface name '${ifname}'")
+    }
+    out = (self.ops.get_peers_json)(ifname)
+    if out.size == 0 {
+      return SailError.storage(c_last_wg_error("failed to read WireGuard peers for '${ifname}'"))
+    }
+    out
+  }
+
+  pub fn teardown(ifname: String = "wg-airsailer"): Void | SailError {
+    if !is_valid_wg_ifname(ifname) {
+      return SailError.invalid_config("invalid WireGuard interface name '${ifname}'")
+    }
+    if (self.ops.delete_device)(ifname) != 0 {
+      return SailError.storage(c_last_wg_error("failed to delete WireGuard device '${ifname}'"))
+    }
+  }
+}

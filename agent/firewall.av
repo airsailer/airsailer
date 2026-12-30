@@ -1,0 +1,139 @@
+// Isolated nftables firewall manager for airsailer-agent:
+// 1. `table inet airsailer_wg` — allows WireGuard UDP port on input.
+// 2. `table inet airsailer_isolation` — enforces per-project container traffic isolation
+//    across both single-host and multi-node WireGuard mesh networks without touching
+//    any sysadmin-owned firewall or SSH rules.
+
+import std.fs
+import control.agent_client { is_valid_ipv4_cidr, parse_ipv4_u32 }
+import control.cluster_ca { write_secret_file_0600 }
+import control.crypto { ControlError, random_token_hex }
+import sail_containers { CommandRunner, SailError }
+
+pub struct ProjectNetPolicy {
+  pub project_id: String
+  pub container_ips: Array(String) = []
+  pub linked_ips: Array(String) = []
+}
+
+pub class AgentFirewall {
+  runner: CommandRunner
+
+  pub fn self.system: AgentFirewall {
+    AgentFirewall.new(CommandRunner.system())
+  }
+
+  pub fn self.with_runner(r: CommandRunner): AgentFirewall {
+    AgentFirewall.new(r)
+  }
+
+  fn initialize(self.runner) {
+  }
+
+  // Renders `table inet airsailer_wg` recording an explicit WireGuard UDP accept rule.
+  // Note: nftables evaluates all base chains; on hosts running a separate default-drop
+  // host firewall (e.g. ufw/firewalld), the sysadmin must also permit UDP `wg_port`.
+  pub fn self.render_wg_ruleset(wg_port: Int): String | SailError {
+    if wg_port < 1 || wg_port > 65535 {
+      return SailError.invalid_config("invalid WireGuard UDP port ${wg_port}")
+    }
+    "table inet airsailer_wg {\n  chain input {\n    type filter hook input priority filter - 10; policy accept;\n    udp dport ${wg_port} accept\n  }\n}\n"
+  }
+
+  // Renders `table inet airsailer_isolation` allowing same-project (and explicitly linked-project)
+  // container-to-container traffic while dropping unauthorized cross-project traffic within
+  // `cluster_container_cidr` (e.g. `10.100.0.0/16`).
+  pub fn self.render_isolation_ruleset(
+    cluster_container_cidr: String,
+    policies: Array(ProjectNetPolicy)
+  ): String | SailError {
+    cidr = cluster_container_cidr.strip()
+    if !is_valid_ipv4_cidr(cidr) {
+      return SailError.invalid_config("invalid cluster_container_cidr '${cidr}'")
+    }
+
+    buf = Buf.new()
+    buf.push_str("table inet airsailer_isolation {\n")
+    buf.push_str("  chain forward {\n")
+    buf.push_str("    type filter hook forward priority filter - 10; policy accept;\n")
+    buf.push_str("    ct state established,related accept\n")
+
+    for pol in policies {
+      valid_own: Array(String) = []
+      seen_own = Hash(String, Bool).new()
+      for raw in pol.container_ips {
+        ip = raw.strip()
+        if ip.size == 0 || seen_own.has(ip) { continue }
+        if _ = parse_ipv4_u32(ip) {
+          seen_own[ip] = true
+          valid_own.push(ip)
+        } else {
+          return SailError.invalid_config("invalid container IP '${ip}' in project '${pol.project_id}'")
+        }
+      }
+      if valid_own.size == 0 { continue }
+
+      valid_dst: Array(String) = []
+      seen_dst = Hash(String, Bool).new()
+      for ip in valid_own {
+        seen_dst[ip] = true
+        valid_dst.push(ip)
+      }
+      for raw in pol.linked_ips {
+        ip = raw.strip()
+        if ip.size == 0 || seen_dst.has(ip) { continue }
+        if _ = parse_ipv4_u32(ip) {
+          seen_dst[ip] = true
+          valid_dst.push(ip)
+        } else {
+          return SailError.invalid_config("invalid linked IP '${ip}' in project '${pol.project_id}'")
+        }
+      }
+
+      src_set = valid_own.join(", ")
+      dst_set = valid_dst.join(", ")
+      buf.push_str("    ip saddr { ${src_set} } ip daddr { ${dst_set} } accept\n")
+    }
+
+    buf.push_str("    ip saddr ${cidr} ip daddr ${cidr} drop\n")
+    // Also isolate IPv6 ULA container-to-container forwarding by default.
+    buf.push_str("    ip6 saddr fd00::/8 ip6 daddr fd00::/8 drop\n")
+    buf.push_str("  }\n")
+    buf.push_str("}\n")
+    buf.to_s()
+  }
+
+  fn write_private_nft(prefix: String, full: String): String | SailError {
+    dir = "/tmp/${prefix}-${random_token_hex(8)}"
+    path = "${dir}/rules.nft"
+    switch write_secret_file_0600(dir, path, full) {
+      case err: ControlError { return SailError.storage("failed to write private nft ruleset: ${err.message()}") }
+      else { }
+    }
+    dir
+  }
+
+  pub fn apply_wg_port(wg_port: Int): Void | SailError {
+    rs = AgentFirewall.render_wg_ruleset(wg_port)?
+    full = "table inet airsailer_wg\nflush table inet airsailer_wg\n${rs}"
+    dir = self.write_private_nft("airsailer-wg-nft", full)?
+    defer { _ = fs.remove_dir_all(dir) }
+    res = self.runner.run("nft", ["-f", "${dir}/rules.nft"])?
+    if res.status != 0 {
+      return SailError.storage("nft apply airsailer_wg failed: ${res.stderr.strip()}")
+    }
+  }
+
+  pub fn apply_isolation(cluster_container_cidr: String, policies: Array(ProjectNetPolicy)): Void | SailError {
+    rs = AgentFirewall.render_isolation_ruleset(cluster_container_cidr, policies)?
+    full = "table inet airsailer_isolation\nflush table inet airsailer_isolation\n${rs}"
+    dir = self.write_private_nft("airsailer-iso-nft", full)?
+    defer { _ = fs.remove_dir_all(dir) }
+    res = self.runner.run("nft", ["-f", "${dir}/rules.nft"])?
+    if res.status != 0 {
+      return SailError.storage("nft apply airsailer_isolation failed: ${res.stderr.strip()}")
+    }
+    // Best-effort conntrack flush for container CIDR so revoked cross-project TCP links terminate promptly.
+    _ = self.runner.run("conntrack", ["-D", "-s", cluster_container_cidr.strip()])
+  }
+}

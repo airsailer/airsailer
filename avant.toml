@@ -1,12 +1,15 @@
 [package]
 name = "airsailer"
-version = "0.1.0"
+version = "0.2.0"
 
 [dependencies]
 sail_containers = { git = "https://github.com/airsailer/sail-containers.git", tag = "v0.3.0" }
 
 [link]
 sail_containers = "source"
+
+[c]
+sources = ["c/avant_wg_netlink.c"]
 
 [coverage]
 include = ["agent", "control"]

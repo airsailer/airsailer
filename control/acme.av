@@ -5,10 +5,245 @@
 
 import std.http
 import std.json
+import std.time
 import control.agent_client { AgentClient, AgentHttpReply }
-import control.crypto { ControlError }
-import control.db { NodeRow }
-import control.tls_engine { is_valid_cert_domain }
+import control.crypto { ControlError, decrypt_secret }
+import control.db { CertificateRow, ControlDb, NodeRow, ProxyRow }
+import control.tls_engine { CertBundle, is_valid_cert_domain, select_http01_target_nodes }
+
+// Pluggable DNS-01 provider abstraction (supports Cloudflare today, and future
+// Airsailer-managed NSD/Knot or pure-Avant DNS providers without changing ACME logic).
+pub struct DnsProvider {
+  pub create_txt: fn(String, String): String | ControlError
+  pub delete_txt: fn(String): Void | ControlError
+}
+
+pub struct RenewalSummary {
+  pub checked: Int
+  pub renewed: Int
+  pub failed: Int
+}
+
+// Executes a DNS-01 challenge via any DnsProvider, guaranteeing TXT record cleanup
+// even when `validate_fn()` fails.
+pub fn orchestrate_dns01_challenge(
+  provider: DnsProvider,
+  domain: String,
+  txt_value: String,
+  validate_fn: fn(): Void | ControlError
+): Void | ControlError {
+  if !is_valid_cert_domain(domain) {
+    return ControlError.new_err("invalid domain '${domain}' for DNS-01")
+  }
+  if txt_value.strip().size == 0 {
+    return ControlError.new_err("DNS-01 txt_value must not be empty")
+  }
+  rec_id = (provider.create_txt)(domain, txt_value)?
+  val_res = validate_fn()
+  _ = (provider.delete_txt)(rec_id)
+  val_res
+}
+
+fn lower_ascii(s: String): String {
+  buf = Buf.new()
+  bs = s.bytes
+  for i in 0..bs.size {
+    b = bs[i]
+    if b >= 65 && b <= 90 { buf.push_byte(b + 32) } else { buf.push_byte(b) }
+  }
+  buf.to_s()
+}
+
+fn proxy_domain_matches(proxy_dom: String, target_dom: String): Bool {
+  if proxy_dom == target_dom { return true }
+  if proxy_dom.starts_with("*.") {
+    base = proxy_dom.slice(2, proxy_dom.size)
+    suf = ".${base}"
+    if target_dom.ends_with(suf) && target_dom.size > suf.size {
+      label = target_dom.slice(0, target_dom.size - suf.size)
+      if !label.contains(".") { return true }
+    }
+  }
+  false
+}
+
+// Resolves ONLY the active (non-revoked) nodes hosting HTTP proxies for `domain`,
+// ensuring `.well-known/acme-challenge/` files are never pushed to unrelated cluster nodes.
+pub fn select_domain_target_nodes(cdb: ControlDb, domain: String): Array(NodeRow) | ControlError {
+  target_d = lower_ascii(domain.strip())
+  if target_d.size == 0 {
+    return ControlError.new_err("domain is required")
+  }
+  proxies = cdb.list_proxies("")?
+  backend_node_ids: Array(String) = []
+  for prx in proxies {
+    if prx.kind != "http" { continue }
+    matches = false
+    if ddoc = json.Json.parse(prx.domains_json) {
+      if diter = ddoc.arr() {
+        for dv in diter {
+          if ds = dv.str() {
+            if proxy_domain_matches(lower_ascii(ds.strip()), target_d) {
+              matches = true
+              break
+            }
+          }
+        }
+      }
+    }
+    if !matches { continue }
+    if bdoc = json.Json.parse(prx.backends_json) {
+      if biter = bdoc.arr() {
+        for bv in biter {
+          if nid = bv.str("node_id") {
+            backend_node_ids.push(nid)
+          }
+        }
+      }
+    }
+  }
+  wanted_ids = select_http01_target_nodes(backend_node_ids)
+  wanted = Hash(String, Bool).new()
+  for wid in wanted_ids { wanted[wid] = true }
+
+  active_nodes = cdb.list_active_nodes()?
+  out: Array(NodeRow) = []
+  for n in active_nodes {
+    if wanted.has(n.id) && n.agent_url.size > 0 {
+      out.push(n)
+    }
+  }
+  out
+}
+
+// Returns true when an ACME or internal certificate is within `renew_before_days` of expiry.
+pub fn cert_needs_renewal(cert: CertificateRow, now_ms: Int = 0, renew_before_days: Int = 30): Bool {
+  if cert.mode == "cloudflare_origin" {
+    return false
+  }
+  if cert.expires_at <= 0 {
+    return false
+  }
+  days = if renew_before_days < 0 { 0 } else if renew_before_days > 3650 { 3650 } else { renew_before_days }
+  ts = if now_ms > 0 { now_ms } else { time.now().unix_ms() }
+  window_ms = days * 86400 * 1000
+  cert.expires_at <= ts || (cert.expires_at - ts) <= window_ms
+}
+
+// Renews all expiring certificates, updates SQLite, and fans out the renewed certs to active nodes.
+// On partial fanout failure, restores the previous certificate bundle on succeeded nodes and SQLite.
+pub fn renew_expiring_certificates(
+  cdb: ControlDb,
+  enc_key32: Bytes,
+  agent: AgentClient,
+  agent_token: String,
+  renew_fn: fn(CertificateRow, Array(NodeRow)): CertBundle | ControlError,
+  new_validity_days: Int = 90,
+  renew_before_days: Int = 30,
+  now_ms: Int = 0
+): RenewalSummary | ControlError {
+  if new_validity_days < 1 || new_validity_days > 3650 {
+    return ControlError.new_err("new_validity_days must be between 1 and 3650")
+  }
+  if renew_before_days < 0 || renew_before_days > 3650 {
+    return ControlError.new_err("renew_before_days must be between 0 and 3650")
+  }
+  certs = cdb.list_all_certificates()?
+  active_nodes = cdb.list_active_nodes()?
+  sync_nodes: Array(NodeRow) = []
+  for n in active_nodes {
+    if n.agent_url.size > 0 { sync_nodes.push(n) }
+  }
+  ts = if now_ms > 0 { now_ms } else { time.now().unix_ms() }
+
+  checked = 0
+  renewed = 0
+  failed = 0
+  for c in certs {
+    if !cert_needs_renewal(c, ts, renew_before_days) { continue }
+    checked = checked + 1
+
+    // Resolve targeted nodes for HTTP-01 across ALL SAN domains (never falling back to all cluster nodes).
+    target_nodes: Array(NodeRow) = if c.mode == "acme_http01" {
+      seen_nid = Hash(String, Bool).new()
+      matched: Array(NodeRow) = []
+      if ddoc = json.Json.parse(c.domains_json) {
+        if diter = ddoc.arr() {
+          for dv in diter {
+            if ds = dv.str() {
+              if ds.strip().size > 0 {
+                switch select_domain_target_nodes(cdb, ds) {
+                  case xs: Array(NodeRow) {
+                    for nd in xs {
+                      if !seen_nid.has(nd.id) {
+                        seen_nid[nd.id] = true
+                        matched.push(nd)
+                      }
+                    }
+                  }
+                  case ControlError { }
+                }
+              }
+            }
+          }
+        }
+      }
+      matched
+    } else {
+      sync_nodes
+    }
+
+    bundle = switch renew_fn(c, target_nodes) {
+      case b: CertBundle { b }
+      case ControlError {
+        failed = failed + 1
+        continue
+      }
+    }
+
+    next_exp = ts + new_validity_days * 86400 * 1000
+    switch cdb.update_certificate_bundle(c.id, bundle.fullchain_pem, bundle.privkey_enc, next_exp) {
+      case err: ControlError {
+        _ = err
+        failed = failed + 1
+        continue
+      }
+      else { }
+    }
+    if sync_nodes.size > 0 {
+      prev_privkey_pem = if c.privkey_enc.size > 0 {
+        switch decrypt_secret(enc_key32, c.privkey_enc, "cert:${c.project_id}") {
+          case s: String { s }
+          case ControlError { "" }
+        }
+      } else {
+        ""
+      }
+      switch agent.fanout_sync_certificate(
+        sync_nodes,
+        c.id,
+        bundle.fullchain_pem,
+        bundle.privkey_pem,
+        agent_token,
+        c.fullchain_pem,
+        prev_privkey_pem
+      ) {
+        case err: ControlError {
+          _ = err
+          // Roll back DB to previous certificate bundle on fanout failure.
+          _ = cdb.update_certificate_bundle(c.id, c.fullchain_pem, c.privkey_enc, c.expires_at)
+          failed = failed + 1
+          continue
+        }
+        else { }
+      }
+    }
+    _ = cdb.record_audit("system", "cert.renew", "${c.id}:${c.name}")
+    renewed = renewed + 1
+  }
+
+  RenewalSummary { checked: checked, renewed: renewed, failed: failed }
+}
 
 // Pushes an HTTP-01 challenge ONLY to `target_nodes`, invokes `validate_fn()`,
 // and guarantees cleanup on every node that received the challenge (even on error).
@@ -117,6 +352,17 @@ pub class CloudflareDnsClient {
       }
     }
     ControlError.new_err("Cloudflare create TXT response missing result.id")
+  }
+
+  pub fn as_provider: DnsProvider {
+    DnsProvider {
+      create_txt: (domain: String, txt_value: String): String | ControlError {
+        self.create_acme_txt(domain, txt_value)
+      },
+      delete_txt: (record_id: String): Void | ControlError {
+        self.delete_acme_txt(record_id)
+      }
+    }
   }
 
   pub fn delete_acme_txt(record_id: String): Void | ControlError {

@@ -14,15 +14,24 @@ Multi-node LXC cloud orchestrator (IaaS-first, PaaS-ready) written in [Avant](ht
 airsailer-agent setup --mode=local
 airsailer-agent setup --mode=production --vg=vg --thinpool=airsailer --10g
 
-# Start node agent
+# Join a node to a cluster (zero-trust ephemeral IP-whitelisted join + CA SHA-256 pinning)
+airsailer-agent join --control=https://<control-ip>:9444 --token=<join-token> --ca-sha256=<ca-fp>
+
+# WireGuard mesh management via clean-room MIT Linux Netlink wrapper (zero wireguard-tools dependency)
+airsailer-agent wg-keygen
+airsailer-agent wg-up --spec=/etc/airsailer/wg-mesh.json
+airsailer-agent wg-status --ifname=wg-airsailer
+
+# Start node agent (loopback HTTP or native mTLS on port 9443 when tls_cert_path/tls_key_path/tls_ca_path are configured)
 airsailer-agent serve --config=/etc/airsailer/agent.json
 
 # Run safe fstrim across running containers
 airsailer-agent trim --config=/etc/airsailer/agent.json
 
-# Control plane & super-admin contingency recovery
+# Control plane, online SQLite backup, & super-admin contingency recovery
 airsailer-control reset-superadmin --email=admin@example.com --password=ChangeMe123!
-airsailer-control serve --host=127.0.0.1 --port=8080 --db=/var/lib/airsailer/control.db
+airsailer-control backup --db=/var/lib/airsailer/control.db --out=/var/backups/airsailer-control.db
+airsailer-control serve --host=127.0.0.1 --port=8080 --db=/var/lib/airsailer/control.db --mtls-dir=/var/lib/airsailer/control/pki --join-host=<control-ip> --join-port=9444 --join-firewall --heartbeat-sec=30
 ```
 
 ## Testing

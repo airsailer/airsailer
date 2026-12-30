@@ -1,0 +1,101 @@
+// Ephemeral nftables IP whitelist for the dedicated cluster join port (default 9444).
+// Owns ONLY the isolated table `inet airsailer_join` so host firewall and SSH rules
+// are never modified or clobbered.
+
+import std.fs
+import std.process
+import control.agent_client { parse_ipv4_u32, parse_ipv6_bytes }
+import control.cluster_ca { write_secret_file_0600 }
+import control.crypto { ControlError, random_token_hex }
+
+pub struct NftExecResult {
+  pub status: Int
+  pub stderr: String
+}
+
+pub class JoinFirewall {
+  runner: fn(String, Array(String)): NftExecResult
+
+  pub fn self.system: JoinFirewall {
+    JoinFirewall.new((cmd: String, args: Array(String)): NftExecResult {
+      switch process.output(cmd, args) {
+        case o: process.Output { NftExecResult { status: o.status, stderr: o.stderr } }
+        case err: ProcessError { NftExecResult { status: 1, stderr: err.message() } }
+      }
+    })
+  }
+
+  pub fn self.with_runner(r: fn(String, Array(String)): NftExecResult): JoinFirewall {
+    JoinFirewall.new(r)
+  }
+
+  fn initialize(self.runner) {
+  }
+
+  // Builds the canonical nftables script for `table inet airsailer_join` allowing ONLY
+  // `allowed_ips` on `join_port` and dropping all other traffic to `join_port`.
+  // When `allowed_ips` is empty, keeps the default-drop rule active so port `join_port`
+  // stays completely closed whenever no join ticket is pending.
+  pub fn self.render_ruleset(join_port: Int, allowed_ips: Array(String)): String | ControlError {
+    if join_port < 1 || join_port > 65535 {
+      return ControlError.new_err("invalid join_port ${join_port}")
+    }
+    v4s: Array(String) = []
+    v6s: Array(String) = []
+    seen = Hash(String, Bool).new()
+
+    for raw in allowed_ips {
+      ip = raw.strip()
+      if ip.size == 0 { continue }
+      if seen.has(ip) { continue }
+      if _ = parse_ipv4_u32(ip) {
+        seen[ip] = true
+        v4s.push(ip)
+      } else if _ = parse_ipv6_bytes(ip) {
+        seen[ip] = true
+        v6s.push(ip)
+      } else {
+        return ControlError.new_err("invalid IP literal '${ip}' for join firewall whitelist")
+      }
+    }
+
+    buf = Buf.new()
+    buf.push_str("table inet airsailer_join {\n")
+    buf.push_str("  chain input {\n")
+    buf.push_str("    type filter hook input priority filter - 10; policy accept;\n")
+    for ip in v4s {
+      buf.push_str("    ip saddr ${ip} tcp dport ${join_port} accept\n")
+    }
+    for ip in v6s {
+      buf.push_str("    ip6 saddr ${ip} tcp dport ${join_port} accept\n")
+    }
+    buf.push_str("    tcp dport ${join_port} drop\n")
+    buf.push_str("  }\n")
+    buf.push_str("}\n")
+    buf.to_s()
+  }
+
+  // Synchronizes `table inet airsailer_join` atomically with the currently active pending join IPs.
+  // When `allowed_ips` is empty, keeps `tcp dport <join_port> drop` enforced so port 9444 is never exposed.
+  pub fn sync_allowed_ips(join_port: Int, allowed_ips: Array(String)): Void | ControlError {
+    ruleset = JoinFirewall.render_ruleset(join_port, allowed_ips)?
+    full = "table inet airsailer_join\nflush table inet airsailer_join\n${ruleset}"
+    dir = "/tmp/airsailer-join-nft-${random_token_hex(8)}"
+    path = "${dir}/rules.nft"
+    write_secret_file_0600(dir, path, full)?
+    defer { _ = fs.remove_dir_all(dir) }
+
+    res = (self.runner)("nft", ["-f", path])
+    if res.status != 0 {
+      return ControlError.new_err("nft apply failed: ${res.stderr.strip()}")
+    }
+  }
+
+  // Explicitly removes `table inet airsailer_join` on graceful shutdown.
+  pub fn teardown: Void | ControlError {
+    res = (self.runner)("nft", ["delete", "table", "inet", "airsailer_join"])
+    if res.status != 0 && !res.stderr.contains("No such file or directory") {
+      return ControlError.new_err("nft delete table failed: ${res.stderr.strip()}")
+    }
+  }
+}

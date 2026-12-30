@@ -1,0 +1,385 @@
+import control.agent_client { AgentClient, AgentHttpReply }
+import control.api { ControlApi }
+import control.crypto { ControlError, base32_decode, totp_code }
+import control.db { ControlDb, UserRow }
+import std.fs
+import std.http
+import std.json
+import std.testing
+import std.time
+
+fn make_req(method: String, path: String, body: String = "", token: String = ""): http.Request {
+  hs: Array(http.Header) = []
+  if token.size > 0 {
+    hs.push(http.Header { name: "Authorization", value: "Bearer ${token}" })
+  }
+  http.Request.build(method, path, hs, body.bytes)
+}
+
+fn main {
+  t = testing.Test.new()
+
+  t.test("full control API surface: health, users, projects, nodes, containers lifecycle, proxies, certs, logout, RBAC", () {
+    db_path = "/tmp/airsailer-api-full-${now_ms()}.db"
+    cdb = switch ControlDb.open(db_path) {
+      case d: ControlDb { d }
+      case err: ControlError {
+        t.fail(err.message())
+        return nil
+      }
+    }
+    _ = cdb.reset_superadmin("admin@example.com", "Sup3rSecr3t!")
+    cdb.close()
+
+    fake_agent = AgentClient.new((_m, _u, _b, _t) {
+      AgentHttpReply { status: 200, body: "{\"ok\":true}" }
+    })
+    key32 = "0123456789abcdef0123456789abcdef".bytes
+    api = ControlApi.new(db_path, key32, "tok-1", fake_agent)
+
+    // Health + 404
+    t.check_eq(api.handle(make_req("GET", "/api/v1/health")).status, 200, "GET /api/v1/health 200")
+
+    // Login as super_admin
+    r_login = api.handle(make_req("POST", "/api/v1/auth/login", "{\"email\":\"admin@example.com\",\"password\":\"Sup3rSecr3t!\"}"))
+    tok = switch json.Json.parse(r_login.body_text() ?? "") {
+      case v: json.Json { v.str("token") ?? "" }
+      case json.JsonError { "" }
+    }
+    t.check_eq(api.handle(make_req("GET", "/api/v1/auth/me", "", tok)).status, 200, "GET /api/v1/auth/me 200")
+    t.check_eq(api.handle(make_req("GET", "/api/v1/nope", "", tok)).status, 404, "unknown route 404")
+
+    // Users list, create, delete + RBAC check for regular user
+    r_u = api.handle(make_req("POST", "/api/v1/users", "{\"email\":\"dev@example.com\",\"password\":\"DevPass123!\",\"role\":\"user\"}", tok))
+    t.check_eq(r_u.status, 200, "create user 200")
+    uid = switch json.Json.parse(r_u.body_text() ?? "") {
+      case v: json.Json { v.str("id") ?? "" }
+      case json.JsonError { "" }
+    }
+    t.check_eq(api.handle(make_req("GET", "/api/v1/users", "", tok)).status, 200, "list users 200")
+
+    r_dev = api.handle(make_req("POST", "/api/v1/auth/login", "{\"email\":\"dev@example.com\",\"password\":\"DevPass123!\"}"))
+    dev_tok = switch json.Json.parse(r_dev.body_text() ?? "") {
+      case v: json.Json { v.str("token") ?? "" }
+      case json.JsonError { "" }
+    }
+    t.check_eq(api.handle(make_req("GET", "/api/v1/users", "", dev_tok)).status, 403, "non-admin blocked from /users")
+    t.check_eq(api.handle(make_req("GET", "/api/v1/audit", "", dev_tok)).status, 403, "non-admin blocked from /audit")
+    t.check_eq(api.handle(make_req("POST", "/api/v1/nodes", "{\"name\":\"n\"}", dev_tok)).status, 403, "non-admin blocked from POST /nodes")
+    t.check_eq(api.handle(make_req("GET", "/api/v1/proxies", "", dev_tok)).status, 200, "tenant list proxies 200")
+    t.check_eq(api.handle(make_req("GET", "/api/v1/certificates", "", dev_tok)).status, 200, "tenant list certs 200")
+
+    // Projects list + create
+    t.check_eq(api.handle(make_req("GET", "/api/v1/projects", "", tok)).status, 200, "list projects 200")
+    t.check_eq(api.handle(make_req("POST", "/api/v1/projects", "{\"name\":\"staging\"}", tok)).status, 200, "create project 200")
+
+    // Nodes register + list
+    r_n = api.handle(make_req("POST", "/api/v1/nodes", "{\"name\":\"n1\",\"private_ip\":\"10.0.0.1\",\"public_ip\":\"1.2.3.4\",\"agent_url\":\"http://127.0.0.1:9443\"}", tok))
+    nid = switch json.Json.parse(r_n.body_text() ?? "") {
+      case v: json.Json { v.str("id") ?? "" }
+      case json.JsonError { "" }
+    }
+    t.check_eq(api.handle(make_req("GET", "/api/v1/nodes", "", tok)).status, 200, "list nodes 200")
+
+    // Containers create, list, start, stop, restart, unsupported action, delete
+    r_ct = api.handle(make_req("POST", "/api/v1/containers", "{\"node_id\":\"${nid}\",\"name\":\"app-1\",\"primary_ip\":\"10.0.0.20\"}", tok))
+    cid = switch json.Json.parse(r_ct.body_text() ?? "") {
+      case v: json.Json { v.str("id") ?? "" }
+      case json.JsonError { "" }
+    }
+    t.check_eq(api.handle(make_req("GET", "/api/v1/containers", "", tok)).status, 200, "list containers 200")
+    t.check_eq(api.handle(make_req("POST", "/api/v1/containers/${cid}/stop", "", tok)).status, 200, "stop container 200")
+    t.check_eq(api.handle(make_req("POST", "/api/v1/containers/${cid}/start", "", tok)).status, 200, "start container 200")
+    t.check_eq(api.handle(make_req("POST", "/api/v1/containers/${cid}/restart", "", tok)).status, 200, "restart container 200")
+    t.check_eq(api.handle(make_req("POST", "/api/v1/containers/${cid}/bogus", "", tok)).status, 400, "unsupported container action 400")
+    t.check_eq(api.handle(make_req("DELETE", "/api/v1/containers/${cid}", "", tok)).status, 200, "delete container 200")
+
+    // Certificates: self-signed create + origin import + list + delete
+    r_ss = api.handle(make_req("POST", "/api/v1/certificates", "{\"name\":\"ss-1\",\"mode\":\"self_signed\",\"domain\":\"app.example.com\",\"days\":30}", tok))
+    t.check_eq(r_ss.status, 200, "create self-signed cert 200")
+    cert_id = switch json.Json.parse(r_ss.body_text() ?? "") {
+      case v: json.Json { v.str("id") ?? "" }
+      case json.JsonError { "" }
+    }
+    r_imp = api.handle(make_req(
+      "POST",
+      "/api/v1/certificates",
+      "{\"name\":\"orig-1\",\"mode\":\"cloudflare_origin\",\"domain\":\"orig.example.com\",\"fullchain_pem\":\"-----BEGIN CERTIFICATE-----\\nFAKE\\n-----END CERTIFICATE-----\\n\",\"privkey_pem\":\"-----BEGIN PRIVATE KEY-----\\nKEY\\n-----END PRIVATE KEY-----\\n\"}",
+      tok
+    ))
+    t.check_eq(r_imp.status, 200, "import origin cert 200")
+    t.check_eq(api.handle(make_req("GET", "/api/v1/certificates", "", tok)).status, 200, "list certs 200")
+    t.check_eq(api.handle(make_req("DELETE", "/api/v1/certificates/${cert_id}", "", tok)).status, 200, "delete cert 200")
+
+    // List proxies, delete user, logout (verify session revoked)
+    t.check_eq(api.handle(make_req("GET", "/api/v1/proxies", "", tok)).status, 200, "admin list proxies 200")
+    t.check_eq(api.handle(make_req("DELETE", "/api/v1/users/${uid}", "", tok)).status, 200, "delete user 200")
+    t.check_eq(api.handle(make_req("POST", "/api/v1/auth/logout", "", tok)).status, 200, "logout 200")
+    t.check_eq(api.handle(make_req("GET", "/api/v1/auth/me", "", tok)).status, 401, "post-logout session revoked 401")
+
+    _ = fs.delete(db_path)
+    _ = fs.delete("${db_path}-wal")
+    _ = fs.delete("${db_path}-shm")
+    nil
+  })
+
+  t.test("security & concurrency regressions: tenant isolation, TOTP lockout, TOCTOU guards", () {
+    db_path = "/tmp/airsailer-api-audit1-${now_ms()}.db"
+    cdb = switch ControlDb.open(db_path) {
+      case d: ControlDb { d }
+      case err: ControlError {
+        t.fail(err.message())
+        return nil
+      }
+    }
+    u_boss = switch cdb.reset_superadmin("boss@example.com", "Sup3rSecr3t!") {
+      case u: UserRow { u }
+      case err: ControlError {
+        t.fail(err.message())
+        cdb.close()
+        return nil
+      }
+    }
+    boss_tok = switch cdb.create_session(u_boss.id, true) {
+      case s: String { s }
+      case ControlError { "" }
+    }
+    boss_pre2fa = switch cdb.create_session(u_boss.id, true) {
+      case s: String { s }
+      case ControlError { "" }
+    }
+    cdb.close()
+
+    ok_ag = AgentClient.new((_m, _u, _b, _t) { AgentHttpReply { status: 200, body: "{\"ok\":true}" } })
+    key32 = "0123456789abcdef0123456789abcdef".bytes
+    api = ControlApi.new(db_path, key32, "tok-1", ok_ag)
+    // Register node & tenant user
+    r_n = api.handle(make_req("POST", "/api/v1/nodes", "{\"name\":\"n1\",\"private_ip\":\"10.0.0.1\",\"public_ip\":\"1.2.3.4\",\"agent_url\":\"https://10.0.0.1:9443\"}", boss_tok))
+    nid = switch json.Json.parse(r_n.body_text() ?? "") {
+      case v: json.Json { v.str("id") ?? "" }
+      case json.JsonError { "" }
+    }
+    r_u = api.handle(make_req("POST", "/api/v1/users", "{\"email\":\"t@example.com\",\"password\":\"TenantPass123!\",\"role\":\"user\"}", boss_tok))
+    tid = switch json.Json.parse(r_u.body_text() ?? "") {
+      case v: json.Json { v.str("id") ?? "" }
+      case json.JsonError { "" }
+    }
+    r_tl = api.handle(make_req("POST", "/api/v1/auth/login", "{\"email\":\"t@example.com\",\"password\":\"TenantPass123!\"}"))
+    t_tok = switch json.Json.parse(r_tl.body_text() ?? "") {
+      case v: json.Json { v.str("token") ?? "" }
+      case json.JsonError { "" }
+    }
+
+    // L7: non-admin node listing hides private_ip and agent_url
+    r_nodes = api.handle(make_req("GET", "/api/v1/nodes", "", t_tok))
+    t.check(!(r_nodes.body_text() ?? "").contains("agent_url"), "non-admin nodes response omits agent_url")
+    t.check(!(r_nodes.body_text() ?? "").contains("private_ip"), "non-admin nodes response omits private_ip")
+
+    // C2: tenant cannot proxy loopback, unowned IP, private LAN, or privileged TCP port
+    t.check_eq(api.handle(make_req(
+      "POST", "/api/v1/proxies",
+      "{\"name\":\"evil-loop\",\"kind\":\"http\",\"visibility\":\"public\",\"domains_json\":\"[\\\"evil.example.com\\\"]\",\"listen_port\":80,\"backends_json\":\"[{\\\"node_id\\\":\\\"n1\\\",\\\"ip\\\":\\\"127.0.0.1\\\",\\\"port\\\":9443}]\"}",
+      t_tok
+    )).status, 403, "tenant loopback backend rejected 403")
+    t.check_eq(api.handle(make_req(
+      "POST", "/api/v1/proxies",
+      "{\"name\":\"evil-priv\",\"kind\":\"http\",\"visibility\":\"private\",\"domains_json\":\"[\\\"p.example.com\\\"]\",\"listen_port\":80,\"backends_json\":\"[{\\\"node_id\\\":\\\"n1\\\",\\\"ip\\\":\\\"10.0.0.50\\\",\\\"port\\\":80}]\"}",
+      t_tok
+    )).status, 403, "tenant private proxy rejected 403")
+    t.check_eq(api.handle(make_req(
+      "POST", "/api/v1/proxies",
+      "{\"name\":\"evil-tcp\",\"kind\":\"tcp\",\"visibility\":\"public\",\"domains_json\":\"[]\",\"listen_port\":443,\"backends_json\":\"[{\\\"node_id\\\":\\\"n1\\\",\\\"ip\\\":\\\"10.0.0.50\\\",\\\"port\\\":80}]\"}",
+      t_tok
+    )).status, 403, "tenant privileged TCP port rejected 403")
+
+    // C2: domain hijacking rejected with 409
+    t.check_eq(api.handle(make_req(
+      "POST", "/api/v1/proxies",
+      "{\"name\":\"boss-web\",\"kind\":\"http\",\"visibility\":\"public\",\"domains_json\":\"[\\\"owned.example.com\\\"]\",\"listen_port\":80,\"backends_json\":\"[{\\\"node_id\\\":\\\"n1\\\",\\\"ip\\\":\\\"10.0.0.10\\\",\\\"port\\\":8080}]\"}",
+      boss_tok
+    )).status, 200, "boss proxy created")
+    t.check_eq(api.handle(make_req(
+      "POST", "/api/v1/proxies",
+      "{\"name\":\"dup-web\",\"kind\":\"http\",\"visibility\":\"public\",\"domains_json\":\"[\\\"OWNED.example.com\\\"]\",\"listen_port\":80,\"backends_json\":\"[{\\\"node_id\\\":\\\"n1\\\",\\\"ip\\\":\\\"10.0.0.11\\\",\\\"port\\\":8080}]\"}",
+      boss_tok
+    )).status, 409, "duplicate domain rejected 409")
+
+    // M2: user with active container cannot be deleted until resources are removed
+    r_tc = api.handle(make_req("POST", "/api/v1/containers", "{\"node_id\":\"${nid}\",\"name\":\"t-ct\",\"primary_ip\":\"10.0.0.55\"}", t_tok))
+    t.check_eq(r_tc.status, 200, "tenant created own container")
+    t.check_eq(api.handle(make_req("DELETE", "/api/v1/users/${tid}", "", boss_tok)).status, 409, "cannot delete user with active container")
+
+    // M6: unsupported cert mode rejected with 400
+    t.check_eq(api.handle(make_req("POST", "/api/v1/certificates", "{\"name\":\"bad\",\"mode\":\"acme_dns01\",\"domain\":\"a.example.com\"}", boss_tok)).status, 400, "unsupported cert mode rejected 400")
+
+    // 5 failed TOTP attempts revoke the session and lock the user across fresh sessions
+    _ = api.handle(make_req("POST", "/api/v1/auth/totp/setup", "", t_tok))
+    for i in 0..5 {
+      _ = i
+      t.check_eq(api.handle(make_req("POST", "/api/v1/auth/totp/verify", "{\"code\":\"000000\"}", t_tok)).status, 401, "bad totp attempt rejected")
+    }
+    t.check_eq(api.handle(make_req("GET", "/api/v1/auth/me", "", t_tok)).status, 401, "session revoked after 5 failed TOTP attempts")
+    r_tl2 = api.handle(make_req("POST", "/api/v1/auth/login", "{\"email\":\"t@example.com\",\"password\":\"TenantPass123!\"}"))
+    t_tok2 = switch json.Json.parse(r_tl2.body_text() ?? "") {
+      case v: json.Json { v.str("token") ?? "" }
+      case json.JsonError { "" }
+    }
+    t.check_eq(api.handle(make_req("POST", "/api/v1/auth/totp/verify", "{\"code\":\"000000\"}", t_tok2)).status, 429, "user TOTP lockout persists across fresh sessions")
+
+    // Container primary_ip must lie strictly inside node container_subnet and not collide with node IP
+    t.check_eq(api.handle(make_req("POST", "/api/v1/containers", "{\"node_id\":\"${nid}\",\"name\":\"bad-ip-1\",\"primary_ip\":\"192.168.99.5\"}", boss_tok)).status, 400, "out-of-subnet container IP rejected 400")
+    t.check_eq(api.handle(make_req("POST", "/api/v1/containers", "{\"node_id\":\"${nid}\",\"name\":\"bad-ip-2\",\"primary_ip\":\"10.0.0.1\"}", boss_tok)).status, 400, "node host IP collision rejected 400")
+
+    // Cross-visibility TCP port conflict rejected 409
+    t.check_eq(api.handle(make_req(
+      "POST", "/api/v1/proxies",
+      "{\"name\":\"tcp-pub\",\"kind\":\"tcp\",\"visibility\":\"public\",\"domains_json\":\"[]\",\"listen_port\":5432,\"backends_json\":\"[{\\\"node_id\\\":\\\"n1\\\",\\\"ip\\\":\\\"10.0.0.55\\\",\\\"port\\\":5432}]\"}",
+      boss_tok
+    )).status, 200, "public TCP proxy on 5432 created")
+    t.check_eq(api.handle(make_req(
+      "POST", "/api/v1/proxies",
+      "{\"name\":\"tcp-priv\",\"kind\":\"tcp\",\"visibility\":\"private\",\"domains_json\":\"[]\",\"listen_port\":5432,\"backends_json\":\"[{\\\"node_id\\\":\\\"n1\\\",\\\"ip\\\":\\\"10.0.0.55\\\",\\\"port\\\":5432}]\"}",
+      boss_tok
+    )).status, 409, "cross-visibility TCP port 5432 conflict rejected 409")
+
+    // Deleting a container whose IP is referenced by an active proxy returns 409,
+    // while start/stop/restart actions on that container still succeed (200).
+    tc_id = switch json.Json.parse(r_tc.body_text() ?? "") {
+      case v: json.Json { v.str("id") ?? "" }
+      case json.JsonError { "" }
+    }
+    t.check_eq(api.handle(make_req("DELETE", "/api/v1/containers/${tc_id}", "", boss_tok)).status, 409, "container referenced by active proxy cannot be deleted 409")
+    t.check_eq(api.handle(make_req("POST", "/api/v1/containers/${tc_id}/restart", "", boss_tok)).status, 200, "container referenced by active proxy can still be restarted")
+
+    // Wildcard / subdomain overlap rejected in both directions (409)
+    t.check_eq(api.handle(make_req(
+      "POST", "/api/v1/proxies",
+      "{\"name\":\"wild-1\",\"kind\":\"http\",\"visibility\":\"public\",\"domains_json\":\"[\\\"*.wild.example.com\\\"]\",\"listen_port\":80,\"backends_json\":\"[{\\\"node_id\\\":\\\"n1\\\",\\\"ip\\\":\\\"10.0.0.10\\\",\\\"port\\\":8080}]\"}",
+      boss_tok
+    )).status, 200, "wildcard proxy created")
+    t.check_eq(api.handle(make_req(
+      "POST", "/api/v1/proxies",
+      "{\"name\":\"sub-hijack\",\"kind\":\"http\",\"visibility\":\"public\",\"domains_json\":\"[\\\"app.wild.example.com\\\"]\",\"listen_port\":80,\"backends_json\":\"[{\\\"node_id\\\":\\\"n1\\\",\\\"ip\\\":\\\"10.0.0.11\\\",\\\"port\\\":8080}]\"}",
+      boss_tok
+    )).status, 409, "subdomain overlapping existing wildcard rejected 409")
+    t.check_eq(api.handle(make_req(
+      "POST", "/api/v1/proxies",
+      "{\"name\":\"wild-hijack\",\"kind\":\"http\",\"visibility\":\"public\",\"domains_json\":\"[\\\"*.example.com\\\"]\",\"listen_port\":80,\"backends_json\":\"[{\\\"node_id\\\":\\\"n1\\\",\\\"ip\\\":\\\"10.0.0.11\\\",\\\"port\\\":8080}]\"}",
+      boss_tok
+    )).status, 409, "wildcard overlapping existing subdomain rejected 409")
+
+    // Certificate referenced by an active proxy cannot be deleted (409)
+    r_crt = api.handle(make_req("POST", "/api/v1/certificates", "{\"name\":\"inuse\",\"mode\":\"self_signed\",\"domain\":\"tls.example.com\"}", boss_tok))
+    crt_id = switch json.Json.parse(r_crt.body_text() ?? "") {
+      case v: json.Json { v.str("id") ?? "" }
+      case json.JsonError { "" }
+    }
+    t.check_eq(api.handle(make_req(
+      "POST", "/api/v1/proxies",
+      "{\"name\":\"tls-p\",\"kind\":\"http\",\"visibility\":\"public\",\"certificate_id\":\"${crt_id}\",\"domains_json\":\"[\\\"tls.example.com\\\"]\",\"listen_port\":80,\"backends_json\":\"[{\\\"node_id\\\":\\\"n1\\\",\\\"ip\\\":\\\"10.0.0.10\\\",\\\"port\\\":8080}]\"}",
+      boss_tok
+    )).status, 200, "TLS proxy referencing cert created")
+    t.check_eq(api.handle(make_req("DELETE", "/api/v1/certificates/${crt_id}", "", boss_tok)).status, 409, "in-use certificate cannot be deleted 409")
+
+    // Invalid container resource bounds rejected with 400
+    t.check_eq(api.handle(make_req("POST", "/api/v1/containers", "{\"node_id\":\"${nid}\",\"name\":\"bad-res-1\",\"vcpus\":0}", boss_tok)).status, 400, "zero vcpus rejected 400")
+    t.check_eq(api.handle(make_req("POST", "/api/v1/containers", "{\"node_id\":\"${nid}\",\"name\":\"bad-res-2\",\"ram_mb\":16}", boss_tok)).status, 400, "ram_mb < 64 rejected 400")
+    t.check_eq(api.handle(make_req("POST", "/api/v1/containers", "{\"node_id\":\"${nid}\",\"name\":\"bad-res-3\",\"disk_gb\":0}", boss_tok)).status, 400, "zero disk_gb rejected 400")
+
+    // Container DELETING state rejects concurrent delete and lifecycle actions (409)
+    r_dc = api.handle(make_req("POST", "/api/v1/containers", "{\"node_id\":\"${nid}\",\"name\":\"del-race\",\"primary_ip\":\"10.0.0.60\"}", boss_tok))
+    dc_id = switch json.Json.parse(r_dc.body_text() ?? "") {
+      case v: json.Json { v.str("id") ?? "" }
+      case json.JsonError { "" }
+    }
+    if db2 = ControlDb.open(db_path, false) {
+      defer db2.close()
+      _ = db2.begin_delete_container(dc_id)
+      switch db2.begin_delete_container(dc_id) {
+        case ControlError { t.check(true, "concurrent begin_delete_container rejected") }
+        case String { t.fail("second begin_delete_container must fail") }
+      }
+      t.check_eq(api.handle(make_req("POST", "/api/v1/containers/${dc_id}/start", "", boss_tok)).status, 409, "lifecycle action on DELETING container returns 409")
+      switch db2.rotate_session_totp_verified("revoked-or-missing-token-1234567890", tid, false) {
+        case ControlError { t.check(true, "rotate_session rejects revoked/missing token") }
+        case String { t.fail("rotate_session must fail for revoked token") }
+      }
+    }
+
+    // First-time TOTP activation revokes all other pre-2FA sessions for the user
+    r_ts = api.handle(make_req("POST", "/api/v1/auth/totp/setup", "", boss_tok))
+    b_sec = switch json.Json.parse(r_ts.body_text() ?? "") {
+      case v: json.Json { v.str("secret_base32") ?? "" }
+      case json.JsonError { "" }
+    }
+    b_raw = switch base32_decode(b_sec) {
+      case bs: Bytes { bs }
+      case ControlError { "".bytes }
+    }
+    b_code = totp_code(b_raw, time.now().unix_ms() / 1000, 30)
+    t.check_eq(api.handle(make_req("POST", "/api/v1/auth/totp/verify", "{\"code\":\"${b_code}\"}", boss_tok)).status, 200, "boss first-time TOTP verify succeeded")
+    t.check_eq(api.handle(make_req("GET", "/api/v1/auth/me", "", boss_pre2fa)).status, 401, "pre-2FA sibling session revoked upon TOTP activation")
+
+    // Container template & distro_release validation (400)
+    t.check_eq(api.handle(make_req("POST", "/api/v1/containers", "{\"node_id\":\"${nid}\",\"name\":\"bad-tpl\",\"template\":\"../../etc\"}", boss_tok)).status, 401, "rotated old boss_tok is rejected")
+    // Re-login and verify TOTP not needed? No, use a fresh admin without TOTP for remaining checks
+    if db3 = ControlDb.open(db_path, false) {
+      defer db3.close()
+      if u_adm = db3.create_user("adm2@example.com", "AdminPass123!", "admin") {
+        if adm_tok = db3.create_session(u_adm.id, true) {
+          t.check_eq(api.handle(make_req("POST", "/api/v1/containers", "{\"node_id\":\"${nid}\",\"name\":\"bad-tpl\",\"template\":\"../../etc\"}", adm_tok)).status, 400, "control rejects traversal template 400")
+          t.check_eq(api.handle(make_req("POST", "/api/v1/containers", "{\"node_id\":\"${nid}\",\"name\":\"bad-rel\",\"template\":\"debian\",\"distro_release\":\"-flag\"}", adm_tok)).status, 400, "control rejects flag distro_release 400")
+          // Proxy input validation: empty backends, empty HTTP domains, bad HTTP domain, out-of-range TCP port
+          t.check_eq(api.handle(make_req("POST", "/api/v1/proxies", "{\"name\":\"p-nob\",\"kind\":\"http\",\"domains_json\":\"[\\\"ok.example.com\\\"]\",\"backends_json\":\"[]\"}", adm_tok)).status, 400, "proxy with empty backends rejected 400")
+          t.check_eq(api.handle(make_req("POST", "/api/v1/proxies", "{\"name\":\"p-nod\",\"kind\":\"http\",\"domains_json\":\"[]\",\"backends_json\":\"[{\\\"node_id\\\":\\\"n1\\\",\\\"ip\\\":\\\"10.0.0.10\\\",\\\"port\\\":80}]\"}", adm_tok)).status, 400, "HTTP proxy with empty domains rejected 400")
+          t.check_eq(api.handle(make_req("POST", "/api/v1/proxies", "{\"name\":\"p-badd\",\"kind\":\"http\",\"domains_json\":\"[\\\"bad domain!\\\"]\",\"backends_json\":\"[{\\\"node_id\\\":\\\"n1\\\",\\\"ip\\\":\\\"10.0.0.10\\\",\\\"port\\\":80}]\"}", adm_tok)).status, 400, "HTTP proxy with invalid domain rejected 400")
+          t.check_eq(api.handle(make_req("POST", "/api/v1/proxies", "{\"name\":\"p-badp\",\"kind\":\"tcp\",\"listen_port\":70000,\"backends_json\":\"[{\\\"node_id\\\":\\\"n1\\\",\\\"ip\\\":\\\"10.0.0.10\\\",\\\"port\\\":80}]\"}", adm_tok)).status, 400, "TCP proxy with port > 65535 rejected 400")
+          // Node registration validation
+          t.check_eq(api.handle(make_req("POST", "/api/v1/nodes", "{\"name\":\"\",\"private_ip\":\"10.10.0.2\"}", adm_tok)).status, 400, "empty node name rejected 400")
+          t.check_eq(api.handle(make_req("POST", "/api/v1/nodes", "{\"name\":\"n-badip\",\"private_ip\":\"not-an-ip\"}", adm_tok)).status, 400, "invalid node private_ip rejected 400")
+          t.check_eq(api.handle(make_req("POST", "/api/v1/nodes", "{\"name\":\"n-badcidr\",\"private_ip\":\"10.10.0.2\",\"container_subnet\":\"bad-cidr\"}", adm_tok)).status, 400, "invalid node container_subnet rejected 400")
+          // Atomic consume_totp_and_rotate_session aborts cleanly on revoked session without enabling TOTP
+          switch db3.consume_totp_and_rotate_session("nonexistent-session-token-1234567890", u_adm.id, 999999) {
+            case ControlError { t.check(true, "atomic TOTP consume rejects revoked session") }
+            case String { t.fail("must reject revoked session") }
+          }
+          // Atomic stage_user_totp rejects revoked session and already-enabled TOTP users
+          switch db3.stage_user_totp("nonexistent-session-token-1234567890", u_adm.id, "v1:deadbeef") {
+            case ControlError { t.check(true, "stage_user_totp rejects revoked session") }
+            else { t.fail("must reject revoked session") }
+          }
+          _ = db3.set_user_totp(u_adm.id, "v1:00", true)
+          switch db3.stage_user_totp(adm_tok, u_adm.id, "v1:overwrite") {
+            case ControlError { t.check(true, "stage_user_totp rejects already-enabled TOTP") }
+            else { t.fail("must reject staging over enabled TOTP") }
+          }
+          // Provisioning CREATING container cannot be bound by proxy, acted on, or deleted concurrently
+          if projs_adm = db3.list_projects_for_user(u_adm.id) {
+            if projs_adm.size > 0 {
+              p_adm = projs_adm[0].id
+              if cr_id = db3.record_container(p_adm, nid, "ct-creating", "debian", "trixie", 1, 1000, false, 512, 10, "10.0.0.77", "CREATING") {
+                owns_cr = switch db3.project_owns_container_ip(p_adm, "10.0.0.77") {
+                  case ok: Bool { ok }
+                  case ControlError { true }
+                }
+                t.check(!owns_cr, "CREATING container IP is not eligible for proxy binding")
+                t.check_eq(api.handle(make_req("POST", "/api/v1/containers/${cr_id}/start", "", adm_tok)).status, 409, "lifecycle action on CREATING container returns 409")
+                switch db3.begin_delete_container(cr_id) {
+                  case ControlError { t.check(true, "begin_delete_container rejects CREATING container") }
+                  case String { t.fail("must reject deleting CREATING container") }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    _ = fs.delete(db_path)
+    _ = fs.delete("${db_path}-wal")
+    _ = fs.delete("${db_path}-shm")
+    nil
+  })
+
+  _ = t.finish()
+}
