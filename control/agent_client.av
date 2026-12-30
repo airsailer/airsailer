@@ -656,7 +656,9 @@ pub class AgentClient {
     cert_id: String,
     fullchain_pem: String,
     privkey_pem: String,
-    token: String = ""
+    token: String = "",
+    rollback_fullchain_pem: String = "",
+    rollback_privkey_pem: String = ""
   ): Void | ControlError {
     succeeded: Array(NodeRow) = []
     errs: Array(String) = []
@@ -668,7 +670,11 @@ pub class AgentClient {
     }
     if errs.size > 0 {
       for sn in succeeded {
-        _ = self.remove_certificate(sn, cert_id, token)
+        if rollback_fullchain_pem.size > 0 && rollback_privkey_pem.size > 0 {
+          _ = self.sync_certificate(sn, cert_id, rollback_fullchain_pem, rollback_privkey_pem, token)
+        } else {
+          _ = self.remove_certificate(sn, cert_id, token)
+        }
       }
       return ControlError.new_err("certificate sync errors: ${errs.join("; ")}")
     }

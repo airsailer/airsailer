@@ -2257,6 +2257,27 @@ pub class ControlDb {
     _ = step_checked(st)?
   }
 
+  pub fn list_all_certificates: Array(CertificateRow) | ControlError {
+    self.list_certificates("")
+  }
+
+  pub fn update_certificate_bundle(
+    id: String,
+    fullchain_pem: String,
+    privkey_enc: String,
+    expires_at: Int
+  ): Void | ControlError {
+    st = self.prep("UPDATE certificates SET fullchain_pem = ?1, privkey_enc = ?2, expires_at = ?3 WHERE id = ?4 RETURNING id")?
+    defer { _ = st.close() }
+    bind_t(st, 1, fullchain_pem)?
+    bind_t(st, 2, privkey_enc)?
+    bind_i(st, 3, expires_at)?
+    bind_t(st, 4, id)?
+    if !step_checked(st)? {
+      return ControlError.new_err("not_found: certificate '${id}' not found")
+    }
+  }
+
   // Creates an online consistent snapshot of the live WAL SQLite database via parameterized VACUUM INTO.
   pub fn backup_to_file(dest_path: String): Void | ControlError {
     p = dest_path.strip()

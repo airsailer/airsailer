@@ -7,6 +7,7 @@ import std.http
 import std.json
 import std.random
 import std.time
+import control.acme { cert_needs_renewal }
 import control.agent_client {
   AgentClient,
   is_disallowed_tenant_ip,
@@ -236,6 +237,10 @@ pub class ControlApi {
     }
 
     // Certificates (Platform -> Certificates)
+    if method == "GET" && path == "/api/v1/certificates/expiring" {
+      if !is_admin(sess) { return err_resp(403, "admin role required") }
+      return self.handle_list_expiring_certs(cdb)
+    }
     if path == "/api/v1/certificates" {
       if method == "GET" { return self.handle_list_certs(cdb, sess) }
       if method == "POST" { return self.handle_create_cert(cdb, sess, body) }
@@ -1407,6 +1412,26 @@ pub class ControlApi {
     }
     _ = cdb.record_audit(sess.user_id, "cert.delete", cert.id)
     ok_json("{\"ok\":true}")
+  }
+
+  fn handle_list_expiring_certs(cdb: ControlDb): http.Response {
+    rows = switch cdb.list_all_certificates() {
+      case xs: Array(CertificateRow) { xs }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    parts: Array(String) = []
+    for r in rows {
+      if cert_needs_renewal(r) {
+        b = json.Json.object()
+        b.set("id", r.id)
+        b.set("project_id", r.project_id)
+        b.set("name", r.name)
+        b.set("mode", r.mode)
+        b.set("expires_at", r.expires_at)
+        parts.push(b.end().to_s())
+      }
+    }
+    ok_json("[${parts.join(",")}]")
   }
 
   fn handle_list_audit(cdb: ControlDb): http.Response {
