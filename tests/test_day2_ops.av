@@ -192,6 +192,15 @@ fn test_day2_ops_telemetry_and_backup {
     http.Header { name: "Authorization", value: "Bearer ${admin_tok}" }
   ]))
   assert_true(r_tel.status == 200, "admin GET /api/v1/nodes/telemetry returns 200")
+
+  r_exp_deny = api.handle(http.Request.build("GET", "/api/v1/certificates/expiring", [
+    http.Header { name: "Authorization", value: "Bearer ${tenant_tok}" }
+  ]))
+  assert_true(r_exp_deny.status == 403, "non-admin blocked from GET /api/v1/certificates/expiring")
+  r_exp_ok = api.handle(http.Request.build("GET", "/api/v1/certificates/expiring", [
+    http.Header { name: "Authorization", value: "Bearer ${admin_tok}" }
+  ]))
+  assert_true(r_exp_ok.status == 200, "admin GET /api/v1/certificates/expiring returns 200")
   tel_body = r_tel.body_text() ?? ""
   assert_true(tel_body.contains("\"thinpool_alert\":\"warning\"") && tel_body.contains("\"thinpool_alert\":\"critical\"") && tel_body.contains("\"status\":\"offline\""), "telemetry JSON includes thinpool alerts and offline status")
 
@@ -296,6 +305,78 @@ fn test_day2_ops_telemetry_and_backup {
   ], "{\"target_name\":\"fail-clone\",\"snapshot\":true}".bytes))
   assert_true(r_clone_fail.status == 502, "failed agent clone returns 502 and rolls back DB row")
 
+  // Extra Day-2 API edge cases: 404, 403 non-owner, 409 transitioning, 400 validation, revoked node, expiring certs
+  assert_true(api.handle(http.Request.build("GET", "/api/v1/containers/ct_missing/stats", [
+    http.Header { name: "Authorization", value: "Bearer ${admin_tok}" }
+  ], "".bytes)).status == 404, "stats missing container -> 404")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/containers/ct_missing/resize", [
+    http.Header { name: "Authorization", value: "Bearer ${admin_tok}" }
+  ], "{\"disk_gb\":20}".bytes)).status == 404, "resize missing container -> 404")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/containers/ct_missing/clone", [
+    http.Header { name: "Authorization", value: "Bearer ${admin_tok}" }
+  ], "{\"target_name\":\"c2\"}".bytes)).status == 404, "clone missing container -> 404")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/containers/${cid}/resize", [
+    http.Header { name: "Authorization", value: "Bearer ${admin_tok}" }
+  ], "{bad".bytes)).status == 400, "resize bad JSON -> 400")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/containers/${cid}/resize", [
+    http.Header { name: "Authorization", value: "Bearer ${admin_tok}" }
+  ], "{}".bytes)).status == 400, "resize missing disk_gb and ram_mb -> 400")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/containers/${cid}/resize", [
+    http.Header { name: "Authorization", value: "Bearer ${admin_tok}" }
+  ], "{\"disk_gb\":2000000}".bytes)).status == 400, "resize disk_gb > max -> 400")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/containers/${cid}/clone", [
+    http.Header { name: "Authorization", value: "Bearer ${admin_tok}" }
+  ], "{bad".bytes)).status == 400, "clone bad JSON -> 400")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/containers/${cid}/clone", [
+    http.Header { name: "Authorization", value: "Bearer ${admin_tok}" }
+  ], "{\"target_name\":\"bad/name\"}".bytes)).status == 400, "clone invalid target_name -> 400")
+
+  // Non-owner tenant gets 403 on resize & clone
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/containers/${cid}/resize", [
+    http.Header { name: "Authorization", value: "Bearer ${tenant_tok}" }
+  ], "{\"disk_gb\":30}".bytes)).status == 403, "resize non-owner -> 403")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/containers/${cid}/clone", [
+    http.Header { name: "Authorization", value: "Bearer ${tenant_tok}" }
+  ], "{\"target_name\":\"t-clone\"}".bytes)).status == 403, "clone non-owner -> 403")
+
+  // Transitioning container gets 409 on resize & clone
+  _ = cdb.update_container_state(cid, "CREATING")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/containers/${cid}/resize", [
+    http.Header { name: "Authorization", value: "Bearer ${admin_tok}" }
+  ], "{\"disk_gb\":30}".bytes)).status == 409, "resize transitioning container -> 409")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/containers/${cid}/clone", [
+    http.Header { name: "Authorization", value: "Bearer ${admin_tok}" }
+  ], "{\"target_name\":\"t-clone2\"}".bytes)).status == 409, "clone transitioning container -> 409")
+  _ = cdb.update_container_state(cid, "RUNNING")
+
+  // Expiring ACME certificate shows up in GET /api/v1/certificates/expiring, while cloudflare_origin is excluded
+  _ = cdb.create_certificate(updated.project_id, "expiring-cert", "acme_http01", "[\"exp.example.com\"]", "-----BEGIN CERTIFICATE-----\nE\n", "-----BEGIN PRIVATE KEY-----\nK\n", 1000)
+  _ = cdb.create_certificate(updated.project_id, "cf-origin", "cloudflare_origin", "[\"cf.example.com\"]", "-----BEGIN CERTIFICATE-----\nC\n", "-----BEGIN PRIVATE KEY-----\nK\n", 1000)
+  r_exp = api.handle(http.Request.build("GET", "/api/v1/certificates/expiring", [
+    http.Header { name: "Authorization", value: "Bearer ${admin_tok}" }
+  ], "".bytes))
+  exp_body = r_exp.body_text() ?? ""
+  assert_true(r_exp.status == 200 && exp_body.contains("expiring-cert") && !exp_body.contains("cf-origin"), "expiring ACME certificate listed and cloudflare_origin excluded by /api/v1/certificates/expiring")
+
+  // Revoked node cert blocks stats, resize, clone, action, and delete with 403
+  _ = cdb.upsert_node_cert(n_ok.id, "AABB11", "-----BEGIN CERTIFICATE-----\nN\n", 9999999999999)
+  _ = cdb.revoke_node_cert(n_ok.id)
+  assert_true(api.handle(http.Request.build("GET", "/api/v1/containers/${cid}/stats", [
+    http.Header { name: "Authorization", value: "Bearer ${admin_tok}" }
+  ], "".bytes)).status == 403, "stats on revoked node -> 403")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/containers/${cid}/resize", [
+    http.Header { name: "Authorization", value: "Bearer ${admin_tok}" }
+  ], "{\"disk_gb\":30}".bytes)).status == 403, "resize on revoked node -> 403")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/containers/${cid}/clone", [
+    http.Header { name: "Authorization", value: "Bearer ${admin_tok}" }
+  ], "{\"target_name\":\"rev-clone\"}".bytes)).status == 403, "clone on revoked node -> 403")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/containers/${cid}/stop", [
+    http.Header { name: "Authorization", value: "Bearer ${admin_tok}" }
+  ], "".bytes)).status == 403, "action on revoked node -> 403")
+  assert_true(api.handle(http.Request.build("DELETE", "/api/v1/containers/${cid}", [
+    http.Header { name: "Authorization", value: "Bearer ${admin_tok}" }
+  ], "".bytes)).status == 403, "delete on revoked node -> 403")
+
   // 4. Online SQLite backup via VACUUM INTO
   bad_bak = switch cdb.backup_to_file("/tmp/bad'quote.db") {
     case ControlError { true }
@@ -303,9 +384,9 @@ fn test_day2_ops_telemetry_and_backup {
   }
   assert_true(bad_bak, "backup_to_file rejects SQL quote in path")
 
-  switch cdb.backup_to_file(bak_db) {
+  switch cdb.backup_staged_0600(bak_db) {
     case err: ControlError {
-      puts("FAIL backup_to_file: ${err.message()}")
+      puts("FAIL backup_staged_0600: ${err.message()}")
       exit(1)
     }
     else { }

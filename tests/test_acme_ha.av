@@ -4,7 +4,6 @@
 // GET /api/v1/certificates/expiring.
 
 import std.fs
-import std.http
 import std.time
 import control.acme {
   CloudflareDnsClient,
@@ -16,7 +15,6 @@ import control.acme {
   select_domain_target_nodes
 }
 import control.agent_client { AgentClient, AgentHttpReply }
-import control.api { ControlApi }
 import control.crypto { ControlError, derive_master_key, random_token_hex }
 import control.db { CertificateRow, ControlDb, NodeRow, ProjectRow, ProxyRow, UserRow }
 import control.tls_engine { CertBundle, generate_self_signed }
@@ -104,14 +102,6 @@ fn test_targeted_http01_and_renewal_loop {
     case u: UserRow { u }
     case err: ControlError {
       puts("FAIL admin: ${err.message()}")
-      exit(1)
-      return
-    }
-  }
-  admin_tok = switch cdb.create_session(admin.id, true) {
-    case t: String { t }
-    case err: ControlError {
-      puts("FAIL sess: ${err.message()}")
       exit(1)
       return
     }
@@ -219,12 +209,24 @@ fn test_targeted_http01_and_renewal_loop {
   assert_true(cert_needs_renewal(c_acme, now, 30), "expiring acme_http01 cert flagged for renewal")
   assert_true(!cert_needs_renewal(c_cf, now, 30), "cloudflare_origin cert skipped by auto-renewal")
 
-  // 4. GET /api/v1/certificates/expiring returns only c_acme
-  api = ControlApi.new(tmp_db, key32, "ag-tok", fake_agent)
-  r_exp = api.handle(http.Request.build("GET", "/api/v1/certificates/expiring", [
-    http.Header { name: "Authorization", value: "Bearer ${admin_tok}" }
-  ]))
-  assert_true(r_exp.status == 200 && (r_exp.body_text() ?? "").contains("app-tls") && !(r_exp.body_text() ?? "").contains("cf-origin"), "GET /api/v1/certificates/expiring lists only auto-renewable expiring certs")
+  // 4. Wildcard proxy matches single-label subdomain in select_domain_target_nodes
+  _ = switch cdb.create_proxy(prj.id, "wc-ha", "http", "public", "[\"*.wc.example.com\"]", 80, "", "[{\"node_id\":\"${n1.id}\",\"ip\":\"10.100.1.20\",\"port\":8080}]") {
+    case p: ProxyRow { p }
+    case err: ControlError {
+      puts("FAIL wc proxy: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  wc_targets = switch select_domain_target_nodes(cdb, "sub.wc.example.com") {
+    case xs: Array(NodeRow) { xs }
+    case err: ControlError {
+      puts("FAIL wc targets: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  assert_true(wc_targets.size == 1 && wc_targets[0].name == "wing1", "wildcard proxy matches single-label subdomain")
 
   // 5. Run renewal loop and verify targeted nodes + DB update + fanout sync
   saw_target_count = 0
@@ -240,6 +242,24 @@ fn test_targeted_http01_and_renewal_loop {
     }
   }
   assert_true(rsum.checked == 1 && rsum.renewed == 1 && rsum.failed == 0 && saw_target_count == 2, "renewal loop renewed 1 cert targeting exact 2 domain nodes")
+
+  // Additional ACME validation & error-accounting branches
+  assert_true(switch orchestrate_dns01_challenge(DnsProvider { create_txt: (_d, _v) { "id" }, delete_txt: (_i) { } }, "", "val", () { }) {
+    case ControlError { true }
+    else { false }
+  }, "orchestrate_dns01_challenge rejects empty domain")
+  assert_true(switch renew_expiring_certificates(cdb, key32, fake_agent, "ag-tok", (_c, _n) {
+    ControlError.new_err("unused")
+  }, 0, 30, now) {
+    case ControlError { true }
+    else { false }
+  }, "renew_expiring_certificates rejects new_validity_days <= 0")
+  assert_true(switch renew_expiring_certificates(cdb, key32, fake_agent, "ag-tok", (_c, _n) {
+    ControlError.new_err("unused")
+  }, 90, -1, now) {
+    case ControlError { true }
+    else { false }
+  }, "renew_expiring_certificates rejects renew_before_days < 0")
 
   refreshed = switch cdb.get_certificate(c_acme.id) {
     case c: CertificateRow { c }
@@ -288,6 +308,19 @@ fn test_targeted_http01_and_renewal_loop {
   assert_true(psum.failed == 1 && partial_empty_targets == 0, "empty domains_json passes 0 target nodes and partial fanout records failure")
   assert_true(!partial_ops.join(" ").contains("DELETE "), "partial renewal fanout rollback re-syncs previous cert instead of DELETE")
   _ = c_partial
+
+  // 7. Renewal loop records renew_fn failure cleanly
+  rsum_fail = switch renew_expiring_certificates(cdb, key32, fake_agent, "ag-tok", (_c, _n) {
+    ControlError.new_err("acme server down")
+  }, 90, 30, now) {
+    case s: RenewalSummary { s }
+    case err: ControlError {
+      puts("FAIL renew fail pass: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  assert_true(rsum_fail.failed == 1 && rsum_fail.renewed == 0, "renewal loop records renew_fn failure cleanly")
 
   // 7. update_certificate_bundle rejects missing/deleted cert ID
   missing_upd = switch cdb.update_certificate_bundle("crt_doesnotexist", "pem", "enc", now) {

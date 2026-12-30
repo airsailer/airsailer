@@ -365,6 +365,39 @@ def main():
         assert_eq("Delete cert status", st, 200)
         assert not os.path.exists(f"/etc/airsailer/certs/{cert_id}"), "cert directory not removed from agent"
 
+        print("==> 6b. Cluster CA, Ephemeral Join Tickets, Node Telemetry, Expiring Certs, WG Keygen & Online Backup")
+        st, _, body = http_req("GET", f"{control_url}/api/v1/cluster/ca", headers=auth)
+        assert_eq("GET /api/v1/cluster/ca status", st, 200)
+        assert len(json.loads(body)["ca_fingerprint_sha256"]) == 64, "CA fingerprint must be 64 hex chars"
+
+        st, _, body = http_req(
+            "POST",
+            f"{control_url}/api/v1/nodes/join-tickets",
+            {"node_name": "e2e-peer", "expected_ip": "198.51.100.10", "network_mode": "wireguard", "ttl_seconds": 120},
+            auth,
+        )
+        assert_eq("Create join ticket status", st, 201)
+        tkt_id = json.loads(body)["id"]
+        st, _, _ = http_req("GET", f"{control_url}/api/v1/nodes/join-tickets", headers=auth)
+        assert_eq("List join tickets status", st, 200)
+        st, _, _ = http_req("DELETE", f"{control_url}/api/v1/nodes/join-tickets/{tkt_id}", headers=auth)
+        assert_eq("Revoke join ticket status", st, 200)
+
+        st, _, _ = http_req("GET", f"{control_url}/api/v1/nodes/telemetry", headers=auth)
+        assert_eq("GET /api/v1/nodes/telemetry status", st, 200)
+        st, _, _ = http_req("GET", f"{control_url}/api/v1/certificates/expiring", headers=auth)
+        assert_eq("GET /api/v1/certificates/expiring status", st, 200)
+
+        wg_out = subprocess.check_output([args.agent, "wg-keygen"], text=True).strip()
+        wg_kp = json.loads(wg_out)
+        assert len(wg_kp["public_key"]) == 44 and len(wg_kp["private_key"]) == 44, "wg-keygen output invalid"
+        print("  [PASS] airsailer-agent wg-keygen (clean-room MIT Netlink X25519)")
+
+        bak_path = os.path.join(tmp_dir, "online-backup.db")
+        subprocess.check_call([args.control, "backup", f"--db={db_path}", f"--out={bak_path}"])
+        assert os.path.exists(bak_path) and os.path.getsize(bak_path) > 0, "online SQLite backup missing"
+        print("  [PASS] airsailer-control online SQLite backup (0600)")
+
         print("==> 7. Audit Log & Logout Verification")
         st, _, body = http_req("GET", f"{control_url}/api/v1/audit", headers=auth)
         assert_eq("Audit log status", st, 200)

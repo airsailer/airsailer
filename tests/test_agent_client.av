@@ -20,6 +20,8 @@ import control.crypto { ControlError }
 import control.db { NodeRow }
 import sail_containers { NetworkMode, SailError, StorageMode }
 import std.fs
+import std.net
+import std.sync { Channel }
 import std.testing
 
 fn main {
@@ -336,6 +338,51 @@ fn main {
     switch partial_prx_ag.fanout_remove_proxy(rb_nodes, "prx_rb", "http", "tok", "{\"id\":\"prx_rb\"}") {
       case ControlError { t.check(reapplied_node1, "partial proxy delete failure re-applied node 1") }
       else { t.fail("expected partial proxy delete error") }
+    }
+
+    // Invalid container name guards for Day-2 ops
+    switch ok_ag.container_stats(n1, "bad..name", "tok") {
+      case ControlError { t.check(true, "container_stats rejects bad name") }
+      else { t.fail("expected error") }
+    }
+    switch ok_ag.resize_container(n1, "bad..name", "{\"disk_gb\":20}", "tok") {
+      case ControlError { t.check(true, "resize_container rejects bad name") }
+      else { t.fail("expected error") }
+    }
+    switch ok_ag.clone_container(n1, "bad..name", "good", true, "tok") {
+      case ControlError { t.check(true, "clone_container rejects bad name") }
+      else { t.fail("expected error") }
+    }
+
+    // AgentClient.mtls_client loopback HTTP transport path
+    port_ch = Channel(Int).new(1)
+    _ = spawn {
+      switch net.TcpListener.listen("127.0.0.1", 0) {
+        case lst: net.TcpListener {
+          defer lst.close()
+          _ = port_ch.send(lst.port())
+          switch lst.accept() {
+            case conn: net.TcpConn {
+              defer conn.close()
+              _ = conn.read(1024)
+              _ = conn.write("HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}".bytes)
+            }
+            case net.NetError { }
+          }
+        }
+        case net.NetError { _ = port_ch.send(0) }
+      }
+    }
+    p = switch port_ch.recv() {
+      case v: Int { v }
+      case nil { 0 }
+    }
+    t.check(p > 0, "loopback HTTP listener started")
+    mtls_ag = AgentClient.mtls_client("/nonexistent/ca.crt", "", "")
+    loop_node = NodeRow { id: "nloop", name: "nloop", private_ip: "127.0.0.1", public_ip: "", agent_url: "http://127.0.0.1:${p}", container_subnet: "10.0.0.0/23", status: "online", lxcfs_healthy: true, last_seen_at: 0 }
+    switch mtls_ag.health(loop_node, "tok") {
+      case s: String { t.check(s.contains("\"ok\":true"), "AgentClient.mtls_client HTTP loopback request succeeded") }
+      case err: ControlError { t.fail("mtls_client HTTP loopback failed: ${err.message()}") }
     }
     nil
   })

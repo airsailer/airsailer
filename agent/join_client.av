@@ -1,0 +1,249 @@
+// Node-side cluster join client (`airsailer-agent join`).
+// Enforces pre-join CA SHA-256 fingerprint pinning against the presented TLS chain,
+// generates local ECDSA P-256 + WireGuard X25519 keypairs (private keys never leave
+// the node), re-verifies the returned CA PEM against `--ca-sha256`, and persists
+// private keys at mode 0600 before writing secret bytes.
+
+import std.json
+import std.process
+import agent.wireguard { WgKeypair, wg_generate_keypair }
+import control.agent_client { is_valid_canonical_ip }
+import control.cluster_ca {
+  NodeCsrBundle,
+  cert_fingerprint_sha256,
+  extract_pem_certs_from_text,
+  generate_node_csr,
+  normalize_sha256_fingerprint,
+  write_public_file_0644,
+  write_secret_file_0600
+}
+import control.crypto { ControlError }
+import control.mtls_http { MtlsHttpReply, mtls_http_request }
+import sail_containers { SailError }
+
+pub struct JoinClientResult {
+  pub node_id: String
+  pub private_ip: String
+  pub container_subnet: String
+  pub ca_path: String
+  pub cert_path: String
+  pub key_path: String
+  pub wg_key_path: String
+}
+
+pub struct JoinControlTarget {
+  pub host: String
+  pub port: Int
+}
+
+// Parses `https://HOST[:PORT]` (IPv4, bracketed IPv6, or hostname) for `airsailer-agent join`.
+pub fn parse_join_control_url(control_url: String): JoinControlTarget | ControlError {
+  u = control_url.strip()
+  if !u.starts_with("https://") {
+    return ControlError.new_err("--control must use https://")
+  }
+  rest = u.slice(8, u.size)
+  slash = rest.index_of("/") ?? rest.size
+  authority = rest.slice(0, slash)
+  c_host = authority
+  c_port = 9444
+  if authority.starts_with("[") {
+    cb = switch authority.index_of("]") {
+      case i: Int { i }
+      case nil { return ControlError.new_err("malformed IPv6 host in --control") }
+    }
+    c_host = authority.slice(1, cb)
+    tail = authority.slice(cb + 1, authority.size)
+    if tail.starts_with(":") { c_port = tail.slice(1, tail.size).to_i() ?? 0 }
+  } else if col = authority.index_of(":") {
+    c_host = authority.slice(0, col)
+    c_port = authority.slice(col + 1, authority.size).to_i() ?? 0
+  }
+  if c_host.size == 0 || c_port < 1 || c_port > 65535 {
+    return ControlError.new_err("invalid host or port in --control '${control_url}'")
+  }
+  JoinControlTarget { host: c_host, port: c_port }
+}
+
+// Fetches the certificate chain presented by `host:port` using shell-free `timeout` + `openssl s_client`.
+pub fn fetch_presented_certs_pem(host: String, port: Int): Array(String) | ControlError {
+  connect_target = if host.contains(":") { "[${host}]:${port}" } else { "${host}:${port}" }
+  argv: Array(String) = ["10", "openssl", "s_client", "-connect", connect_target, "-showcerts"]
+  if !is_valid_canonical_ip(host) {
+    argv.push("-servername")
+    argv.push(host)
+  }
+  out = switch process.output("timeout", argv) {
+    case o: process.Output { o }
+    case err: ProcessError { return ControlError.new_err("openssl s_client failed: ${err.message()}") }
+  }
+  certs = extract_pem_certs_from_text(out.stdout)
+  if certs.size == 0 {
+    return ControlError.new_err("no certificates presented by ${host}:${port}")
+  }
+  certs
+}
+
+// Executes the full zero-trust node join flow with injectable certificate prober and HTTPS caller.
+pub fn execute_node_join(
+  control_url: String,
+  join_token: String,
+  ca_sha256_raw: String,
+  node_ip: String,
+  certs_dir: String,
+  probe_certs_fn: fn(String, Int): Array(String) | ControlError,
+  post_join_fn: fn(String, String, String): MtlsHttpReply | ControlError
+): JoinClientResult | ControlError {
+  if control_url.strip().size == 0 || join_token.strip().size == 0 || ca_sha256_raw.strip().size == 0 {
+    return ControlError.new_err("--control, --token, and --ca-sha256 are required")
+  }
+  expected_fp = switch normalize_sha256_fingerprint(ca_sha256_raw) {
+    case fp: String { fp }
+    case nil { return ControlError.new_err("invalid --ca-sha256 fingerprint '${ca_sha256_raw}'") }
+  }
+  target = parse_join_control_url(control_url)?
+
+  // Verify the server's presented CA/cert matches `--ca-sha256` (zero TOFU / MITM).
+  presented = probe_certs_fn(target.host, target.port)?
+  matched_ca = ""
+  for pem in presented {
+    switch cert_fingerprint_sha256(pem) {
+      case fp: String {
+        if fp == expected_fp {
+          matched_ca = pem
+          break
+        }
+      }
+      case ControlError { }
+    }
+  }
+  if matched_ca.size == 0 {
+    return ControlError.new_err("presented TLS certificate chain does NOT match --ca-sha256 (${expected_fp}); refusing to join")
+  }
+
+  // Generate local ECDSA P-256 keypair + CSR and WireGuard X25519 keypair (private keys stay local).
+  san_ips: Array(String) = ["127.0.0.1"]
+  if node_ip.strip().size > 0 { san_ips.push(node_ip.strip()) }
+  csr = generate_node_csr("joining-node", san_ips)?
+  wg_kp = switch wg_generate_keypair() {
+    case kp: WgKeypair { kp }
+    case err: SailError { return ControlError.new_err("failed to generate WireGuard keypair: ${err.message()}") }
+  }
+
+  ca_path = "${certs_dir}/ca.crt"
+  key_path = "${certs_dir}/agent.key"
+  crt_path = "${certs_dir}/agent.crt"
+  wg_key_path = "${certs_dir}/wg.key"
+  write_public_file_0644(certs_dir, ca_path, matched_ca)?
+
+  pb = json.Json.object()
+  pb.set("join_token", join_token.strip())
+  pb.set("csr_pem", csr.csr_pem)
+  pb.set("wg_public_key", wg_kp.public_key)
+  pb.set("wg_port", 51820)
+  join_url = "${control_url.strip()}/v1/join"
+  rep = post_join_fn(join_url, pb.end().to_s(), ca_path)?
+  if rep.status < 200 || rep.status >= 300 {
+    return ControlError.new_err("join rejected (HTTP ${rep.status}): ${rep.body}")
+  }
+
+  doc = switch json.Json.parse(rep.body) {
+    case v: json.Json { v }
+    case err: json.JsonError { return ControlError.new_err("invalid JSON from join response: ${err.message}") }
+  }
+  node_id = doc.str("node_id") ?? ""
+  node_cert = doc.str("node_cert_pem") ?? ""
+  ca_cert = doc.str("ca_cert_pem") ?? matched_ca
+  priv_ip = doc.str("private_ip") ?? "127.0.0.1"
+  subnet = doc.str("container_subnet") ?? "10.100.0.0/24"
+  if node_id.size == 0 || node_cert.size == 0 {
+    return ControlError.new_err("incomplete join response from control plane")
+  }
+
+  // Re-verify returned ca_cert_pem against --ca-sha256 before persisting.
+  returned_fp = cert_fingerprint_sha256(ca_cert)?
+  if returned_fp != expected_fp {
+    return ControlError.new_err("returned ca_cert_pem fingerprint (${returned_fp}) does NOT match --ca-sha256 (${expected_fp}); aborting")
+  }
+
+  // Persist private keys at mode 0600 BEFORE writing key bytes, and check every write/chmod.
+  write_secret_file_0600(certs_dir, key_path, csr.key_pem)?
+  write_secret_file_0600(certs_dir, wg_key_path, "${wg_kp.private_key}\n")?
+  write_public_file_0644(certs_dir, ca_path, ca_cert)?
+  write_public_file_0644(certs_dir, crt_path, node_cert)?
+
+  JoinClientResult {
+    node_id: node_id,
+    private_ip: priv_ip,
+    container_subnet: subnet,
+    ca_path: ca_path,
+    cert_path: crt_path,
+    key_path: key_path,
+    wg_key_path: wg_key_path
+  }
+}
+
+pub struct AgentJoinArgs {
+  pub control_url: String
+  pub join_token: String
+  pub ca_sha256: String
+  pub node_ip: String
+  pub certs_dir: String
+}
+
+pub fn parse_agent_join_args(args: Array(String)): AgentJoinArgs {
+  control_url = ""
+  join_token = ""
+  ca_sha256_raw = ""
+  node_ip = ""
+  certs_dir = "/etc/airsailer/certs"
+  for i in 2..args.size {
+    a = args[i]
+    if a.starts_with("--control=") { control_url = a.slice(10, a.size).strip() }
+    if a.starts_with("--token=") { join_token = a.slice(8, a.size).strip() }
+    if a.starts_with("--ca-sha256=") { ca_sha256_raw = a.slice(12, a.size).strip() }
+    if a.starts_with("--node-ip=") { node_ip = a.slice(10, a.size).strip() }
+    if a.starts_with("--certs-dir=") { certs_dir = a.slice(12, a.size).strip() }
+  }
+  AgentJoinArgs {
+    control_url: control_url,
+    join_token: join_token,
+    ca_sha256: ca_sha256_raw,
+    node_ip: node_ip,
+    certs_dir: certs_dir
+  }
+}
+
+pub fn format_join_success_summary(res: JoinClientResult, cfg_path: String): String {
+  b = Buf.new()
+  b.push_str("Joined cluster successfully!\n")
+  b.push_str("  node_id:          ${res.node_id}\n")
+  b.push_str("  private_ip:       ${res.private_ip}\n")
+  b.push_str("  container_subnet: ${res.container_subnet}\n")
+  b.push_str("  mTLS cert:        ${res.cert_path}\n")
+  b.push_str("  mTLS key:         ${res.key_path} (0600)\n")
+  b.push_str("  WireGuard key:    ${res.wg_key_path} (0600)\n")
+  b.push_str("  Cluster CA:       ${res.ca_path}")
+  if cfg_path.size > 0 {
+    b.push_str("\n  Update ${cfg_path} with tls_cert_path/tls_key_path/tls_ca_path and listen_addr=${res.private_ip}:9443, then run:\n    sudo systemctl restart airsailer-agent")
+  }
+  b.to_s()
+}
+
+pub fn execute_node_join_live(
+  control_url: String,
+  join_token: String,
+  ca_sha256_raw: String,
+  node_ip: String,
+  certs_dir: String
+): JoinClientResult | ControlError {
+  execute_node_join(
+    control_url,
+    join_token,
+    ca_sha256_raw,
+    node_ip,
+    certs_dir,
+    (host, port) { fetch_presented_certs_pem(host, port) },
+    (url, body, ca_path) { mtls_http_request("POST", url, body, "", ca_path, "", "", 15000) }
+  )
+}

@@ -10,9 +10,11 @@ import agent.wireguard {
   WgKeypair,
   WgManager,
   WgMeshSpec,
+  WgNetlinkOps,
   WgPeerSpec,
   is_valid_wg_ifname,
   is_valid_wg_key_b64,
+  parse_wg_mesh_json,
   wg_generate_keypair,
   wg_generate_psk,
   wg_pubkey_from_privkey
@@ -170,6 +172,189 @@ fn test_wg_keygen_and_validation {
     else { false }
   }
   assert_true(bad_ka, "WgMeshSpec rejects out-of-range keepalive_sec")
+
+  // parse_wg_mesh_json (valid + invalid JSON)
+  parsed = switch parse_wg_mesh_json("{\"ifname\":\"wg-test\",\"listen_port\":51821,\"tunnel_ip\":\"10.99.0.9\",\"tunnel_prefix\":24,\"private_key_b64\":\"${kp.private_key}\",\"peers\":[{\"node_id\":\"n2\",\"public_key\":\"${kp2.public_key}\",\"endpoint_ip\":\"147.135.39.204\",\"endpoint_port\":51820,\"allowed_ips\":[\"10.99.0.2/32\"],\"keepalive_sec\":25}]}") {
+    case s: WgMeshSpec { s }
+    case err: SailError {
+      puts("FAIL parse_wg_mesh_json: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  assert_true(parsed.ifname == "wg-test" && parsed.listen_port == 51821 && parsed.peers.size == 1, "parse_wg_mesh_json parses full mesh spec")
+  bad_wg_json = switch parse_wg_mesh_json("{not-json") {
+    case WgMeshSpec { false }
+    case SailError { true }
+  }
+  assert_true(bad_wg_json, "parse_wg_mesh_json rejects malformed JSON")
+
+  // IPv6 tunnel_ip with prefix 64 accepted; prefix > 128 rejected
+  v6_ok = switch mgr.validate_mesh_spec(WgMeshSpec {
+    ifname: "wg-v6",
+    listen_port: 51820,
+    tunnel_ip: "fd00::1",
+    tunnel_prefix: 64,
+    private_key_b64: kp.private_key
+  }) {
+    case SailError { false }
+    else { true }
+  }
+  assert_true(v6_ok, "WgMeshSpec accepts IPv6 /64 tunnel")
+
+  // Additional validate_mesh_spec error branches + invalid-ifname guards on peers_json/teardown
+  assert_true(switch mgr.validate_mesh_spec(WgMeshSpec { ifname: "-bad", listen_port: 51820, tunnel_ip: "10.99.0.1", private_key_b64: kp.private_key }) { case SailError { true } else { false } }, "WgMeshSpec rejects bad ifname")
+  assert_true(switch mgr.validate_mesh_spec(WgMeshSpec { ifname: "wg0", listen_port: 51820, tunnel_ip: "not-ip", private_key_b64: kp.private_key }) { case SailError { true } else { false } }, "WgMeshSpec rejects bad tunnel_ip")
+  assert_true(switch mgr.validate_mesh_spec(WgMeshSpec { ifname: "wg0", listen_port: 51820, tunnel_ip: "10.99.0.1", tunnel_prefix: 40, private_key_b64: kp.private_key }) { case SailError { true } else { false } }, "WgMeshSpec rejects IPv4 prefix > 32")
+  assert_true(switch mgr.validate_mesh_spec(WgMeshSpec { ifname: "wg0", listen_port: 51820, tunnel_ip: "10.99.0.1", private_key_b64: "short" }) { case SailError { true } else { false } }, "WgMeshSpec rejects bad private_key")
+  assert_true(switch mgr.validate_mesh_spec(WgMeshSpec { ifname: "wg0", listen_port: 51820, tunnel_ip: "10.99.0.1", private_key_b64: kp.private_key, peers: [WgPeerSpec { node_id: "n", public_key: "bad", endpoint_ip: "1.2.3.4" }] }) { case SailError { true } else { false } }, "WgMeshSpec rejects bad peer pubkey")
+  assert_true(switch mgr.validate_mesh_spec(WgMeshSpec { ifname: "wg0", listen_port: 51820, tunnel_ip: "10.99.0.1", private_key_b64: kp.private_key, peers: [WgPeerSpec { node_id: "n", public_key: kp2.public_key, preshared_key: "bad", endpoint_ip: "1.2.3.4" }] }) { case SailError { true } else { false } }, "WgMeshSpec rejects bad peer PSK")
+  assert_true(switch mgr.validate_mesh_spec(WgMeshSpec { ifname: "wg0", listen_port: 51820, tunnel_ip: "10.99.0.1", private_key_b64: kp.private_key, peers: [WgPeerSpec { node_id: "n", public_key: kp2.public_key, endpoint_ip: "bad-ip" }] }) { case SailError { true } else { false } }, "WgMeshSpec rejects bad peer endpoint_ip")
+  assert_true(switch mgr.validate_mesh_spec(WgMeshSpec { ifname: "wg0", listen_port: 51820, tunnel_ip: "10.99.0.1", private_key_b64: kp.private_key, peers: [WgPeerSpec { node_id: "n", public_key: kp2.public_key, endpoint_ip: "1.2.3.4", endpoint_port: 70000 }] }) { case SailError { true } else { false } }, "WgMeshSpec rejects bad peer endpoint_port")
+  assert_true(switch mgr.peers_json("-bad") { case SailError { true } else { false } }, "peers_json rejects invalid ifname")
+  assert_true(switch mgr.teardown("-bad") { case SailError { true } else { false } }, "teardown rejects invalid ifname")
+  assert_true(switch wg_pubkey_from_privkey("bad-key") {
+    case SailError { true }
+    case String { false }
+  }, "wg_pubkey_from_privkey rejects invalid key")
+
+  // Reconcile, peers_json, and teardown with mocked WgNetlinkOps (IPv4 + IPv6 + all error paths)
+  ok_ops = WgNetlinkOps {
+    create_device: (_ifn: String): Int { 0 },
+    set_device: (_ifn: String, _priv: String, _port: Int, _rep: Int): Int { 0 },
+    set_peer: (_ifn: String, _pub: String, _psk: String, _ep: String, _p: Int, _csv: String, _ka: Int): Int { 0 },
+    get_peers_json: (_ifn: String): String { "[{\"public_key\":\"k\"}]" },
+    delete_device: (_ifn: String): Int { 0 }
+  }
+  ip_cmds: Array(String) = []
+  ok_mgr = WgManager.with_ops(CommandRunner.new((prog, args) {
+    ip_cmds.push("${prog} ${args.join(" ")}")
+    process.Output.new(0, "", "")
+  }), ok_ops)
+  v4_reconcile_spec = WgMeshSpec {
+    ifname: "wg-v4",
+    listen_port: 51820,
+    tunnel_ip: "10.99.0.1",
+    tunnel_prefix: 24,
+    private_key_b64: kp.private_key,
+    peers: [
+      WgPeerSpec {
+        node_id: "nod_2",
+        public_key: kp2.public_key,
+        preshared_key: psk,
+        endpoint_ip: "147.135.39.204",
+        endpoint_port: 51820,
+        allowed_ips: ["10.99.0.2/32", "10.100.2.0/24"],
+        keepalive_sec: 25
+      }
+    ]
+  }
+  v6_reconcile_spec = WgMeshSpec {
+    ifname: "wg-v6",
+    listen_port: 51820,
+    tunnel_ip: "fd99::1",
+    tunnel_prefix: 64,
+    private_key_b64: kp.private_key,
+    peers: [
+      WgPeerSpec {
+        node_id: "nod_2",
+        public_key: kp2.public_key,
+        preshared_key: psk,
+        endpoint_ip: "147.135.39.204",
+        endpoint_port: 51820,
+        allowed_ips: ["10.99.0.2/32", "fd00:1::/64"],
+        keepalive_sec: 25
+      }
+    ]
+  }
+  assert_true(switch ok_mgr.reconcile(v4_reconcile_spec) {
+    case SailError { false }
+    else { true }
+  }, "WgManager.reconcile succeeds for IPv4 mesh")
+  assert_true(switch ok_mgr.reconcile(v6_reconcile_spec) {
+    case SailError { false }
+    else { true }
+  }, "WgManager.reconcile succeeds for IPv6 tunnel + IPv6 peer CIDR")
+  assert_true(switch ok_mgr.peers_json("wg-airsailer") {
+    case s: String { s.contains("public_key") }
+    case SailError { false }
+  }, "WgManager.peers_json returns netlink JSON")
+  assert_true(switch ok_mgr.teardown("wg-airsailer") {
+    case SailError { false }
+    else { true }
+  }, "WgManager.teardown succeeds")
+
+  // Failure propagation in WgManager.reconcile / peers_json / teardown
+  fail_create = WgManager.with_ops(CommandRunner.new((_p, _a) { process.Output.new(0, "", "") }), WgNetlinkOps {
+    create_device: (_ifn: String): Int { -1 },
+    set_device: ok_ops.set_device,
+    set_peer: ok_ops.set_peer,
+    get_peers_json: (_ifn: String): String { "" },
+    delete_device: (_ifn: String): Int { -1 }
+  })
+  assert_true(switch fail_create.reconcile(v4_reconcile_spec) {
+    case SailError { true }
+    else { false }
+  }, "reconcile surfaces create_device error")
+  assert_true(switch fail_create.peers_json("wg-airsailer") {
+    case SailError { true }
+    case String { false }
+  }, "peers_json surfaces empty netlink output")
+  assert_true(switch fail_create.teardown("wg-airsailer") {
+    case SailError { true }
+    else { false }
+  }, "teardown surfaces delete_device error")
+
+  fail_setdev = WgManager.with_ops(CommandRunner.new((_p, _a) { process.Output.new(0, "", "") }), WgNetlinkOps {
+    create_device: ok_ops.create_device,
+    set_device: (_ifn: String, _priv: String, _port: Int, _rep: Int): Int { -1 },
+    set_peer: ok_ops.set_peer,
+    get_peers_json: ok_ops.get_peers_json,
+    delete_device: ok_ops.delete_device
+  })
+  assert_true(switch fail_setdev.reconcile(v4_reconcile_spec) {
+    case SailError { true }
+    else { false }
+  }, "reconcile surfaces set_device error")
+
+  fail_peer = WgManager.with_ops(CommandRunner.new((_p, _a) { process.Output.new(0, "", "") }), WgNetlinkOps {
+    create_device: ok_ops.create_device,
+    set_device: ok_ops.set_device,
+    set_peer: (_ifn: String, _pub: String, _psk: String, _ep: String, _p: Int, _csv: String, _ka: Int): Int { -1 },
+    get_peers_json: ok_ops.get_peers_json,
+    delete_device: ok_ops.delete_device
+  })
+  assert_true(switch fail_peer.reconcile(v4_reconcile_spec) {
+    case SailError { true }
+    else { false }
+  }, "reconcile surfaces set_peer error")
+
+  fail_addr = WgManager.with_ops(CommandRunner.new((prog, args) {
+    if prog == "ip" && args.size > 0 && args[0] == "addr" { return process.Output.new(1, "", "addr err") }
+    process.Output.new(0, "", "")
+  }), ok_ops)
+  assert_true(switch fail_addr.reconcile(v4_reconcile_spec) {
+    case SailError { true }
+    else { false }
+  }, "reconcile surfaces ip addr replace failure")
+
+  fail_link = WgManager.with_ops(CommandRunner.new((prog, args) {
+    if prog == "ip" && args.size > 0 && args[0] == "link" { return process.Output.new(1, "", "link err") }
+    process.Output.new(0, "", "")
+  }), ok_ops)
+  assert_true(switch fail_link.reconcile(v4_reconcile_spec) {
+    case SailError { true }
+    else { false }
+  }, "reconcile surfaces ip link set up failure")
+
+  fail_route = WgManager.with_ops(CommandRunner.new((prog, args) {
+    if prog == "ip" && args.size > 0 && args[0] == "route" { return process.Output.new(1, "", "route err") }
+    process.Output.new(0, "", "")
+  }), ok_ops)
+  assert_true(switch fail_route.reconcile(v4_reconcile_spec) {
+    case SailError { true }
+    else { false }
+  }, "reconcile surfaces ip route replace failure")
 }
 
 fn test_agent_firewall_isolation {

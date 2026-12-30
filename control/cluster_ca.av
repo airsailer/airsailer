@@ -416,6 +416,30 @@ pub fn issue_control_cert(
   }
 }
 
+// Extracts every PEM certificate block from raw `openssl s_client -showcerts` output.
+pub fn extract_pem_certs_from_text(pem_text: String): Array(String) {
+  certs: Array(String) = []
+  begin_mark = "-----BEGIN CERTIFICATE-----"
+  end_mark = "-----END CERTIFICATE-----"
+  pos = 0
+  while pos < pem_text.size {
+    rem = pem_text.slice(pos, pem_text.size)
+    bidx = switch rem.index_of(begin_mark) {
+      case i: Int { i }
+      case nil { break }
+    }
+    after_b = rem.slice(bidx, rem.size)
+    eidx = switch after_b.index_of(end_mark) {
+      case i: Int { i }
+      case nil { break }
+    }
+    block = after_b.slice(0, eidx + end_mark.size)
+    certs.push("${block}\n")
+    pos = pos + bidx + eidx + end_mark.size
+  }
+  certs
+}
+
 // Verifies that a leaf certificate is signed exclusively by the given Cluster CA PEM
 // (disabling system CA stores via -no-CApath -no-CAstore).
 pub fn verify_cert_against_ca(ca_cert_pem: String, leaf_cert_pem: String): Bool | ControlError {

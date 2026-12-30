@@ -29,7 +29,7 @@ import agent.config { AgentConfig, load_agent_config }
 import agent.firewall { AgentFirewall, ProjectNetPolicy }
 import agent.net_reconciler { NetReconciler }
 import agent.nginx_reconciler { NginxReconciler, ProxyBackend, ProxyKind, ProxySpec, ProxyVisibility }
-import agent.wireguard { WgManager, WgMeshSpec, WgPeerSpec }
+import agent.wireguard { WgManager, WgMeshSpec, WgPeerSpec, parse_wg_mesh_json }
 
 pub class AgentService {
   pub config: AgentConfig
@@ -604,42 +604,9 @@ pub class AgentService {
   }
 
   fn handle_wg_reconcile(body: String): http.Response {
-    doc = switch json.Json.parse(body) {
-      case v: json.Json { v }
-      case err: json.JsonError { return json_err(400, "invalid JSON: ${err.message}") }
-    }
-    ifname = doc.str("ifname") ?? "wg-airsailer"
-    listen_port = doc.int("listen_port") ?? 51820
-    tunnel_ip = doc.str("tunnel_ip") ?? ""
-    tunnel_prefix = doc.int("tunnel_prefix") ?? 24
-    priv_key = doc.str("private_key_b64") ?? ""
-    peers: Array(WgPeerSpec) = []
-    if p_iter = doc.arr("peers") {
-      for item in p_iter {
-        aips: Array(String) = []
-        if a_iter = item.arr("allowed_ips") {
-          for a in a_iter {
-            if s = a.str() { aips.push(s) }
-          }
-        }
-        peers.push(WgPeerSpec {
-          node_id: item.str("node_id") ?? "",
-          public_key: item.str("public_key") ?? "",
-          preshared_key: item.str("preshared_key") ?? "",
-          endpoint_ip: item.str("endpoint_ip") ?? "",
-          endpoint_port: item.int("endpoint_port") ?? 51820,
-          allowed_ips: aips,
-          keepalive_sec: item.int("keepalive_sec") ?? 25
-        })
-      }
-    }
-    spec = WgMeshSpec {
-      ifname: ifname,
-      listen_port: listen_port,
-      tunnel_ip: tunnel_ip,
-      tunnel_prefix: tunnel_prefix,
-      private_key_b64: priv_key,
-      peers: peers
+    spec = switch parse_wg_mesh_json(body) {
+      case s: WgMeshSpec { s }
+      case err: SailError { return json_err(400, err.message()) }
     }
     mgr = WgManager.system()
     // Validate the entire WireGuard spec BEFORE mutating nftables or kernel WireGuard state.
@@ -647,7 +614,7 @@ pub class AgentService {
       case err: SailError { return json_err(400, err.message()) }
       else { }
     }
-    switch AgentFirewall.system().apply_wg_port(listen_port) {
+    switch AgentFirewall.system().apply_wg_port(spec.listen_port) {
       case err: SailError { return json_err(500, err.message()) }
       else { }
     }

@@ -1,26 +1,26 @@
 // airsailer-control CLI entrypoint: `serve` and `reset-superadmin`.
 
-import std.fs
 import std.http
-import std.json
 import std.process
 import std.sync { Mutex }
 import std.time
 import std.tls
-import control.agent_client { AgentClient, is_valid_canonical_ip }
+import control.agent_client { AgentClient }
 import control.api { ControlApi }
-import control.cluster_ca {
-  ControlCertBundle,
-  issue_control_cert,
-  write_public_file_0644,
-  write_secret_file_0600
-}
-import control.crypto { ControlError, derive_master_key, random_token_hex }
-import control.db { ClusterCaRow, ControlDb, UserRow }
+import control.crypto { ControlError, derive_master_key }
+import control.db { ControlDb, UserRow }
 import control.join_firewall { JoinFirewall }
-import control.join_service { JoinService, ensure_cluster_ca }
+import control.join_service {
+  ControlCliFlags,
+  ControlPkiPaths,
+  JoinService,
+  bootstrap_control_pki,
+  dispatch_join_tls_request,
+  parse_control_cli_flags,
+  resolve_effective_mtls_dir,
+  validate_control_serve_flags
+}
 import control.telemetry { poll_all_nodes_once }
-import control.tls_engine { is_valid_cert_domain }
 
 fn print_usage {
   puts("airsailer-control — Airsailer multi-node control plane")
@@ -54,32 +54,18 @@ fn main {
   }
   cmd = args[1]
 
-  db_path = "/var/lib/airsailer/control.db"
-  host = "127.0.0.1"
-  port = 8080
-  mtls_dir = ""
-  join_host = ""
-  join_port = 9444
-  join_firewall = false
-  heartbeat_sec = 30
-  out_path = ""
-  email = ""
-  password = ""
-
-  for i in 2..args.size {
-    a = args[i]
-    if a.starts_with("--db=") { db_path = a.slice(5, a.size) }
-    if a.starts_with("--host=") { host = a.slice(7, a.size) }
-    if a.starts_with("--port=") { port = a.slice(7, a.size).to_i() ?? 8080 }
-    if a.starts_with("--mtls-dir=") { mtls_dir = a.slice(11, a.size) }
-    if a.starts_with("--join-host=") { join_host = a.slice(12, a.size) }
-    if a.starts_with("--join-port=") { join_port = a.slice(12, a.size).to_i() ?? 9444 }
-    if a == "--join-firewall" { join_firewall = true }
-    if a.starts_with("--heartbeat-sec=") { heartbeat_sec = a.slice(16, a.size).to_i() ?? 30 }
-    if a.starts_with("--out=") { out_path = a.slice(6, a.size) }
-    if a.starts_with("--email=") { email = a.slice(8, a.size) }
-    if a.starts_with("--password=") { password = a.slice(11, a.size) }
-  }
+  fl = parse_control_cli_flags(args)
+  db_path = fl.db_path
+  host = fl.host
+  port = fl.port
+  mtls_dir = fl.mtls_dir
+  join_host = fl.join_host
+  join_port = fl.join_port
+  join_firewall = fl.join_firewall
+  heartbeat_sec = fl.heartbeat_sec
+  out_path = fl.out_path
+  email = fl.email
+  password = fl.password
 
   if cmd == "backup" {
     if out_path.size == 0 {
@@ -95,62 +81,15 @@ fn main {
       }
     }
     defer cdb.close()
-
-    // Stage VACUUM INTO inside a private 0700 directory so the backup file is never world-readable.
-    stage_dir = "/tmp/airsailer-bak-${random_token_hex(8)}"
-    switch fs.make_dir(stage_dir) {
-      case err: IoError {
-        puts("error: failed to create backup staging dir: ${err.message()}")
-        exit(1)
-      }
-      else { }
-    }
-    defer { _ = fs.remove_dir_all(stage_dir) }
-    ch_dir = switch process.output("chmod", ["700", "--", stage_dir]) {
-      case o: process.Output { o }
-      case err: ProcessError {
-        puts("error: chmod 700 staging dir failed: ${err.message()}")
-        exit(1)
-        return
-      }
-    }
-    if ch_dir.status != 0 {
-      puts("error: chmod 700 staging dir failed: ${ch_dir.stderr.strip()}")
-      exit(1)
-    }
-    stage_file = "${stage_dir}/backup.db"
-    switch cdb.backup_to_file(stage_file) {
+    switch cdb.backup_staged_0600(out_path) {
       case err: ControlError {
         puts("error: backup failed: ${err.message()}")
         exit(1)
       }
-      else { }
-    }
-    ch_file = switch process.output("chmod", ["600", "--", stage_file]) {
-      case o: process.Output { o }
-      case err: ProcessError {
-        puts("error: chmod 600 backup file failed: ${err.message()}")
-        exit(1)
-        return
+      else {
+        puts("Online SQLite backup created cleanly at '${out_path}' (mode 0600)")
       }
     }
-    if ch_file.status != 0 {
-      puts("error: chmod 600 backup file failed: ${ch_file.stderr.strip()}")
-      exit(1)
-    }
-    mv = switch process.output("mv", ["-f", "--", stage_file, out_path]) {
-      case o: process.Output { o }
-      case err: ProcessError {
-        puts("error: failed to move backup to '${out_path}': ${err.message()}")
-        exit(1)
-        return
-      }
-    }
-    if mv.status != 0 {
-      puts("error: failed to move backup to '${out_path}': ${mv.stderr.strip()}")
-      exit(1)
-    }
-    puts("Online SQLite backup created cleanly at '${out_path}' (mode 0600)")
     return
   }
 
@@ -212,105 +151,47 @@ fn main {
     restrict_db_permissions(db_path)
 
     // Bootstrap Cluster CA and control-plane mTLS credentials if --mtls-dir or --join-host is set.
-    eff_mtls_dir = if mtls_dir.size > 0 {
-      mtls_dir
-    } else if join_host.size > 0 {
-      "${db_path}.pki"
-    } else {
-      ""
-    }
+    eff_mtls_dir = resolve_effective_mtls_dir(mtls_dir, join_host, db_path)
     ca_file = ""
     ctrl_chain_file = ""
     ctrl_key_file = ""
     if eff_mtls_dir.size > 0 {
-      ca = switch ensure_cluster_ca(init_db, key32) {
-        case c: ClusterCaRow { c }
+      pki = switch bootstrap_control_pki(init_db, key32, eff_mtls_dir, join_host) {
+        case p: ControlPkiPaths { p }
         case err: ControlError {
-          puts("failed to initialize Cluster CA: ${err.message()}")
+          puts("failed to bootstrap control PKI: ${err.message()}")
           init_db.close()
           exit(1)
           return
         }
       }
-      ca_file = "${eff_mtls_dir}/ca.crt"
-      ctrl_chain_file = "${eff_mtls_dir}/control-chain.pem"
-      ctrl_key_file = "${eff_mtls_dir}/control.key"
-      if !fs.exists(ctrl_chain_file) || !fs.exists(ctrl_key_file) {
-        san_ips: Array(String) = ["127.0.0.1"]
-        san_dns: Array(String) = []
-        if join_host.size > 0 && join_host != "0.0.0.0" && join_host != "::" && join_host != "127.0.0.1" {
-          if is_valid_canonical_ip(join_host) {
-            san_ips.push(join_host)
-          } else if is_valid_cert_domain(join_host) {
-            san_dns.push(join_host)
-          }
-        }
-        cb = switch issue_control_cert(key32, ca.ca_cert_pem, ca.ca_key_enc, san_ips, 90, san_dns) {
-          case b: ControlCertBundle { b }
-          case err: ControlError {
-            puts("failed to issue control mTLS cert: ${err.message()}")
-            init_db.close()
-            exit(1)
-            return
-          }
-        }
-        switch write_secret_file_0600(eff_mtls_dir, ctrl_key_file, cb.key_pem) {
-          case err: ControlError {
-            puts("failed to persist control private key: ${err.message()}")
-            init_db.close()
-            exit(1)
-          }
-          else { }
-        }
-        switch write_public_file_0644(eff_mtls_dir, ca_file, ca.ca_cert_pem) {
-          case err: ControlError {
-            puts("failed to persist Cluster CA cert: ${err.message()}")
-            init_db.close()
-            exit(1)
-          }
-          else { }
-        }
-        switch write_public_file_0644(eff_mtls_dir, ctrl_chain_file, "${cb.cert_pem}\n${ca.ca_cert_pem}") {
-          case err: ControlError {
-            puts("failed to persist control cert chain: ${err.message()}")
-            init_db.close()
-            exit(1)
-          }
-          else { }
-        }
-      } else {
-        switch write_public_file_0644(eff_mtls_dir, ca_file, ca.ca_cert_pem) {
-          case err: ControlError {
-            puts("failed to refresh Cluster CA cert: ${err.message()}")
-            init_db.close()
-            exit(1)
-          }
-          else { }
-        }
-      }
-      puts("Cluster CA ready: sha256:${ca.ca_fingerprint}")
+      ca_file = pki.ca_file
+      ctrl_chain_file = pki.chain_file
+      ctrl_key_file = pki.key_file
+      puts("Cluster CA ready: sha256:${pki.ca_fingerprint}")
     }
 
     join_pub_host = if join_host.size > 0 { join_host } else { "127.0.0.1" }
     fw_gate = Mutex(Int).new(0)
 
-    // Enforce fail-closed firewall on non-loopback join listeners, and apply default-drop at startup.
-    if join_host.size > 0 {
-      if !is_loopback(join_host) && !join_firewall {
-        puts("error: refusing to bind join endpoint on non-loopback host '${join_host}' without --join-firewall (nftables whitelist)")
+    // Enforce fail-closed firewall on non-loopback join listeners & validate heartbeat interval.
+    switch validate_control_serve_flags(join_host, join_firewall, heartbeat_sec) {
+      case err: ControlError {
+        puts("error: ${err.message()}")
         init_db.close()
         exit(1)
       }
-      if join_firewall {
-        boot_join_svc = JoinService.create(key32, JoinFirewall.system(), join_port, join_pub_host, true, fw_gate)
-        switch boot_join_svc.sync_active_firewall(init_db) {
-          case err: ControlError {
-            puts("error: failed to initialize join firewall default-drop table: ${err.message()}")
-            init_db.close()
-            exit(1)
-          }
-          else { }
+      else { }
+    }
+    if join_host.size > 0 && join_firewall {
+      boot_join_svc = JoinService.create(key32, JoinFirewall.system(), join_port, join_pub_host, true, fw_gate)
+      switch boot_join_svc.sync_active_firewall(init_db) {
+        case err: ControlError {
+          puts("error: failed to initialize join firewall default-drop table: ${err.message()}")
+          init_db.close()
+          exit(1)
         }
+        else { }
       }
     }
     init_db.close()
@@ -338,35 +219,7 @@ fn main {
                 case tls.TlsError { continue }
               }
               _ = tls.serve_https_conn(conn, (req: tls.HttpsRequest): tls.HttpsReply {
-                if req.method != "POST" || req.path != "/v1/join" {
-                  return tls.HttpsReply {
-                    status: 404,
-                    content_type: "application/json",
-                    body: "{\"error\":\"not found\"}".bytes
-                  }
-                }
-                body = req.body_text() ?? ""
-                cdb = switch ControlDb.open(j_db_path, false) {
-                  case d: ControlDb { d }
-                  case err: ControlError {
-                    return tls.HttpsReply {
-                      status: 500,
-                      content_type: "application/json",
-                      body: "{\"error\":\"db open failed\"}".bytes
-                    }
-                  }
-                }
-                defer cdb.close()
-                // Never trust client-supplied source_ip in JSON: on direct TLS with --join-firewall,
-                // kernel nftables `inet airsailer_join` enforces expected_ip at L3/L4; on loopback,
-                // peer is strictly 127.0.0.1.
-                peer_ip = if j_fw { "" } else { "127.0.0.1" }
-                resp = j_svc.handle_join_exchange(cdb, body, peer_ip, j_fw)
-                tls.HttpsReply {
-                  status: resp.status,
-                  content_type: "application/json",
-                  body: resp.body
-                }
+                dispatch_join_tls_request(j_db_path, j_svc, j_fw, req)
               }, 65536, 5000)
               conn.close()
             }
@@ -402,10 +255,6 @@ fn main {
     }
 
     // Background node heartbeat & LVM thin-pool telemetry poller.
-    if heartbeat_sec != 0 && (heartbeat_sec < 5 || heartbeat_sec > 86400) {
-      puts("error: --heartbeat-sec must be 0 (disabled) or between 5 and 86400")
-      exit(1)
-    }
     if heartbeat_sec > 0 {
       hb_db = db_path
       hb_tok = agent_token

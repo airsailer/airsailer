@@ -5,7 +5,9 @@
 // with `BEGIN IMMEDIATE` transactions and checked binds/steps throughout.
 
 import std.digest
+import std.fs
 import std.json
+import std.process
 import std.sqlite
 import std.time
 import control.crypto { ControlError, hash_password, random_token_hex, verify_password }
@@ -2288,5 +2290,43 @@ pub class ControlDb {
     defer { _ = st.close() }
     bind_t(st, 1, p)?
     _ = step_checked(st)?
+  }
+
+  // Stages an online SQLite backup inside a private 0700 directory, verifies chmod 600,
+  // and atomically moves it into `out_path` so secret rows are never world-readable.
+  pub fn backup_staged_0600(out_path: String): Void | ControlError {
+    p = out_path.strip()
+    if p.size == 0 {
+      return ControlError.new_err("out_path is required")
+    }
+    stage_dir = "/tmp/airsailer-bak-${random_token_hex(8)}"
+    switch fs.make_dir(stage_dir) {
+      case err: IoError { return ControlError.new_err("failed to create backup staging dir: ${err.message()}") }
+      else { }
+    }
+    defer { _ = fs.remove_dir_all(stage_dir) }
+    ch_dir = switch process.output("chmod", ["700", "--", stage_dir]) {
+      case o: process.Output { o }
+      case err: ProcessError { return ControlError.new_err("chmod 700 staging dir failed: ${err.message()}") }
+    }
+    if ch_dir.status != 0 {
+      return ControlError.new_err("chmod 700 staging dir failed: ${ch_dir.stderr.strip()}")
+    }
+    stage_file = "${stage_dir}/backup.db"
+    self.backup_to_file(stage_file)?
+    ch_file = switch process.output("chmod", ["600", "--", stage_file]) {
+      case o: process.Output { o }
+      case err: ProcessError { return ControlError.new_err("chmod 600 backup file failed: ${err.message()}") }
+    }
+    if ch_file.status != 0 {
+      return ControlError.new_err("chmod 600 backup file failed: ${ch_file.stderr.strip()}")
+    }
+    mv = switch process.output("mv", ["-f", "--", stage_file, p]) {
+      case o: process.Output { o }
+      case err: ProcessError { return ControlError.new_err("failed to move backup to '${p}': ${err.message()}") }
+    }
+    if mv.status != 0 {
+      return ControlError.new_err("failed to move backup to '${p}': ${mv.stderr.strip()}")
+    }
   }
 }

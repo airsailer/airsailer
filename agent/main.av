@@ -7,6 +7,12 @@ import std.process
 import std.sync { Mutex }
 import std.tls
 import agent.config { AgentConfig, AgentMode, is_loopback_host, load_agent_config }
+import agent.join_client {
+  JoinClientResult,
+  execute_node_join_live,
+  format_join_success_summary,
+  parse_agent_join_args
+}
 import agent.net_reconciler { NetReconciler }
 import agent.server { AgentService }
 import agent.setup {
@@ -17,18 +23,8 @@ import agent.setup {
   write_agent_config_file,
   write_agent_nginx_mtls_file
 }
-import agent.wireguard { WgKeypair, WgManager, WgMeshSpec, WgPeerSpec, wg_generate_keypair }
-import control.agent_client { is_valid_canonical_ip }
-import control.cluster_ca {
-  NodeCsrBundle,
-  cert_fingerprint_sha256,
-  generate_node_csr,
-  normalize_sha256_fingerprint,
-  write_public_file_0644,
-  write_secret_file_0600
-}
+import agent.wireguard { WgKeypair, WgManager, WgMeshSpec, parse_wg_mesh_json, wg_generate_keypair }
 import control.crypto { ControlError }
-import control.mtls_http { MtlsHttpReply, mtls_http_request }
 import sail_containers { SailError }
 
 fn print_usage {
@@ -44,243 +40,17 @@ fn print_usage {
   puts("  airsailer-agent trim  [--config=/etc/airsailer/agent.json]")
 }
 
-// Fetches the certificate chain presented by `host:port` using shell-free `timeout` + `openssl s_client`
-// and extracts every PEM certificate block so `--ca-sha256` can be verified before trusting TLS.
-fn fetch_presented_certs_pem(host: String, port: Int): Array(String) | String {
-  connect_target = if host.contains(":") { "[${host}]:${port}" } else { "${host}:${port}" }
-  argv: Array(String) = ["10", "openssl", "s_client", "-connect", connect_target, "-showcerts"]
-  if !is_valid_canonical_ip(host) {
-    argv.push("-servername")
-    argv.push(host)
-  }
-  out = switch process.output("timeout", argv) {
-    case o: process.Output { o }
-    case err: ProcessError { return "openssl s_client failed: ${err.message()}" }
-  }
-  pem_text = out.stdout
-  certs: Array(String) = []
-  begin_mark = "-----BEGIN CERTIFICATE-----"
-  end_mark = "-----END CERTIFICATE-----"
-  pos = 0
-  while pos < pem_text.size {
-    rem = pem_text.slice(pos, pem_text.size)
-    bidx = switch rem.index_of(begin_mark) {
-      case i: Int { i }
-      case nil { break }
-    }
-    after_b = rem.slice(bidx, rem.size)
-    eidx = switch after_b.index_of(end_mark) {
-      case i: Int { i }
-      case nil { break }
-    }
-    block = after_b.slice(0, eidx + end_mark.size)
-    certs.push("${block}\n")
-    pos = pos + bidx + eidx + end_mark.size
-  }
-  if certs.size == 0 {
-    return "no certificates presented by ${host}:${port}"
-  }
-  certs
-}
-
 fn run_agent_join(args: Array(String), cfg_path: String) {
-  control_url = ""
-  join_token = ""
-  ca_sha256_raw = ""
-  node_ip = ""
-  certs_dir = "/etc/airsailer/certs"
-  for i in 2..args.size {
-    a = args[i]
-    if a.starts_with("--control=") { control_url = a.slice(10, a.size).strip() }
-    if a.starts_with("--token=") { join_token = a.slice(8, a.size).strip() }
-    if a.starts_with("--ca-sha256=") { ca_sha256_raw = a.slice(12, a.size).strip() }
-    if a.starts_with("--node-ip=") { node_ip = a.slice(10, a.size).strip() }
-    if a.starts_with("--certs-dir=") { certs_dir = a.slice(12, a.size).strip() }
-  }
-  if control_url.size == 0 || join_token.size == 0 || ca_sha256_raw.size == 0 {
-    puts("error: --control, --token, and --ca-sha256 are required for `airsailer-agent join`")
-    exit(1)
-  }
-  expected_fp = switch normalize_sha256_fingerprint(ca_sha256_raw) {
-    case fp: String { fp }
-    case nil {
-      puts("error: invalid --ca-sha256 fingerprint '${ca_sha256_raw}'")
+  ja = parse_agent_join_args(args)
+  res = switch execute_node_join_live(ja.control_url, ja.join_token, ja.ca_sha256, ja.node_ip, ja.certs_dir) {
+    case r: JoinClientResult { r }
+    case err: ControlError {
+      puts("error: ${err.message()}")
       exit(1)
       return
     }
   }
-  if !control_url.starts_with("https://") {
-    puts("error: --control must use https://")
-    exit(1)
-  }
-  rest = control_url.slice(8, control_url.size)
-  slash = rest.index_of("/") ?? rest.size
-  authority = rest.slice(0, slash)
-  c_host = authority
-  c_port = 9444
-  if authority.starts_with("[") {
-    if cb = authority.index_of("]") {
-      c_host = authority.slice(1, cb)
-      tail = authority.slice(cb + 1, authority.size)
-      if tail.starts_with(":") { c_port = tail.slice(1, tail.size).to_i() ?? 9444 }
-    }
-  } else if col = authority.index_of(":") {
-    c_host = authority.slice(0, col)
-    c_port = authority.slice(col + 1, authority.size).to_i() ?? 9444
-  }
-
-  // Verify the server's presented CA/cert matches `--ca-sha256` (zero TOFU / MITM).
-  presented = switch fetch_presented_certs_pem(c_host, c_port) {
-    case cs: Array(String) { cs }
-    case err: String {
-      puts("error: failed to probe join endpoint: ${err}")
-      exit(1)
-      return
-    }
-  }
-  matched_ca = ""
-  for pem in presented {
-    switch cert_fingerprint_sha256(pem) {
-      case fp: String {
-        if fp == expected_fp {
-          matched_ca = pem
-          break
-        }
-      }
-      case ControlError { }
-    }
-  }
-  if matched_ca.size == 0 {
-    puts("error: presented TLS certificate chain does NOT match --ca-sha256 (${expected_fp}); refusing to join")
-    exit(1)
-  }
-
-  // Generate local ECDSA P-256 keypair + CSR (private key never leaves this node).
-  san_ips: Array(String) = ["127.0.0.1"]
-  if node_ip.size > 0 { san_ips.push(node_ip) }
-  csr = switch generate_node_csr("joining-node", san_ips) {
-    case b: NodeCsrBundle { b }
-    case err: ControlError {
-      puts("error: failed to generate node CSR: ${err.message()}")
-      exit(1)
-      return
-    }
-  }
-
-  // Write verified CA cert for strict TLS verification during POST /v1/join.
-  ca_path = "${certs_dir}/ca.crt"
-  key_path = "${certs_dir}/agent.key"
-  crt_path = "${certs_dir}/agent.crt"
-  switch write_public_file_0644(certs_dir, ca_path, matched_ca) {
-    case err: ControlError {
-      puts("error: failed to write ${ca_path}: ${err.message()}")
-      exit(1)
-    }
-    else { }
-  }
-
-  // Generate local WireGuard X25519 keypair in-memory (persisted at 0600 only AFTER join + CA re-verification).
-  wg_kp = switch wg_generate_keypair() {
-    case kp: WgKeypair { kp }
-    case err: SailError {
-      puts("error: failed to generate WireGuard keypair: ${err.message()}")
-      exit(1)
-      return
-    }
-  }
-  wg_key_path = "${certs_dir}/wg.key"
-
-  pb = json.Json.object()
-  pb.set("join_token", join_token)
-  pb.set("csr_pem", csr.csr_pem)
-  pb.set("wg_public_key", wg_kp.public_key)
-  pb.set("wg_port", 51820)
-  join_url = "${control_url}/v1/join"
-  rep = switch mtls_http_request("POST", join_url, pb.end().to_s(), "", ca_path, "", "", 15000) {
-    case r: MtlsHttpReply { r }
-    case err: ControlError {
-      puts("error: join request failed: ${err.message()}")
-      exit(1)
-      return
-    }
-  }
-  if rep.status < 200 || rep.status >= 300 {
-    puts("error: join rejected (HTTP ${rep.status}): ${rep.body}")
-    exit(1)
-  }
-  doc = switch json.Json.parse(rep.body) {
-    case v: json.Json { v }
-    case err: json.JsonError {
-      puts("error: invalid JSON from join response: ${err.message}")
-      exit(1)
-      return
-    }
-  }
-  node_id = doc.str("node_id") ?? ""
-  node_cert = doc.str("node_cert_pem") ?? ""
-  ca_cert = doc.str("ca_cert_pem") ?? matched_ca
-  priv_ip = doc.str("private_ip") ?? "127.0.0.1"
-  subnet = doc.str("container_subnet") ?? "10.100.0.0/24"
-  if node_id.size == 0 || node_cert.size == 0 {
-    puts("error: incomplete join response from control plane")
-    exit(1)
-  }
-
-  // Re-verify returned ca_cert_pem against --ca-sha256 before persisting.
-  returned_fp = switch cert_fingerprint_sha256(ca_cert) {
-    case fp: String { fp }
-    case err: ControlError {
-      puts("error: invalid ca_cert_pem returned by control plane: ${err.message()}")
-      exit(1)
-      return
-    }
-  }
-  if returned_fp != expected_fp {
-    puts("error: returned ca_cert_pem fingerprint (${returned_fp}) does NOT match --ca-sha256 (${expected_fp}); aborting")
-    exit(1)
-  }
-
-  // Persist private keys at mode 0600 BEFORE writing key bytes, and check every write/chmod.
-  switch write_secret_file_0600(certs_dir, key_path, csr.key_pem) {
-    case err: ControlError {
-      puts("error: failed to persist node private key: ${err.message()}")
-      exit(1)
-    }
-    else { }
-  }
-  switch write_secret_file_0600(certs_dir, wg_key_path, "${wg_kp.private_key}\n") {
-    case err: ControlError {
-      puts("error: failed to persist WireGuard private key: ${err.message()}")
-      exit(1)
-    }
-    else { }
-  }
-  switch write_public_file_0644(certs_dir, ca_path, ca_cert) {
-    case err: ControlError {
-      puts("error: failed to persist Cluster CA cert: ${err.message()}")
-      exit(1)
-    }
-    else { }
-  }
-  switch write_public_file_0644(certs_dir, crt_path, node_cert) {
-    case err: ControlError {
-      puts("error: failed to persist signed node cert: ${err.message()}")
-      exit(1)
-    }
-    else { }
-  }
-
-  puts("Joined cluster successfully!")
-  puts("  node_id:          ${node_id}")
-  puts("  private_ip:       ${priv_ip}")
-  puts("  container_subnet: ${subnet}")
-  puts("  mTLS cert:        ${crt_path}")
-  puts("  mTLS key:         ${key_path} (0600)")
-  puts("  Cluster CA:       ${ca_path}")
-  if cfg_path.size > 0 {
-    puts("  Update ${cfg_path} with tls_cert_path/tls_key_path/tls_ca_path and listen_addr=${priv_ip}:9443, then run:")
-    puts("    sudo systemctl restart airsailer-agent")
-  }
+  puts(format_join_success_summary(res, cfg_path))
 }
 
 fn main {
@@ -407,41 +177,13 @@ fn main {
         return
       }
     }
-    doc = switch json.Json.parse(raw) {
-      case v: json.Json { v }
-      case err: json.JsonError {
-        puts("error: invalid JSON in '${spec_path}': ${err.message}")
+    spec = switch parse_wg_mesh_json(raw) {
+      case s: WgMeshSpec { s }
+      case err: SailError {
+        puts("error: invalid WireGuard spec in '${spec_path}': ${err.message()}")
         exit(1)
         return
       }
-    }
-    peers: Array(WgPeerSpec) = []
-    if p_iter = doc.arr("peers") {
-      for item in p_iter {
-        aips: Array(String) = []
-        if a_iter = item.arr("allowed_ips") {
-          for a in a_iter {
-            if s = a.str() { aips.push(s) }
-          }
-        }
-        peers.push(WgPeerSpec {
-          node_id: item.str("node_id") ?? "",
-          public_key: item.str("public_key") ?? "",
-          preshared_key: item.str("preshared_key") ?? "",
-          endpoint_ip: item.str("endpoint_ip") ?? "",
-          endpoint_port: item.int("endpoint_port") ?? 51820,
-          allowed_ips: aips,
-          keepalive_sec: item.int("keepalive_sec") ?? 25
-        })
-      }
-    }
-    spec = WgMeshSpec {
-      ifname: doc.str("ifname") ?? "wg-airsailer",
-      listen_port: doc.int("listen_port") ?? 51820,
-      tunnel_ip: doc.str("tunnel_ip") ?? "",
-      tunnel_prefix: doc.int("tunnel_prefix") ?? 24,
-      private_key_b64: doc.str("private_key_b64") ?? "",
-      peers: peers
     }
     switch WgManager.system().reconcile(spec) {
       case err: SailError {

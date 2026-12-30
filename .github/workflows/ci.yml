@@ -154,6 +154,10 @@ jobs:
 
   mutation-testing:
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -174,19 +178,19 @@ jobs:
       - name: Fetch dependencies
         run: avant fetch
 
-      - name: Run mutation testing
+      - name: Run mutation testing (shard ${{ matrix.shard }}/3)
         run: |
           set -o pipefail
-          avant test --mutate | tee /tmp/mutation-report.txt
+          avant test --mutate --shard "${{ matrix.shard }}/3" | tee "/tmp/mutation-report-shard-${{ matrix.shard }}.txt"
           {
-            echo "## Airsailer — Mutation Testing"
+            echo "## Airsailer — Mutation Testing (Shard ${{ matrix.shard }}/3)"
             echo '```'
-            grep -E "^(mutate |Mutation score:)" /tmp/mutation-report.txt || head -20 /tmp/mutation-report.txt
+            grep -E "^(mutate |Mutation score:)" "/tmp/mutation-report-shard-${{ matrix.shard }}.txt" || head -20 "/tmp/mutation-report-shard-${{ matrix.shard }}.txt"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload mutation testing report
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: airsailer-mutation-report
-          path: /tmp/mutation-report.txt
+          name: airsailer-mutation-report-shard-${{ matrix.shard }}
+          path: /tmp/mutation-report-shard-${{ matrix.shard }}.txt

@@ -5,8 +5,19 @@ import std.fs
 import std.http
 import std.json
 import std.process
-import std.sync { Channel }
+import std.sync { Channel, Mutex }
 import std.tls
+import agent.join_client {
+  AgentJoinArgs,
+  JoinClientResult,
+  JoinControlTarget,
+  execute_node_join,
+  execute_node_join_live,
+  fetch_presented_certs_pem,
+  format_join_success_summary,
+  parse_agent_join_args,
+  parse_join_control_url
+}
 import control.agent_client { AgentClient, AgentHttpReply }
 import control.api { ControlApi }
 import control.cluster_ca {
@@ -15,17 +26,30 @@ import control.cluster_ca {
   NodeCsrBundle,
   SignedNodeCert,
   cert_fingerprint_sha256,
+  extract_pem_certs_from_text,
   generate_node_csr,
   init_cluster_ca,
   issue_control_cert,
   normalize_sha256_fingerprint,
   sign_node_csr,
-  verify_cert_against_ca
+  verify_cert_against_ca,
+  write_public_file_0644,
+  write_secret_file_0600
 }
 import control.crypto { ControlError, derive_master_key, random_token_hex }
 import control.db { ClusterCaRow, ControlDb, JoinTicketIssued, JoinTicketRow, NodeCertRow, NodeRow, UserRow }
 import control.join_firewall { JoinFirewall, NftExecResult }
-import control.join_service { JoinService, ensure_cluster_ca }
+import control.join_service {
+  ControlCliFlags,
+  ControlPkiPaths,
+  JoinService,
+  bootstrap_control_pki,
+  dispatch_join_tls_request,
+  ensure_cluster_ca,
+  parse_control_cli_flags,
+  resolve_effective_mtls_dir,
+  validate_control_serve_flags
+}
 import control.mtls_http { MtlsHttpReply, mtls_http_request }
 
 fn assert_true(cond: Bool, name: String) {
@@ -128,8 +152,8 @@ fn test_cluster_ca_and_certs {
   }
   assert_true(bad_san, "sign_node_csr rejects invalid SAN IP")
 
-  // Issue control cert
-  ctrl_cert = switch issue_control_cert(key32, ca.ca_cert_pem, ca.ca_key_enc, ["127.0.0.1"], 90) {
+  // Issue control cert (with IP + DNS SANs) & extract_pem_certs_from_text
+  ctrl_cert = switch issue_control_cert(key32, ca.ca_cert_pem, ca.ca_key_enc, ["127.0.0.1"], 90, ["control.airsailer.test"]) {
     case b: ControlCertBundle { b }
     case err: ControlError {
       puts("FAIL issue_control_cert: ${err.message()}")
@@ -141,7 +165,32 @@ fn test_cluster_ca_and_certs {
     case b: Bool { b }
     case ControlError { false }
   }
-  assert_true(ctrl_ok, "control cert verifies against Cluster CA")
+  assert_true(ctrl_ok, "control cert with DNS SAN verifies against Cluster CA")
+
+  chain_txt = "noise\n${ctrl_cert.cert_pem}\nmore noise\n${ca.ca_cert_pem}\nend"
+  extracted = extract_pem_certs_from_text(chain_txt)
+  assert_true(extracted.size == 2 && extracted[0].contains("BEGIN CERTIFICATE"), "extract_pem_certs_from_text extracts all PEM blocks")
+  assert_true(extract_pem_certs_from_text("no certs here").size == 0, "extract_pem_certs_from_text returns empty for non-PEM")
+
+  // write_secret_file_0600 and write_public_file_0644
+  tmp_sec = "/tmp/airsailer-test-sec-${random_token_hex(6)}"
+  defer { _ = fs.remove_dir_all(tmp_sec) }
+  switch write_secret_file_0600(tmp_sec, "${tmp_sec}/k.key", "SECRET") {
+    case err: ControlError {
+      puts("FAIL write_secret_file_0600: ${err.message()}")
+      exit(1)
+    }
+    else { }
+  }
+  switch write_public_file_0644(tmp_sec, "${tmp_sec}/c.crt", "PUBLIC") {
+    case err: ControlError {
+      puts("FAIL write_public_file_0644: ${err.message()}")
+      exit(1)
+    }
+    else { }
+  }
+  assert_true((fs.read("${tmp_sec}/k.key") ?? "") == "SECRET", "write_secret_file_0600 writes content cleanly")
+  assert_true((fs.read("${tmp_sec}/c.crt") ?? "") == "PUBLIC", "write_public_file_0644 writes content cleanly")
 }
 
 fn test_join_firewall {
@@ -396,11 +445,15 @@ fn test_join_db_and_service_flow {
   }
   assert_true(tok_crlf_rej, "mtls_http_request rejects CRLF in bearer_token")
 
-  // 7. Create + revoke a pending ticket before use
+  // 7. Create + list + revoke a pending ticket before use + bootstrap_control_pki
   r_tkt2 = api.handle(http.Request.build("POST", "/api/v1/nodes/join-tickets", [
     http.Header { name: "Authorization", value: "Bearer ${sess_tok}" }
   ], "{\"node_name\":\"wing3\",\"expected_ip\":\"147.135.39.203\",\"network_mode\":\"lan\",\"ttl_seconds\":120}".bytes))
   assert_true(r_tkt2.status == 201, "second join ticket created")
+  r_list = api.handle(http.Request.build("GET", "/api/v1/nodes/join-tickets", [
+    http.Header { name: "Authorization", value: "Bearer ${sess_tok}" }
+  ]))
+  assert_true(r_list.status == 200 && (r_list.body_text() ?? "").contains("wing3"), "GET /api/v1/nodes/join-tickets lists pending ticket")
   tkt2_doc = switch json.Json.parse(r_tkt2.body_text() ?? "") {
     case v: json.Json { v }
     case err: json.JsonError {
@@ -414,6 +467,32 @@ fn test_join_db_and_service_flow {
     http.Header { name: "Authorization", value: "Bearer ${sess_tok}" }
   ]))
   assert_true(r_del.status == 200, "DELETE /api/v1/nodes/join-tickets/:id revokes pending ticket")
+  r_del_again = api.handle(http.Request.build("DELETE", "/api/v1/nodes/join-tickets/${tid2}", [
+    http.Header { name: "Authorization", value: "Bearer ${sess_tok}" }
+  ]))
+  assert_true(r_del_again.status == 404, "DELETE already-revoked ticket returns 404")
+
+  // bootstrap_control_pki (initial + idempotent refresh)
+  tmp_boot = "/tmp/airsailer-test-bootpki-${random_token_hex(6)}"
+  defer { _ = fs.remove_dir_all(tmp_boot) }
+  pki1 = switch bootstrap_control_pki(cdb, key32, tmp_boot, "147.135.39.208") {
+    case p: ControlPkiPaths { p }
+    case err: ControlError {
+      puts("FAIL bootstrap_control_pki: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  assert_true(fs.exists(pki1.ca_file) && fs.exists(pki1.chain_file) && fs.exists(pki1.key_file), "bootstrap_control_pki writes CA, chain, and key")
+  pki2 = switch bootstrap_control_pki(cdb, key32, tmp_boot, "147.135.39.208") {
+    case p: ControlPkiPaths { p }
+    case err: ControlError {
+      puts("FAIL bootstrap_control_pki refresh: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  assert_true(pki2.ca_fingerprint == pki1.ca_fingerprint, "bootstrap_control_pki is idempotent on restart")
 
   // 8. Live native mTLS loopback round-trip using Cluster CA + signed node cert + control client cert!
   tmp_pki = "/tmp/airsailer-test-mtls-${random_token_hex(6)}"
@@ -502,6 +581,388 @@ fn test_join_db_and_service_flow {
     case ControlError { true }
   }
   assert_true(no_cert_rejected, "native mTLS rejects client without Cluster CA client cert")
+
+  // AgentClient.mtls_client + URL/ca_file validation
+  _ = AgentClient.mtls_client(ca_p, ctrl_crt_p, ctrl_key_p)
+  bad_scheme = switch mtls_http_request("GET", "http://127.0.0.1:9443/v1/health", "", "", ca_p) {
+    case MtlsHttpReply { false }
+    case ControlError { true }
+  }
+  assert_true(bad_scheme, "mtls_http_request rejects http:// scheme")
+  bad_v6 = switch mtls_http_request("GET", "https://[::1/v1/health", "", "", ca_p) {
+    case MtlsHttpReply { false }
+    case ControlError { true }
+  }
+  assert_true(bad_v6, "mtls_http_request rejects malformed IPv6 URL")
+  empty_ca = switch mtls_http_request("GET", "https://[2001:db8::1]:9443/v1/health", "", "", "") {
+    case MtlsHttpReply { false }
+    case ControlError { true }
+  }
+  assert_true(empty_ca, "mtls_http_request rejects empty ca_file")
+
+  // 9. Unit-test agent/join_client.av (parse_join_control_url + execute_node_join full flow & security rejections)
+  t_v4 = switch parse_join_control_url("https://147.135.39.208:9444") {
+    case t: JoinControlTarget { t }
+    case err: ControlError {
+      puts("FAIL parse v4: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  assert_true(t_v4.host == "147.135.39.208" && t_v4.port == 9444, "parse_join_control_url parses IPv4:port")
+  t_v6 = switch parse_join_control_url("https://[2001:db8::1]:9445") {
+    case t: JoinControlTarget { t }
+    case err: ControlError {
+      puts("FAIL parse v6: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  assert_true(t_v6.host == "2001:db8::1" && t_v6.port == 9445, "parse_join_control_url parses bracketed IPv6:port")
+  bad_ctrl = switch parse_join_control_url("http://127.0.0.1:9444") {
+    case JoinControlTarget { false }
+    case ControlError { true }
+  }
+  assert_true(bad_ctrl, "parse_join_control_url rejects plaintext http://")
+
+  jc_dir = "/tmp/airsailer-test-jc-${random_token_hex(6)}"
+  defer { _ = fs.remove_dir_all(jc_dir) }
+  // Wrong presented CA fingerprint rejected BEFORE posting token
+  wrong_ca_posted = false
+  wrong_ca_rej = switch execute_node_join(
+    "https://147.135.39.208:9444",
+    "tok-123",
+    "0000000000000000000000000000000000000000000000000000000000000000",
+    "147.135.39.204",
+    jc_dir,
+    (_h, _p) { [ca_cert_pem] },
+    (_u, _b, _c) {
+      wrong_ca_posted = true
+      MtlsHttpReply { status: 201, body: "{}" }
+    }
+  ) {
+    case JoinClientResult { false }
+    case ControlError { true }
+  }
+  assert_true(wrong_ca_rej && !wrong_ca_posted, "execute_node_join rejects mismatched presented CA fingerprint before posting token")
+
+  // Valid execute_node_join persists ca.crt, agent.crt, agent.key, wg.key
+  jb_ok = json.Json.object()
+  jb_ok.set("node_id", "nod_joined1")
+  jb_ok.set("node_cert_pem", node_cert_pem)
+  jb_ok.set("ca_cert_pem", ca_cert_pem)
+  jb_ok.set("private_ip", "10.99.0.5")
+  jb_ok.set("container_subnet", "10.100.5.0/24")
+  jc_res = switch execute_node_join(
+    "https://147.135.39.208:9444",
+    "tok-123",
+    ca_fp,
+    "147.135.39.204",
+    jc_dir,
+    (_h, _p) { [ca_cert_pem] },
+    (_u, _b, _c) { MtlsHttpReply { status: 201, body: jb_ok.end().to_s() } }
+  ) {
+    case r: JoinClientResult { r }
+    case err: ControlError {
+      puts("FAIL execute_node_join: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  assert_true(jc_res.node_id == "nod_joined1" && fs.exists(jc_res.key_path) && fs.exists(jc_res.wg_key_path), "execute_node_join persists signed cert, agent.key, and wg.key")
+
+  // Rejected HTTP status & malformed JSON & incomplete response
+  http_err_rej = switch execute_node_join(
+    "https://147.135.39.208:9444",
+    "tok-123",
+    ca_fp,
+    "",
+    jc_dir,
+    (_h, _p) { [ca_cert_pem] },
+    (_u, _b, _c) { MtlsHttpReply { status: 403, body: "{\"error\":\"denied\"}" } }
+  ) {
+    case JoinClientResult { false }
+    case ControlError { true }
+  }
+  assert_true(http_err_rej, "execute_node_join rejects HTTP 403")
+
+  bad_resp_rej = switch execute_node_join(
+    "https://147.135.39.208:9444",
+    "tok-123",
+    ca_fp,
+    "",
+    jc_dir,
+    (_h, _p) { [ca_cert_pem] },
+    (_u, _b, _c) { MtlsHttpReply { status: 201, body: "{}" } }
+  ) {
+    case JoinClientResult { false }
+    case ControlError { true }
+  }
+  assert_true(bad_resp_rej, "execute_node_join rejects incomplete join response")
+
+  // Returned CA fingerprint mismatch rejected before persisting keys
+  other_ca2 = switch init_cluster_ca(key32, "Other CA 2") {
+    case b: ClusterCaBundle { b }
+    case err: ControlError {
+      puts("FAIL other ca2: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  jb_wrong_ca = json.Json.object()
+  jb_wrong_ca.set("node_id", "nod_x")
+  jb_wrong_ca.set("node_cert_pem", node_cert_pem)
+  jb_wrong_ca.set("ca_cert_pem", other_ca2.ca_cert_pem)
+  wrong_ret_ca = switch execute_node_join(
+    "https://147.135.39.208:9444",
+    "tok-123",
+    ca_fp,
+    "",
+    jc_dir,
+    (_h, _p) { [ca_cert_pem] },
+    (_u, _b, _c) { MtlsHttpReply { status: 201, body: jb_wrong_ca.end().to_s() } }
+  ) {
+    case JoinClientResult { false }
+    case ControlError { true }
+  }
+  assert_true(wrong_ret_ca, "execute_node_join rejects returned ca_cert_pem fingerprint mismatch")
+
+  // validate_control_serve_flags + dispatch_join_tls_request + JoinService error branches
+  assert_true(switch validate_control_serve_flags("147.135.39.208", false, 30) {
+    case ControlError { true }
+    else { false }
+  }, "validate_control_serve_flags rejects non-loopback join without --join-firewall")
+  assert_true(switch validate_control_serve_flags("127.0.0.1", false, 2) {
+    case ControlError { true }
+    else { false }
+  }, "validate_control_serve_flags rejects heartbeat_sec < 5")
+  assert_true(switch validate_control_serve_flags("147.135.39.208", true, 30) {
+    case ControlError { false }
+    else { true }
+  }, "validate_control_serve_flags accepts valid production join + heartbeat")
+
+  r_j404 = dispatch_join_tls_request(tmp_db, join_svc, false, tls.HttpsRequest {
+    method: "GET",
+    path: "/wrong",
+    headers: Hash(String, String).new(),
+    body: "".bytes
+  })
+  assert_true(r_j404.status == 404, "dispatch_join_tls_request returns 404 on wrong route")
+  r_j400 = dispatch_join_tls_request(tmp_db, join_svc, false, tls.HttpsRequest {
+    method: "POST",
+    path: "/v1/join",
+    headers: Hash(String, String).new(),
+    body: "{bad-json".bytes
+  })
+  assert_true(r_j400.status == 400, "dispatch_join_tls_request returns 400 on bad JSON")
+
+  // JoinService validation error branches
+  assert_true(join_svc.handle_create_ticket(cdb, SessionRow { user_id: admin.id, email: admin.email, role: "super_admin", totp_enabled: false, totp_verified: true, expires_at: 0 }, "{bad").status == 400, "handle_create_ticket bad JSON -> 400")
+  assert_true(join_svc.handle_create_ticket(cdb, SessionRow { user_id: admin.id, email: admin.email, role: "super_admin", totp_enabled: false, totp_verified: true, expires_at: 0 }, "{\"node_name\":\"bad/name\",\"expected_ip\":\"1.2.3.4\"}").status == 400, "handle_create_ticket bad node_name -> 400")
+  assert_true(join_svc.handle_create_ticket(cdb, SessionRow { user_id: admin.id, email: admin.email, role: "super_admin", totp_enabled: false, totp_verified: true, expires_at: 0 }, "{\"node_name\":\"n1\",\"expected_ip\":\"not-ip\"}").status == 400, "handle_create_ticket bad expected_ip -> 400")
+  assert_true(join_svc.handle_create_ticket(cdb, SessionRow { user_id: admin.id, email: admin.email, role: "super_admin", totp_enabled: false, totp_verified: true, expires_at: 0 }, "{\"node_name\":\"n1\",\"expected_ip\":\"1.2.3.4\",\"network_mode\":\"bogus\"}").status == 400, "handle_create_ticket bad network_mode -> 400")
+  assert_true(join_svc.handle_revoke_node_cert(cdb, SessionRow { user_id: admin.id, email: admin.email, role: "super_admin", totp_enabled: false, totp_verified: true, expires_at: 0 }, "nod_missing").status == 404, "handle_revoke_node_cert unknown -> 404")
+  assert_true(join_svc.handle_join_exchange(cdb, "{\"join_token\":\"t\",\"csr_pem\":\"-----BEGIN CERTIFICATE REQUEST-----\\nX\",\"wg_public_key\":\"short\"}", "1.2.3.4").status == 400, "handle_join_exchange bad wg_public_key -> 400")
+  assert_true(join_svc.handle_join_exchange(cdb, "{\"join_token\":\"t\",\"csr_pem\":\"-----BEGIN CERTIFICATE REQUEST-----\\nX\",\"wg_port\":70000}", "1.2.3.4").status == 400, "handle_join_exchange bad wg_port -> 400")
+  assert_true(join_svc.handle_join_exchange(cdb, "{\"join_token\":\"\",\"csr_pem\":\"\"}", "1.2.3.4").status == 400, "handle_join_exchange missing token/csr -> 400")
+  assert_true(join_svc.handle_join_exchange(cdb, "{\"join_token\":\"t\",\"csr_pem\":\"not-a-csr\"}", "1.2.3.4").status == 400, "handle_join_exchange bad csr header -> 400")
+  // Valid wg_public_key exercises is_valid_wg_pubkey full loop
+  assert_true(join_svc.handle_join_exchange(cdb, "{\"join_token\":\"unknown-tok\",\"csr_pem\":\"-----BEGIN CERTIFICATE REQUEST-----\\nX\",\"wg_public_key\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE=\"}", "1.2.3.4").status == 401, "handle_join_exchange valid wg_public_key reaches token check -> 401")
+
+  // JoinService with fw_gate + failing apply_fn rollback + IPv6 control_join_host
+  fw_gate = Mutex(Int).new(0)
+  fail_fw = JoinFirewall.new((_p: String, _a: Array(String)): NftExecResult {
+    NftExecResult { status: 1, stderr: "nft failed" }
+  })
+  fail_join_svc = JoinService.new(key32, fail_fw, 9444, "2001:db8::1", true, fw_gate)
+  assert_true(fail_join_svc.handle_create_ticket(cdb, SessionRow { user_id: admin.id, email: admin.email, role: "super_admin", totp_enabled: false, totp_verified: true, expires_at: 0 }, "{\"node_name\":\"fwfail\",\"expected_ip\":\"198.51.100.55\"}").status == 500, "JoinService rolls back ticket on firewall apply failure")
+  // bootstrap_control_pki with DNS join_host
+  pki_dns = "/tmp/airsailer-test-pki-dns-${random_token_hex(6)}"
+  defer { _ = fs.remove_dir_all(pki_dns) }
+  assert_true(switch bootstrap_control_pki(cdb, key32, pki_dns, "ctrl.example.com") {
+    case ControlError { false }
+    else { true }
+  }, "bootstrap_control_pki supports DNS SAN join_host")
+
+  // DB unit coverage: idempotent save_cluster_ca_if_absent, upsert_node_cert, get_node_cert, allocate_next_wg_ip with existing nodes, create/consume validation
+  _ = cdb.save_cluster_ca_if_absent(ca_cert_pem, "enc", ca_fp)
+  _ = cdb.upsert_node_cert("nod_extra", "DEADBEEF", node_cert_pem, 9999999999999)
+  got_cert = switch cdb.get_node_cert("nod_extra") {
+    case c: NodeCertRow { c.serial_hex == "DEADBEEF" }
+    else { false }
+  }
+  assert_true(got_cert, "upsert_node_cert and get_node_cert roundtrip")
+  assert_true(switch cdb.get_node_cert("nod_nonexistent") {
+    case nil { true }
+    else { false }
+  }, "get_node_cert missing -> nil")
+  _ = cdb.register_node("wg-seed-2", "10.99.0.2", "198.51.100.2", "https://10.99.0.2:9443", "10.100.2.0/24")
+  _ = cdb.create_join_ticket("wg-seed-3", "198.51.100.3", "wireguard", 300, admin.id)
+  assert_true(switch cdb.create_join_ticket("", "1.2.3.4", "lan", 300, admin.id) {
+    case ControlError { true }
+    else { false }
+  }, "db.create_join_ticket rejects empty node_name")
+  assert_true(switch cdb.create_join_ticket("n", "", "lan", 300, admin.id) {
+    case ControlError { true }
+    else { false }
+  }, "db.create_join_ticket rejects empty expected_ip")
+  assert_true(switch cdb.create_join_ticket("n", "1.2.3.4", "bad", 300, admin.id) {
+    case ControlError { true }
+    else { false }
+  }, "db.create_join_ticket rejects invalid network_mode")
+  assert_true(switch cdb.consume_join_ticket("", "1.2.3.4") {
+    case ControlError { true }
+    else { false }
+  }, "db.consume_join_ticket rejects empty token")
+
+  // Cluster CA validation branches
+  assert_true(switch cert_fingerprint_sha256("not-a-cert") {
+    case ControlError { true }
+    else { false }
+  }, "cert_fingerprint_sha256 rejects missing header")
+  assert_true(switch generate_node_csr("bad/node", ["127.0.0.1"]) {
+    case ControlError { true }
+    else { false }
+  }, "generate_node_csr rejects bad node_name")
+  assert_true(switch sign_node_csr(key32, ca_cert_pem, ca_row.ca_key_enc, "bad/id", csr.csr_pem, ["127.0.0.1"], 365) {
+    case ControlError { true }
+    else { false }
+  }, "sign_node_csr rejects bad node_id")
+  assert_true(switch sign_node_csr(key32, ca_cert_pem, ca_row.ca_key_enc, "nod_ok", "not-csr", ["127.0.0.1"], 365) {
+    case ControlError { true }
+    else { false }
+  }, "sign_node_csr rejects bad csr_pem")
+  assert_true(switch sign_node_csr(key32, ca_cert_pem, ca_row.ca_key_enc, "nod_ok", csr.csr_pem, ["127.0.0.1"], 999) {
+    case ControlError { true }
+    else { false }
+  }, "sign_node_csr rejects days > 825")
+  assert_true(switch sign_node_csr(key32, ca_cert_pem, ca_row.ca_key_enc, "nod_ok", csr.csr_pem, [], 30) {
+    case ControlError { true }
+    else { false }
+  }, "sign_node_csr rejects empty SANs")
+  assert_true(switch issue_control_cert(key32, ca_cert_pem, ca_row.ca_key_enc, ["bad host!"], 30) {
+    case ControlError { true }
+    else { false }
+  }, "issue_control_cert rejects invalid SAN")
+  assert_true(switch verify_cert_against_ca(ca_cert_pem, "not-a-cert") {
+    case ok: Bool { !ok }
+    case ControlError { true }
+  }, "verify_cert_against_ca rejects garbage cert")
+
+  // join_client URL & argument validation branches
+  assert_true(switch parse_join_control_url("https://[::1") {
+    case ControlError { true }
+    else { false }
+  }, "parse_join_control_url rejects unclosed IPv6")
+  assert_true(switch parse_join_control_url("https://127.0.0.1:99999") {
+    case ControlError { true }
+    else { false }
+  }, "parse_join_control_url rejects port > 65535")
+  assert_true(switch execute_node_join("", "", "", "", jc_dir, (_h, _p) { [] }, (_u, _b, _c) { MtlsHttpReply { status: 200, body: "" } }) {
+    case ControlError { true }
+    else { false }
+  }, "execute_node_join rejects missing required args")
+  assert_true(switch execute_node_join("https://127.0.0.1:9444", "tok", "not-hex", "", jc_dir, (_h, _p) { [] }, (_u, _b, _c) { MtlsHttpReply { status: 200, body: "" } }) {
+    case ControlError { true }
+    else { false }
+  }, "execute_node_join rejects invalid ca_sha256")
+  assert_true(switch execute_node_join("https://127.0.0.1:9444", "tok", ca_fp, "", jc_dir, (_h, _p) { [ca_cert_pem] }, (_u, _b, _c) { MtlsHttpReply { status: 201, body: "{bad-json" } }) {
+    case ControlError { true }
+    else { false }
+  }, "execute_node_join rejects invalid JSON response")
+
+  // Raw TLS HTTP framing tests for control/mtls_http.av + live fetch_presented_certs_pem!
+  raw_responses = [
+    "HTTP/1.1 200 OK\r\nTransfer-Encoding: Chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n",
+    "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n5\r\nhello\r\n0\r\n\r\n",
+    "HTTP/1.1 200 OK\r\nContent-Length: abc\r\n\r\n",
+    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 5\r\n\r\nhi",
+    "HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\nshort",
+    "GARBAGE\r\n\r\n",
+    "HTTP/1.1 ABC OK\r\n\r\n",
+    "NO_HEADER_END",
+    "HTTP/1.1 403 Forbidden\r\nContent-Length: 2\r\n\r\n{}"
+  ]
+  raw_port_ch = Channel(Int).new(1)
+  _ = spawn {
+    switch tls.listen(0, node_crt_p, node_key_p, "127.0.0.1") {
+      case lst: tls.Listener {
+        defer lst.close()
+        _ = raw_port_ch.send(lst.port())
+        // 9 raw framing responses + 1 s_client cert probe + 1 execute_node_join_live probe
+        for idx in 0..(raw_responses.size + 2) {
+          switch lst.accept() {
+            case conn: tls.Conn {
+              if idx < raw_responses.size {
+                _ = conn.read(1024)
+                _ = conn.write(raw_responses[idx].bytes)
+              }
+              conn.close()
+            }
+            case tls.TlsError { }
+          }
+        }
+      }
+      case tls.TlsError { _ = raw_port_ch.send(0) }
+    }
+  }
+  rport = switch raw_port_ch.recv() {
+    case p: Int { p }
+    case nil { 0 }
+  }
+  assert_true(rport > 0, "raw TLS framing server started")
+  r_chunk = switch mtls_http_request("GET", "https://127.0.0.1:${rport}/c", "", "", ca_p, "", "", 5000) {
+    case r: MtlsHttpReply { r.status == 200 && r.body == "hello" }
+    case ControlError { false }
+  }
+  assert_true(r_chunk, "mtls_http_request decodes chunked Transfer-Encoding")
+  for _j in 0..7 {
+    bad_frame = switch mtls_http_request("GET", "https://127.0.0.1:${rport}/bad", "", "", ca_p, "", "", 5000) {
+      case MtlsHttpReply { false }
+      case ControlError { true }
+    }
+    assert_true(bad_frame, "mtls_http_request rejects malformed/smuggled HTTP response")
+  }
+  r_403 = switch mtls_http_request("GET", "https://127.0.0.1:${rport}/403", "", "", ca_p, "", "", 5000) {
+    case r: MtlsHttpReply { r.status == 403 && r.body == "{}" }
+    case ControlError { false }
+  }
+  assert_true(r_403, "mtls_http_request returns HTTP 403 reply cleanly")
+  // Live fetch_presented_certs_pem & execute_node_join_live against local TLS listener
+  live_certs = switch fetch_presented_certs_pem("127.0.0.1", rport) {
+    case cs: Array(String) { cs.size > 0 }
+    case ControlError { false }
+  }
+  assert_true(live_certs, "fetch_presented_certs_pem extracts server cert via openssl s_client")
+  live_pin_rej = switch execute_node_join_live("https://127.0.0.1:${rport}", "tok", "0000000000000000000000000000000000000000000000000000000000000000", "", jc_dir) {
+    case JoinClientResult { false }
+    case ControlError { true }
+  }
+  assert_true(live_pin_rej, "execute_node_join_live rejects mismatched CA fingerprint over live TLS")
+  // mtls_http_request default port & bad port & connect failure
+  assert_true(switch mtls_http_request("GET", "https://127.0.0.1:99999/x", "", "", ca_p) {
+    case ControlError { true }
+    else { false }
+  }, "mtls_http_request rejects invalid port")
+  assert_true(switch mtls_http_request("GET", "https://127.0.0.1:1/x", "", "", ca_p, "", "", 1000) {
+    case ControlError { true }
+    else { false }
+  }, "mtls_http_request surfaces connect refused error")
+
+  // CLI flag parsers & summary formatters
+  ja = parse_agent_join_args(["airsailer-agent", "join", "--control=https://1.2.3.4:9444", "--token=t1", "--ca-sha256=ab", "--node-ip=5.6.7.8", "--certs-dir=/tmp/c"])
+  assert_true(ja.control_url == "https://1.2.3.4:9444" && ja.join_token == "t1" && ja.ca_sha256 == "ab" && ja.node_ip == "5.6.7.8" && ja.certs_dir == "/tmp/c", "parse_agent_join_args parses all join flags")
+  sum_txt = format_join_success_summary(jc_res, "/etc/airsailer/agent.json")
+  assert_true(sum_txt.contains("nod_joined1") && sum_txt.contains("/etc/airsailer/agent.json"), "format_join_success_summary formats node details and config hint")
+  cfl = parse_control_cli_flags([
+    "airsailer-control", "serve", "--db=/tmp/c.db", "--host=0.0.0.0", "--port=9090",
+    "--mtls-dir=/tmp/pki", "--join-host=1.2.3.4", "--join-port=9445", "--join-firewall",
+    "--heartbeat-sec=15", "--out=/tmp/bak.db", "--email=a@b.c", "--password=pw"
+  ])
+  assert_true(cfl.db_path == "/tmp/c.db" && cfl.host == "0.0.0.0" && cfl.port == 9090 && cfl.mtls_dir == "/tmp/pki" && cfl.join_host == "1.2.3.4" && cfl.join_port == 9445 && cfl.join_firewall && cfl.heartbeat_sec == 15 && cfl.out_path == "/tmp/bak.db" && cfl.email == "a@b.c" && cfl.password == "pw", "parse_control_cli_flags parses all CLI flags")
+  assert_true(resolve_effective_mtls_dir("/custom", "1.2.3.4", "/db") == "/custom", "resolve_effective_mtls_dir prefers explicit --mtls-dir")
+  assert_true(resolve_effective_mtls_dir("", "1.2.3.4", "/tmp/c.db") == "/tmp/c.db.pki", "resolve_effective_mtls_dir derives .pki dir when --join-host set")
+  assert_true(resolve_effective_mtls_dir("", "", "/tmp/c.db") == "", "resolve_effective_mtls_dir returns empty when neither set")
 }
 
 fn main {

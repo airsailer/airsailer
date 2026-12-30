@@ -445,6 +445,58 @@ fn main {
     t.check_eq(svc.handle_request(mk("POST", "/v1/containers/web-1/start", "", "secret-tok")).status, 200, "agent start 200")
     t.check_eq(svc.handle_request(mk("POST", "/v1/containers/web-1/restart", "", "secret-tok")).status, 200, "agent restart 200")
     t.check_eq(svc.handle_request(mk("POST", "/v1/containers/web-1/resize", "{\"disk_gb\":10}", "secret-tok")).status, 400, "dir resize rejected 400")
+    // RAM resize (512M -> 1G live + bounds + 404 + headroom)
+    t.check_eq(svc.handle_request(mk("POST", "/v1/containers/ghost/resize", "{\"ram_mb\":1024}", "secret-tok")).status, 404, "resize missing container 404")
+    t.check_eq(svc.handle_request(mk("POST", "/v1/containers/web-1/resize", "{bad", "secret-tok")).status, 400, "resize invalid JSON 400")
+    t.check_eq(svc.handle_request(mk("POST", "/v1/containers/web-1/resize", "{\"ram_mb\":-1}", "secret-tok")).status, 400, "resize negative ram 400")
+    t.check_eq(svc.handle_request(mk("POST", "/v1/containers/web-1/resize", "{}", "secret-tok")).status, 400, "resize empty body 400")
+    t.check_eq(svc.handle_request(mk("POST", "/v1/containers/web-1/resize", "{\"disk_gb\":2000000}", "secret-tok")).status, 400, "resize excessive disk 400")
+    t.check_eq(svc.handle_request(mk("POST", "/v1/containers/web-1/resize", "{\"ram_mb\":16}", "secret-tok")).status, 400, "resize ram < 64 400")
+    t.check_eq(svc.handle_request(mk("POST", "/v1/containers/web-1/resize", "{\"ram_mb\":900000}", "secret-tok")).status, 400, "resize exceeds host RAM headroom 400")
+    t.check_eq(svc.handle_request(mk("POST", "/v1/containers/web-1/resize", "{\"ram_mb\":1024}", "secret-tok")).status, 200, "agent RAM resize 512M->1G 200")
+    resized_cfg = switch fs.read("${lxc_dir}/web-1/config") {
+      case s: String { s }
+      case IoError { "" }
+    }
+    t.check(resized_cfg.contains("lxc.cgroup2.memory.max = 1G"), "RAM resize wrote canonical 1G to config")
+    // Shrink 1G -> 512M verifies parse_ram_mb handles GiB suffix
+    t.check_eq(svc.handle_request(mk("POST", "/v1/containers/web-1/resize", "{\"ram_mb\":512}", "secret-tok")).status, 200, "agent RAM shrink 1G->512M 200")
+
+    // Container clone (sanitized config + fresh 250m shared CPU + error paths)
+    t.check_eq(svc.handle_request(mk("POST", "/v1/containers/ghost/clone", "{\"target_name\":\"c2\"}", "secret-tok")).status, 404, "clone missing source 404")
+    t.check_eq(svc.handle_request(mk("POST", "/v1/containers/web-1/clone", "{bad", "secret-tok")).status, 400, "clone invalid JSON 400")
+    t.check_eq(svc.handle_request(mk("POST", "/v1/containers/web-1/clone", "{\"target_name\":\"web-1\"}", "secret-tok")).status, 400, "clone same name 400")
+    t.check_eq(svc.handle_request(mk("POST", "/v1/containers/web-1/clone", "{\"target_name\":\"web-1-clone\",\"snapshot\":true}", "secret-tok")).status, 200, "agent clone 200")
+    cloned_cfg = switch fs.read("${lxc_dir}/web-1-clone/config") {
+      case s: String { s }
+      case IoError { "" }
+    }
+    t.check(cloned_cfg.contains("lxc.uts.name = web-1-clone") && cloned_cfg.contains("lxc.cgroup2.cpu.max = 25000 100000") && !cloned_cfg.contains("lxc.net.0"), "cloned config sanitized with fresh 250m shared CPU and stripped net")
+    t.check_eq(svc.handle_request(mk("POST", "/v1/containers/web-1/clone", "{\"target_name\":\"web-1-clone\"}", "secret-tok")).status, 409, "clone existing target 409")
+    t.check_eq(svc.handle_request(mk("DELETE", "/v1/containers/web-1-clone", "", "secret-tok")).status, 200, "destroy cloned container 200")
+
+    // Container exec (success + validation bounds)
+    r_ex = svc.handle_request(mk("POST", "/v1/containers/web-1/exec", "{\"program\":\"/bin/true\",\"args\":[\"-v\"]}", "secret-tok"))
+    t.check_eq(r_ex.status, 200, "agent exec 200")
+    t.check((r_ex.body_text() ?? "").contains("\"exit_code\":0"), "agent exec exit_code 0")
+    t.check_eq(svc.handle_request(mk("POST", "/v1/containers/web-1/exec", "{bad", "secret-tok")).status, 400, "exec bad JSON 400")
+    t.check_eq(svc.handle_request(mk("POST", "/v1/containers/web-1/exec", "{\"program\":\"\"}", "secret-tok")).status, 400, "exec empty program 400")
+    t.check_eq(svc.handle_request(mk("POST", "/v1/containers/web-1/exec", "{\"program\":\"/bin/echo\",\"args\":[123]}", "secret-tok")).status, 400, "exec non-string arg 400")
+
+    // WireGuard reconcile, status, & firewall isolation validation paths
+    r_wgp = svc.handle_request(mk("GET", "/v1/wireguard/status", "", "secret-tok"))
+    t.check(r_wgp.status == 200 || r_wgp.status == 500, "wg status route dispatches cleanly (200 or 500 without wg interface)")
+    t.check_eq(svc.handle_request(mk("POST", "/v1/wireguard/reconcile", "{bad", "secret-tok")).status, 400, "wg reconcile bad JSON 400")
+    t.check_eq(svc.handle_request(mk("POST", "/v1/wireguard/reconcile", "{\"ifname\":\"-bad\"}", "secret-tok")).status, 400, "wg reconcile bad spec 400")
+    t.check_eq(svc.handle_request(mk("POST", "/v1/firewall/isolation", "{bad", "secret-tok")).status, 400, "firewall isolation bad JSON 400")
+    t.check_eq(svc.handle_request(mk("POST", "/v1/firewall/isolation", "{\"cluster_container_cidr\":\"not-cidr\",\"policies\":[]}", "secret-tok")).status, 400, "firewall isolation bad CIDR 400")
+    // Resize & clone validation/missing-config error paths
+    t.check_eq(svc.handle_request(mk("POST", "/v1/containers/bad..name/resize", "{\"disk_gb\":20}", "secret-tok")).status, 400, "resize bad name 400")
+    t.check_eq(svc.handle_request(mk("POST", "/v1/containers/missing-ct/resize", "{\"disk_gb\":20}", "secret-tok")).status, 404, "resize missing container disk 404")
+    t.check_eq(svc.handle_request(mk("POST", "/v1/containers/missing-ct/resize", "{\"ram_mb\":1024}", "secret-tok")).status, 404, "resize missing container ram 404")
+    t.check_eq(svc.handle_request(mk("POST", "/v1/containers/bad..name/clone", "{\"target_name\":\"ok-1\"}", "secret-tok")).status, 400, "clone bad source name 400")
+    t.check_eq(svc.handle_request(mk("POST", "/v1/containers/missing-ct/clone", "{\"target_name\":\"ok-2\"}", "secret-tok")).status, 404, "clone missing source container 404")
+
     t.check_eq(svc.handle_request(mk("POST", "/v1/trim", "", "secret-tok")).status, 200, "agent trim 200")
     t.check_eq(svc.handle_request(mk("DELETE", "/v1/containers/web-1", "", "secret-tok")).status, 200, "agent destroy 200")
 
