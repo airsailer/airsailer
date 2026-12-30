@@ -216,7 +216,11 @@ pub class JoinService {
       return join_err_json(404, "node certificate not found")
     }
     _ = cdb.record_audit(sess.user_id, "node.cert_revoke", node_id)
-    join_ok_json("{\"ok\":true,\"node_id\":\"${node_id}\",\"revoked\":true}")
+    b = json.Json.object()
+    b.set("ok", true)
+    b.set("node_id", node_id)
+    b.set("revoked", true)
+    join_ok_json(b.end().to_s())
   }
 
   // POST /v1/join (dedicated ephemeral join endpoint on port 9444).

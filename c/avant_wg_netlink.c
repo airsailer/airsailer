@@ -556,7 +556,7 @@ static int put_allowed_ip_cidr(struct nl_buf *b, const char *cidr_raw) {
   *slash = '\0';
   char *endp = NULL;
   long pfx = strtol(slash + 1, &endp, 10);
-  if (!endp || *endp != '\0' || pfx < 0) {
+  if (!endp || endp == slash + 1 || *endp != '\0' || pfx < 0) {
     set_err("invalid CIDR prefix in '%s'", cidr_raw);
     return -1;
   }

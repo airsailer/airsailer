@@ -182,9 +182,10 @@ pub class ControlApi {
       tid = path.slice(27, path.size)
       return self.join_svc.handle_revoke_ticket(cdb, sess, tid)
     }
-    if method == "POST" && path.starts_with("/api/v1/nodes/") && path.ends_with("/revoke-cert") {
+    if method == "POST" && path.starts_with("/api/v1/nodes/") && path.ends_with("/revoke-cert") && path.size > 26 {
       if !is_admin(sess) { return err_resp(403, "admin role required") }
       nid = path.slice(14, path.size - 12)
+      if nid.contains("/") { return err_resp(400, "invalid node id") }
       return self.join_svc.handle_revoke_node_cert(cdb, sess, nid)
     }
 

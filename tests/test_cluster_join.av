@@ -182,7 +182,7 @@ fn test_join_firewall {
     }
     else { }
   }
-  assert_true(cmds.size == 1 && cmds[0].starts_with("nft -f /tmp/airsailer-nft-"), "sync_allowed_ips applies via nft -f")
+  assert_true(cmds.size == 1 && cmds[0].starts_with("nft -f /tmp/airsailer-join-nft-"), "sync_allowed_ips applies via private 0700/0600 nft -f")
 
   switch fw.sync_allowed_ips(9444, []) {
     case err: ControlError {
@@ -191,7 +191,7 @@ fn test_join_firewall {
     }
     else { }
   }
-  assert_true(cmds.size == 2 && cmds[1].starts_with("nft -f /tmp/airsailer-nft-"), "empty sync keeps default-drop active via nft -f")
+  assert_true(cmds.size == 2 && cmds[1].starts_with("nft -f /tmp/airsailer-join-nft-"), "empty sync keeps default-drop active via private nft -f")
 
   switch fw.teardown() {
     case err: ControlError {
@@ -334,7 +334,12 @@ fn test_join_db_and_service_flow {
   r_replay = join_svc.handle_join_exchange(cdb, join_body, "147.135.39.204")
   assert_true(r_replay.status == 401, "replayed join token rejected with 401")
 
-  // 6. Revoke node cert via ControlApi and verify revoked node is blocked on container create & excluded from active list
+  // 6. Revoke node cert via ControlApi (including overlapping-slash regression /api/v1/nodes/revoke-cert)
+  r_rev_empty = api.handle(http.Request.build("POST", "/api/v1/nodes/revoke-cert", [
+    http.Header { name: "Authorization", value: "Bearer ${sess_tok}" }
+  ]))
+  assert_true(r_rev_empty.status == 404, "POST /api/v1/nodes/revoke-cert returns 404 without slice trap")
+
   r_rev = api.handle(http.Request.build("POST", "/api/v1/nodes/${node_id}/revoke-cert", [
     http.Header { name: "Authorization", value: "Bearer ${sess_tok}" }
   ]))

@@ -5,6 +5,7 @@
 import std.fs
 import std.process
 import control.agent_client { parse_ipv4_u32, parse_ipv6_bytes }
+import control.cluster_ca { write_secret_file_0600 }
 import control.crypto { ControlError, random_token_hex }
 
 pub struct NftExecResult {
@@ -79,14 +80,12 @@ pub class JoinFirewall {
   pub fn sync_allowed_ips(join_port: Int, allowed_ips: Array(String)): Void | ControlError {
     ruleset = JoinFirewall.render_ruleset(join_port, allowed_ips)?
     full = "table inet airsailer_join\nflush table inet airsailer_join\n${ruleset}"
-    tmp = "/tmp/airsailer-nft-${random_token_hex(8)}.nft"
-    switch fs.write(tmp, full) {
-      case err: IoError { return ControlError.new_err("failed to write nft ruleset: ${err.message()}") }
-      else { }
-    }
-    defer { _ = fs.delete(tmp) }
+    dir = "/tmp/airsailer-join-nft-${random_token_hex(8)}"
+    path = "${dir}/rules.nft"
+    write_secret_file_0600(dir, path, full)?
+    defer { _ = fs.remove_dir_all(dir) }
 
-    res = (self.runner)("nft", ["-f", tmp])
+    res = (self.runner)("nft", ["-f", path])
     if res.status != 0 {
       return ControlError.new_err("nft apply failed: ${res.stderr.strip()}")
     }
