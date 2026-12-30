@@ -1,0 +1,223 @@
+// Control-plane client for calling airsailer-agent nodes over the private LAN
+// with multi-node fan-out for proxies, TLS certificates, and ACME HTTP-01 challenges.
+
+import std.http
+import std.json
+import control.crypto { ControlError }
+import control.db { NodeRow }
+
+pub struct AgentHttpReply {
+  pub status: Int
+  pub body: String
+}
+
+pub fn is_valid_agent_segment(s: String): Bool {
+  bs = s.bytes
+  if bs.size == 0 || bs.size > 96 || s.contains("..") {
+    return false
+  }
+  first = bs[0]
+  if first == 45 || first == 46 {
+    return false
+  }
+  for i in 0..bs.size {
+    b = bs[i]
+    ok = (b >= 97 && b <= 122) ||
+    (b >= 65 && b <= 90) ||
+    (b >= 48 && b <= 57) ||
+    b == 45 || b == 95 || b == 46
+    if !ok {
+      return false
+    }
+  }
+  true
+}
+
+// Strict agent_url validator preventing SSRF, path/fragment smuggling, and metadata access.
+pub fn is_valid_agent_url(url: String): Bool {
+  s = url.strip()
+  rest = if s.starts_with("https://") {
+    s.slice(8, s.size)
+  } else if s.starts_with("http://") {
+    s.slice(7, s.size)
+  } else {
+    return false
+  }
+  if rest.size == 0 || rest.size > 256 {
+    return false
+  }
+  // Reject paths, queries, fragments, userinfo, whitespace, or control chars.
+  bs = rest.bytes
+  for i in 0..bs.size {
+    b = bs[i]
+    if b <= 32 || b == 47 || b == 63 || b == 35 || b == 64 || b == 92 {
+      return false
+    }
+  }
+  // Reject AWS/cloud link-local metadata range 169.254.0.0/16 and IPv6 fe80::.
+  if rest.starts_with("169.254.") || rest.starts_with("[fe80:") || rest.starts_with("[FE80:") {
+    return false
+  }
+  true
+}
+
+pub class AgentClient {
+  call_fn: fn(String, String, String, String): AgentHttpReply | ControlError
+
+  pub fn initialize(self.call_fn) {
+  }
+
+  pub fn self.http_client(timeout_ms: Int = 15000): AgentClient {
+    AgentClient.new((method, url, body, bearer_token) {
+      headers = Hash(String, String).new()
+      headers["Content-Type"] = "application/json"
+      if bearer_token.size > 0 {
+        headers["Authorization"] = "Bearer ${bearer_token}"
+      }
+      resp = switch http.request(method, url, body, headers, false, timeout_ms) {
+        case r: http.Response { r }
+        case err: http.HttpError { return ControlError.new_err("agent request ${method} ${url} failed: ${err.message}") }
+      }
+      AgentHttpReply { status: resp.status, body: resp.body_text() ?? "" }
+    })
+  }
+
+  fn call_ok(method: String, base_url: String, path: String, body: String, token: String): String | ControlError {
+    if !is_valid_agent_url(base_url) {
+      return ControlError.new_err("invalid or disallowed agent_url: '${base_url}'")
+    }
+    url = "${base_url}${path}"
+    rep = self.call_fn(method, url, body, token)?
+    if rep.status < 200 || rep.status >= 300 {
+      return ControlError.new_err("agent ${method} ${url} returned HTTP ${rep.status}: ${rep.body}")
+    }
+    rep.body
+  }
+
+  pub fn health(node: NodeRow, token: String = ""): String | ControlError {
+    self.call_ok("GET", node.agent_url, "/v1/health", "", token)
+  }
+
+  pub fn create_container(node: NodeRow, spec_json: String, token: String = ""): String | ControlError {
+    self.call_ok("POST", node.agent_url, "/v1/containers", spec_json, token)
+  }
+
+  pub fn container_action(node: NodeRow, name: String, action: String, token: String = ""): String | ControlError {
+    if !is_valid_agent_segment(name) {
+      return ControlError.new_err("invalid container name: '${name}'")
+    }
+    if action != "start" && action != "stop" && action != "restart" {
+      return ControlError.new_err("invalid container action: '${action}'")
+    }
+    self.call_ok("POST", node.agent_url, "/v1/containers/${name}/${action}", "", token)
+  }
+
+  pub fn destroy_container(node: NodeRow, name: String, token: String = ""): String | ControlError {
+    if !is_valid_agent_segment(name) {
+      return ControlError.new_err("invalid container name: '${name}'")
+    }
+    self.call_ok("DELETE", node.agent_url, "/v1/containers/${name}", "", token)
+  }
+
+  pub fn reconcile_proxy(node: NodeRow, proxy_json: String, token: String = ""): String | ControlError {
+    self.call_ok("POST", node.agent_url, "/v1/proxies/reconcile", proxy_json, token)
+  }
+
+  pub fn remove_proxy(node: NodeRow, proxy_id: String, kind: String, token: String = ""): String | ControlError {
+    if !is_valid_agent_segment(proxy_id) {
+      return ControlError.new_err("invalid proxy id: '${proxy_id}'")
+    }
+    b = json.Json.object()
+    b.set("kind", kind)
+    self.call_ok("DELETE", node.agent_url, "/v1/proxies/${proxy_id}", b.end().to_s(), token)
+  }
+
+  pub fn sync_certificate(
+    node: NodeRow,
+    cert_id: String,
+    fullchain_pem: String,
+    privkey_pem: String,
+    token: String = ""
+  ): String | ControlError {
+    if !is_valid_agent_segment(cert_id) {
+      return ControlError.new_err("invalid cert_id: '${cert_id}'")
+    }
+    b = json.Json.object()
+    b.set("cert_id", cert_id)
+    b.set("fullchain_pem", fullchain_pem)
+    b.set("privkey_pem", privkey_pem)
+    self.call_ok("POST", node.agent_url, "/v1/certs/sync", b.end().to_s(), token)
+  }
+
+  pub fn write_acme_challenge(
+    node: NodeRow,
+    chal_token: String,
+    key_authorization: String,
+    auth_token: String = ""
+  ): String | ControlError {
+    b = json.Json.object()
+    b.set("token", chal_token)
+    b.set("key_authorization", key_authorization)
+    self.call_ok("POST", node.agent_url, "/v1/acme/challenge", b.end().to_s(), auth_token)
+  }
+
+  pub fn remove_acme_challenge(node: NodeRow, chal_token: String, auth_token: String = ""): String | ControlError {
+    b = json.Json.object()
+    b.set("token", chal_token)
+    self.call_ok("DELETE", node.agent_url, "/v1/acme/challenge", b.end().to_s(), auth_token)
+  }
+
+  pub fn fanout_reconcile_proxy(
+    nodes: Array(NodeRow),
+    proxy_json: String,
+    token: String = ""
+  ): Void | ControlError {
+    errs: Array(String) = []
+    for n in nodes {
+      switch self.reconcile_proxy(n, proxy_json, token) {
+        case err: ControlError { errs.push("${n.name}: ${err.message()}") }
+        case String { }
+      }
+    }
+    if errs.size > 0 {
+      return ControlError.new_err("proxy fanout errors: ${errs.join("; ")}")
+    }
+  }
+
+  pub fn fanout_remove_proxy(
+    nodes: Array(NodeRow),
+    proxy_id: String,
+    kind: String,
+    token: String = ""
+  ): Void | ControlError {
+    errs: Array(String) = []
+    for n in nodes {
+      switch self.remove_proxy(n, proxy_id, kind, token) {
+        case err: ControlError { errs.push("${n.name}: ${err.message()}") }
+        case String { }
+      }
+    }
+    if errs.size > 0 {
+      return ControlError.new_err("proxy remove fanout errors: ${errs.join("; ")}")
+    }
+  }
+
+  pub fn fanout_sync_certificate(
+    nodes: Array(NodeRow),
+    cert_id: String,
+    fullchain_pem: String,
+    privkey_pem: String,
+    token: String = ""
+  ): Void | ControlError {
+    errs: Array(String) = []
+    for n in nodes {
+      switch self.sync_certificate(n, cert_id, fullchain_pem, privkey_pem, token) {
+        case err: ControlError { errs.push("${n.name}: ${err.message()}") }
+        case String { }
+      }
+    }
+    if errs.size > 0 {
+      return ControlError.new_err("certificate sync errors: ${errs.join("; ")}")
+    }
+  }
+}

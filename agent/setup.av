@@ -7,12 +7,14 @@
 // - `failed`:     actionable error surfaced to the operator.
 
 import std.fs
+import std.json
 import std.process
-import sail_containers { CommandRunner, LxcfsChecker, SailError, StorageMode }
+import sail_containers { CommandRunner, LxcfsChecker, NetworkMode, SailError, StorageMode }
 import sail_containers.lxc_ffi { atomic_write_file }
 import sail_containers.storage { is_valid_lvm_ident }
 import agent.config { AgentConfig, AgentMode }
 import agent.net_reconciler { NetReconciler }
+import agent.nginx_reconciler { is_valid_ip_literal }
 
 pub enum StepStatus {
   already_ok
@@ -53,6 +55,107 @@ pub fn render_sysctl_conf(is_10g: Bool): String {
     lines.push("net.ipv4.tcp_mtu_probing=1")
   }
   lines.push("")
+  lines.join("\n")
+}
+
+// Serializes an AgentConfig to JSON suitable for /etc/airsailer/agent.json (0600).
+pub fn render_agent_config_json(cfg: AgentConfig): String {
+  b = json.Json.object()
+  b.set("node_id", cfg.node_id)
+  b.set("mode", if cfg.mode == AgentMode.production { "production" } else { "local" })
+  b.set("storage_mode", if cfg.storage_mode == StorageMode.lvm_thin { "lvm_thin" } else { "dir" })
+  b.set("network_mode", if cfg.network_mode == NetworkMode.ipvlan_l3s { "ipvlan_l3s" } else { "veth_routed" })
+  b.set("lxc_base_path", cfg.lxc_base_path)
+  b.set("lvm_vg", cfg.lvm_vg)
+  b.set("lvm_thinpool", cfg.lvm_thinpool)
+  b.set("listen_addr", cfg.listen_addr)
+  b.set("auth_token", cfg.auth_token)
+  b.set("private_ip", cfg.private_ip)
+  b.set("container_subnet", cfg.container_subnet)
+  b.set("public_iface", cfg.public_iface)
+  b.set("private_iface", cfg.private_iface)
+  b.set("reserved_cores", cfg.reserved_cores)
+  b.set("shared_pool_cores", cfg.shared_pool_cores)
+  b.set("shared_overcommit_pct", cfg.shared_overcommit_pct)
+  b.set("reserved_ram_mb", cfg.reserved_ram_mb)
+  b.end().to_s()
+}
+
+fn is_safe_abs_path(p: String): Bool {
+  bs = p.bytes
+  if bs.size < 2 || bs.size > 512 || bs[0] != 47 || p.contains("..") {
+    return false
+  }
+  for i in 0..bs.size {
+    b = bs[i]
+    ok = (b >= 97 && b <= 122) ||
+    (b >= 65 && b <= 90) ||
+    (b >= 48 && b <= 57) ||
+    b == 47 || b == 45 || b == 95 || b == 46
+    if !ok {
+      return false
+    }
+  }
+  true
+}
+
+fn is_valid_upstream_addr(addr: String): Bool {
+  colon = addr.last_index_of(":")
+  if c = colon {
+    if c <= 0 || c >= addr.size - 1 {
+      return false
+    }
+    host = addr.slice(0, c)
+    if host.starts_with("[") && host.ends_with("]") && host.size > 2 {
+      host = host.slice(1, host.size - 1)
+    }
+    port = addr.slice(c + 1, addr.size).to_i() ?? -1
+    return is_valid_ip_literal(host) && port >= 1 && port <= 65535
+  }
+  false
+}
+
+// Renders a hardened Nginx mTLS reverse-proxy snippet on the node's private LAN IP
+// forwarding authenticated control-plane requests to the loopback airsailer-agent.
+pub fn render_agent_nginx_mtls_conf(
+  private_ip: String,
+  listen_port: Int = 9444,
+  upstream_addr: String = "127.0.0.1:9443",
+  cert_path: String = "/etc/airsailer/mtls/agent.crt",
+  key_path: String = "/etc/airsailer/mtls/agent.key",
+  ca_path: String = "/etc/airsailer/mtls/ca.crt"
+): String | SailError {
+  if !is_valid_ip_literal(private_ip) {
+    return SailError.invalid_config("invalid private_ip for Nginx mTLS config: '${private_ip}'")
+  }
+  if listen_port <= 0 || listen_port > 65535 {
+    return SailError.invalid_config("invalid listen_port: ${listen_port}")
+  }
+  if !is_valid_upstream_addr(upstream_addr) {
+    return SailError.invalid_config("invalid upstream_addr: '${upstream_addr}'")
+  }
+  if !is_safe_abs_path(cert_path) || !is_safe_abs_path(key_path) || !is_safe_abs_path(ca_path) {
+    return SailError.invalid_config("invalid TLS certificate, key, or CA path")
+  }
+  bind = if private_ip.contains(":") { "[${private_ip}]:${listen_port}" } else { "${private_ip}:${listen_port}" }
+  lines: Array(String) = [
+    "# Managed by Airsailer setup — Private-LAN mTLS gateway for airsailer-agent",
+    "server {",
+    "  listen ${bind} ssl;",
+    "  ssl_protocols TLSv1.3 TLSv1.2;",
+    "  ssl_certificate ${cert_path};",
+    "  ssl_certificate_key ${key_path};",
+    "  ssl_client_certificate ${ca_path};",
+    "  ssl_verify_client on;",
+    "  location / {",
+    "    proxy_pass http://${upstream_addr};",
+    "    proxy_http_version 1.1;",
+    "    proxy_set_header Host $host;",
+    "    proxy_set_header X-Real-IP $remote_addr;",
+    "  }",
+    "}",
+    ""
+  ]
   lines.join("\n")
 }
 

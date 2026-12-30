@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Airsailer — Cloud Control Plane</title>
+  <style>
+    :root { --bg:#0b0f17; --panel:#131a27; --border:#233046; --text:#e6edf7; --muted:#8fa3bf; --accent:#3b82f6; --ok:#10b981; --warn:#f59e0b; --err:#ef4444; }
+    * { box-sizing:border-box; font-family:Inter,system-ui,-apple-system,sans-serif; }
+    body { margin:0; background:var(--bg); color:var(--text); min-height:100vh; }
+    .layout { display:grid; grid-template-columns:230px 1fr; min-height:100vh; }
+    aside { background:var(--panel); border-right:1px solid var(--border); padding:20px 14px; display:flex; flex-direction:column; gap:14px; }
+    .brand { font-weight:700; font-size:18px; letter-spacing:-.02em; padding:0 8px; }
+    .nav-group { font-size:11px; text-transform:uppercase; color:var(--muted); padding:10px 8px 4px; letter-spacing:.06em; }
+    .nav-btn { width:100%; text-align:left; background:transparent; border:0; color:var(--text); padding:8px 10px; border-radius:8px; cursor:pointer; font-size:14px; }
+    .nav-btn:hover, .nav-btn.active { background:#1d283b; color:#fff; }
+    main { padding:26px 32px; max-width:1200px; }
+    .card { background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:18px; margin-bottom:18px; }
+    h1, h2, h3 { margin:0 0 12px; }
+    table { width:100%; border-collapse:collapse; font-size:13px; }
+    th, td { padding:10px 8px; border-bottom:1px solid var(--border); text-align:left; }
+    th { color:var(--muted); font-weight:600; }
+    input, select, textarea { background:#0d131f; border:1px solid var(--border); color:var(--text); padding:8px 10px; border-radius:8px; font-size:13px; width:100%; }
+    .btn { background:var(--accent); color:#fff; border:0; padding:8px 14px; border-radius:8px; cursor:pointer; font-size:13px; font-weight:600; }
+    .btn-sm { padding:5px 10px; font-size:12px; }
+    .btn-danger { background:var(--err); }
+    .btn-ghost { background:transparent; border:1px solid var(--border); }
+    .badge { display:inline-block; padding:2px 8px; border-radius:999px; font-size:11px; font-weight:600; }
+    .b-ok { background:rgba(16,185,129,.18); color:var(--ok); }
+    .b-err { background:rgba(239,68,68,.18); color:var(--err); }
+    .b-info { background:rgba(59,130,246,.18); color:#93c5fd; }
+    .auth-wrap { max-width:380px; margin:90px auto; }
+    .muted { color:var(--muted); font-size:13px; }
+  </style>
+</head>
+<body>
+<div id="app"></div>
+<script>
+const state = { token: localStorage.getItem('as_token') || '', me: null, projects: [], activeProject: '', tab: 'nodes', data: {} };
+
+async function api(method, path, body) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (state.token) headers['Authorization'] = 'Bearer ' + state.token;
+  const res = await fetch(path, { method, headers, body: body ? JSON.stringify(body) : undefined });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+  return data;
+}
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
+}
+
+async function boot() {
+  if (!state.token) return renderLogin();
+  try {
+    const res = await api('GET', '/api/v1/auth/me');
+    state.me = res.user;
+    state.projects = res.projects || [];
+    if (!state.activeProject && state.projects.length) state.activeProject = state.projects[0].id;
+    await loadTab(state.tab);
+  } catch (e) {
+    if (e.message.includes('TOTP')) return renderTotp();
+    state.token = '';
+    localStorage.removeItem('as_token');
+    renderLogin(e.message);
+  }
+}
+
+function renderLogin(err = '') {
+  document.getElementById('app').innerHTML = `
+    <div class="auth-wrap card">
+      <h2>Airsailer Sign In</h2>
+      <p class="muted">Bare-metal LXC Cloud Control Plane</p>
+      ${err ? `<p style="color:var(--err)">${esc(err)}</p>` : ''}
+      <div style="display:grid;gap:10px;margin-top:12px">
+        <input id="em" placeholder="Email" type="email">
+        <input id="pw" placeholder="Password" type="password">
+        <button class="btn" onclick="doLogin()">Sign In</button>
+      </div>
+    </div>`;
+}
+
+async function doLogin() {
+  try {
+    const email = document.getElementById('em').value;
+    const password = document.getElementById('pw').value;
+    const r = await api('POST', '/api/v1/auth/login', { email, password });
+    state.token = r.token;
+    localStorage.setItem('as_token', r.token);
+    if (r.totp_required) return renderTotp();
+    boot();
+  } catch (e) { renderLogin(e.message); }
+}
+
+function renderTotp(err = '') {
+  document.getElementById('app').innerHTML = `
+    <div class="auth-wrap card">
+      <h2>2FA Verification</h2>
+      <p class="muted">Enter your 6-digit TOTP authenticator code</p>
+      ${err ? `<p style="color:var(--err)">${esc(err)}</p>` : ''}
+      <div style="display:grid;gap:10px;margin-top:12px">
+        <input id="tc" placeholder="123456" maxlength="6">
+        <button class="btn" onclick="doTotp()">Verify</button>
+      </div>
+    </div>`;
+}
+
+async function doTotp() {
+  try {
+    const code = document.getElementById('tc').value;
+    const r = await api('POST', '/api/v1/auth/totp/verify', { code });
+    if (r.token) { state.token = r.token; localStorage.setItem('as_token', r.token); }
+    boot();
+  } catch (e) { renderTotp(e.message); }
+}
+
+async function doLogout() {
+  await api('POST', '/api/v1/auth/logout').catch(() => {});
+  state.token = '';
+  localStorage.removeItem('as_token');
+  renderLogin();
+}
+
+async function loadTab(tab) {
+  state.tab = tab;
+  const ep = {
+    nodes: '/api/v1/nodes',
+    computing: '/api/v1/containers',
+    applications: '/api/v1/proxies',
+    certificates: '/api/v1/certificates',
+    users: '/api/v1/users',
+    audit: '/api/v1/audit'
+  }[tab];
+  state.data[tab] = await api('GET', ep).catch(() => []);
+  renderShell();
+}
+
+function renderShell() {
+  const showProj = state.projects.length > 1;
+  const nav = [
+    ['Cluster', [['nodes', 'Nodes']]],
+    ['Infrastructure', [['computing', 'Computing']]],
+    ['Platform', [['applications', 'Applications (Proxies)'], ['certificates', 'Certificates']]],
+    ['System', [['users', 'Users'], ['audit', 'Audit Log']]]
+  ];
+  const sidebar = nav.map(([g, items]) =>
+    `<div class="nav-group">${g}</div>` +
+    items.map(([k, lbl]) => `<button class="nav-btn ${state.tab === k ? 'active' : ''}" onclick="loadTab('${k}')">${lbl}</button>`).join('')
+  ).join('');
+  const projSel = showProj
+    ? `<select onchange="state.activeProject=this.value">${state.projects.map(p => `<option value="${esc(p.id)}" ${p.id === state.activeProject ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>`
+    : '';
+  document.getElementById('app').innerHTML = `
+    <div class="layout">
+      <aside>
+        <div class="brand">Airsailer</div>
+        ${projSel}
+        <div>${sidebar}</div>
+        <div style="margin-top:auto">
+          <div class="muted" style="margin-bottom:8px">${esc(state.me?.email)} (${esc(state.me?.role)})</div>
+          <button class="btn btn-ghost btn-sm" onclick="doLogout()">Sign Out</button>
+        </div>
+      </aside>
+      <main>${renderTabBody()}</main>
+    </div>`;
+}
+
+function renderTabBody() {
+  const rows = state.data[state.tab] || [];
+  if (state.tab === 'nodes') {
+    return `<div class="card"><h2>Cluster Nodes</h2><table><tr><th>Name</th><th>Private IP</th><th>Subnet</th><th>LXCFS</th><th>Status</th></tr>${
+      rows.map(n => `<tr><td>${esc(n.name)}</td><td>${esc(n.private_ip)}</td><td>${esc(n.container_subnet)}</td><td><span class="badge ${n.lxcfs_healthy ? 'b-ok' : 'b-err'}">${n.lxcfs_healthy ? 'healthy' : 'unhealthy'}</span></td><td><span class="badge b-ok">${esc(n.status)}</span></td></tr>`).join('')
+    }</table></div>`;
+  }
+  if (state.tab === 'computing') {
+    return `<div class="card"><h2>Infrastructure — Computing (LXC)</h2><table><tr><th>Name</th><th>CPU</th><th>RAM</th><th>Disk</th><th>IP</th><th>State</th></tr>${
+      rows.map(c => `<tr><td>${esc(c.name)}</td><td><span class="badge b-info">${c.shared_cpu ? esc(Number(c.millicores) / 1000) + ' shared' : esc(Number(c.vcpus)) + ' excl'}</span></td><td>${esc(Number(c.ram_mb))} MiB</td><td>${esc(Number(c.disk_gb))} GiB</td><td>${esc(c.primary_ip)}</td><td><span class="badge ${c.state === 'RUNNING' ? 'b-ok' : 'b-err'}">${esc(c.state)}</span></td></tr>`).join('')
+    }</table></div>`;
+  }
+  if (state.tab === 'applications') {
+    return `<div class="card"><h2>Platform — Applications (Same-Host-First HA Proxies)</h2><table><tr><th>Name</th><th>Kind</th><th>Visibility</th><th>Port</th><th>Domains</th></tr>${
+      rows.map(p => `<tr><td>${esc(p.name)}</td><td>${esc(p.kind)}</td><td>${esc(p.visibility)}</td><td>${esc(Number(p.listen_port))}</td><td>${esc(p.domains_json)}</td></tr>`).join('')
+    }</table></div>`;
+  }
+  if (state.tab === 'certificates') {
+    return `<div class="card"><h2>Platform — TLS Certificates</h2><table><tr><th>Name</th><th>Mode</th><th>Domains</th></tr>${
+      rows.map(c => `<tr><td>${esc(c.name)}</td><td><span class="badge b-info">${esc(c.mode)}</span></td><td>${esc(c.domains_json)}</td></tr>`).join('')
+    }</table></div>`;
+  }
+  if (state.tab === 'users') {
+    return `<div class="card"><h2>Users</h2><table><tr><th>Email</th><th>Role</th><th>2FA</th></tr>${
+      rows.map(u => `<tr><td>${esc(u.email)}</td><td><span class="badge b-info">${esc(u.role)}</span></td><td>${u.totp_enabled ? 'Enabled' : 'Off'}</td></tr>`).join('')
+    }</table></div>`;
+  }
+  return `<div class="card"><h2>Audit Log</h2><table><tr><th>Action</th><th>Target</th><th>Actor</th></tr>${
+    rows.map(a => `<tr><td>${esc(a.action)}</td><td>${esc(a.target)}</td><td>${esc(a.actor_user_id)}</td></tr>`).join('')
+  }</table></div>`;
+}
+
+boot();
+</script>
+</body>
+</html>

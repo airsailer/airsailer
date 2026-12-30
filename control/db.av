@@ -1,18 +1,27 @@
 // SQLite WAL persistence layer for airsailer-control.
 //
-// Designed for single-tenant MVP out of the box (super_admin + admin + user,
-// allow_signups = false) while natively supporting multi-tenant organizations,
-// transparent default projects, and future PaaS services (owner_service_id)
-// without schema rewrites.
+// Multi-tenant-ready schema (`users`, `accounts`, transparent default `projects`,
+// `sessions`, `nodes`, `containers`, `certificates`, `proxies`, `audit_log`)
+// with `BEGIN IMMEDIATE` transactions and checked binds/steps throughout.
 
+import std.digest
 import std.sqlite
-import control.crypto { ControlError, hash_password, random_token_hex }
+import control.crypto { ControlError, hash_password, random_token_hex, verify_password }
 
 pub struct UserRow {
   pub id: String
   pub email: String
   pub role: String
   pub totp_enabled: Bool
+}
+
+pub struct SessionRow {
+  pub user_id: String
+  pub email: String
+  pub role: String
+  pub totp_enabled: Bool
+  pub totp_verified: Bool
+  pub expires_at: Int
 }
 
 pub struct NodeRow {
@@ -24,6 +33,7 @@ pub struct NodeRow {
   pub container_subnet: String
   pub status: String
   pub lxcfs_healthy: Bool
+  pub last_seen_at: Int
 }
 
 pub struct ProjectRow {
@@ -31,6 +41,53 @@ pub struct ProjectRow {
   pub account_id: String
   pub name: String
   pub is_default: Bool
+}
+
+pub struct ContainerRow {
+  pub id: String
+  pub project_id: String
+  pub node_id: String
+  pub name: String
+  pub template: String
+  pub distro_release: String
+  pub vcpus: Int
+  pub millicores: Int
+  pub shared_cpu: Bool
+  pub ram_mb: Int
+  pub disk_gb: Int
+  pub primary_ip: String
+  pub state: String
+}
+
+pub struct CertificateRow {
+  pub id: String
+  pub project_id: String
+  pub name: String
+  pub mode: String
+  pub domains_json: String
+  pub fullchain_pem: String
+  pub privkey_enc: String
+  pub expires_at: Int
+}
+
+pub struct ProxyRow {
+  pub id: String
+  pub project_id: String
+  pub name: String
+  pub kind: String
+  pub visibility: String
+  pub domains_json: String
+  pub listen_port: Int
+  pub certificate_id: String
+  pub backends_json: String
+}
+
+pub struct AuditRow {
+  pub id: Int
+  pub actor_user_id: String
+  pub action: String
+  pub target: String
+  pub created_at: Int
 }
 
 fn normalize_email(raw: String): String {
@@ -46,6 +103,10 @@ fn normalize_email(raw: String): String {
     }
   }
   buf.to_s()
+}
+
+fn hash_session_token(raw_token: String): String {
+  digest.sha256_hex(raw_token.bytes)
 }
 
 fn bind_t(st: sqlite.Stmt, idx: Int, val: String): Void | ControlError {
@@ -108,7 +169,10 @@ pub class ControlDb {
     self.exec_sql("PRAGMA foreign_keys=ON;")?
     self.exec_sql("PRAGMA busy_timeout=5000;")?
 
-    self.exec_sql("CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('super_admin', 'admin', 'user')), totp_secret_enc TEXT NOT NULL DEFAULT '', totp_enabled INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);")?
+    self.exec_sql("CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('super_admin', 'admin', 'user')), totp_secret_enc TEXT NOT NULL DEFAULT '', totp_enabled INTEGER NOT NULL DEFAULT 0, totp_last_step INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);")?
+
+    self.exec_sql("CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, totp_verified INTEGER NOT NULL DEFAULT 0, expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL);")?
+    self.exec_sql("CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);")?
 
     self.exec_sql("CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('personal', 'organization')), owner_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, created_at INTEGER NOT NULL);")?
 
@@ -126,10 +190,12 @@ pub class ControlDb {
 
     self.exec_sql("CREATE TABLE IF NOT EXISTS certificates (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, name TEXT NOT NULL, mode TEXT NOT NULL CHECK(mode IN ('self_signed', 'internal_ca', 'cloudflare_origin', 'acme_http01', 'acme_dns01')), domains_json TEXT NOT NULL, fullchain_pem TEXT NOT NULL DEFAULT '', privkey_enc TEXT NOT NULL DEFAULT '', expires_at INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);")?
 
-    self.exec_sql("CREATE TABLE IF NOT EXISTS proxies (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, name TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('http', 'tcp')), visibility TEXT NOT NULL CHECK(visibility IN ('public', 'private')), domains_json TEXT NOT NULL DEFAULT '[]', listen_port INTEGER NOT NULL DEFAULT 80, certificate_id TEXT REFERENCES certificates(id), backends_json TEXT NOT NULL DEFAULT '[]', created_at INTEGER NOT NULL);")?
+    self.exec_sql("CREATE TABLE IF NOT EXISTS proxies (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, name TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('http', 'tcp')), visibility TEXT NOT NULL CHECK(visibility IN ('public', 'private')), domains_json TEXT NOT NULL DEFAULT '[]', listen_port INTEGER NOT NULL DEFAULT 80, certificate_id TEXT REFERENCES certificates(id) ON DELETE SET NULL, backends_json TEXT NOT NULL DEFAULT '[]', created_at INTEGER NOT NULL);")?
 
     self.exec_sql("CREATE TABLE IF NOT EXISTS audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, actor_user_id TEXT NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL, created_at INTEGER NOT NULL);")?
   }
+
+  // --- Users, Auth, Sessions & TOTP ---
 
   fn insert_user_tx(email: String, pw_hash: String, role: String): UserRow | ControlError {
     uid = "usr_${random_token_hex(8)}"
@@ -164,7 +230,6 @@ pub class ControlDb {
     UserRow { id: uid, email: email, role: role, totp_enabled: false }
   }
 
-  // Atomically creates a user along with their Personal Workspace and transparent Default Project.
   pub fn create_user(email: String, password: String, role: String = "user"): UserRow | ControlError {
     if role != "super_admin" && role != "admin" && role != "user" {
       return ControlError.new_err("invalid role '${role}'")
@@ -189,6 +254,163 @@ pub class ControlDb {
     }
   }
 
+  pub fn authenticate_password(email: String, password: String): UserRow | ControlError {
+    norm = normalize_email(email)
+    st = self.prep("SELECT id, email, password_hash, role, totp_enabled FROM users WHERE email = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, norm)?
+    if !step_checked(st)? {
+      return ControlError.new_err("invalid email or password")
+    }
+    pw_hash = st.col_text(2)
+    if !verify_password(password, pw_hash) {
+      return ControlError.new_err("invalid email or password")
+    }
+    UserRow {
+      id: st.col_text(0),
+      email: st.col_text(1),
+      role: st.col_text(3),
+      totp_enabled: st.col_int(4) == 1
+    }
+  }
+
+  pub fn set_user_totp(user_id: String, secret_enc: String, enabled: Bool): Void | ControlError {
+    st = self.prep("UPDATE users SET totp_secret_enc = ?1, totp_enabled = ?2 WHERE id = ?3")?
+    defer { _ = st.close() }
+    bind_t(st, 1, secret_enc)?
+    bind_i(st, 2, if enabled { 1 } else { 0 })?
+    bind_t(st, 3, user_id)?
+    _ = step_checked(st)?
+  }
+
+  pub fn get_user_totp_enc(user_id: String): String | ControlError {
+    st = self.prep("SELECT totp_secret_enc FROM users WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, user_id)?
+    if !step_checked(st)? {
+      return ControlError.new_err("user not found")
+    }
+    st.col_text(0)
+  }
+
+  // Atomically checks that `step` is strictly newer than `totp_last_step` (preventing
+  // TOTP code replay within the 90s window), updates `totp_last_step`, and enables TOTP.
+  pub fn consume_totp_step(user_id: String, step: Int): Void | ControlError {
+    self.exec_sql("BEGIN IMMEDIATE;")?
+    res = self.consume_totp_step_tx(user_id, step)
+    switch res {
+      case err: ControlError {
+        _ = self.exec_sql("ROLLBACK;")
+        err
+      }
+      else {
+        self.exec_sql("COMMIT;")?
+      }
+    }
+  }
+
+  fn consume_totp_step_tx(user_id: String, step: Int): Void | ControlError {
+    st = self.prep("SELECT totp_last_step FROM users WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, user_id)?
+    if !step_checked(st)? {
+      return ControlError.new_err("user not found")
+    }
+    last_step = st.col_int(0)
+    if step <= last_step {
+      return ControlError.new_err("TOTP code already used; wait for the next 30-second code")
+    }
+    upd = self.prep("UPDATE users SET totp_last_step = ?1, totp_enabled = 1 WHERE id = ?2")?
+    defer { _ = upd.close() }
+    bind_i(upd, 1, step)?
+    bind_t(upd, 2, user_id)?
+    _ = step_checked(upd)?
+  }
+
+  pub fn create_session(user_id: String, totp_verified: Bool, ttl_ms: Int = 86400000): String | ControlError {
+    now = now_ms()
+    // Opportunistically prune expired sessions to bound table growth.
+    if st_prune = self.prep("DELETE FROM sessions WHERE expires_at < ?1") {
+      _ = st_prune.bind_int(1, now)
+      _ = st_prune.step()
+      _ = st_prune.close()
+    }
+    raw_token = random_token_hex(32)
+    thash = hash_session_token(raw_token)
+    st = self.prep("INSERT INTO sessions (token_hash, user_id, totp_verified, expires_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5)")?
+    defer { _ = st.close() }
+    bind_t(st, 1, thash)?
+    bind_t(st, 2, user_id)?
+    bind_i(st, 3, if totp_verified { 1 } else { 0 })?
+    bind_i(st, 4, now + ttl_ms)?
+    bind_i(st, 5, now)?
+    _ = step_checked(st)?
+    raw_token
+  }
+
+  // Rotates a session token in place upon TOTP 2FA privilege elevation.
+  pub fn rotate_session_totp_verified(old_raw_token: String, user_id: String, ttl_ms: Int = 86400000): String | ControlError {
+    _ = self.delete_session(old_raw_token)
+    self.create_session(user_id, true, ttl_ms)
+  }
+
+  pub fn get_session(raw_token: String): SessionRow? | ControlError {
+    if raw_token.size < 16 {
+      return nil
+    }
+    thash = hash_session_token(raw_token)
+    st = self.prep("SELECT s.user_id, u.email, u.role, u.totp_enabled, s.totp_verified, s.expires_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, thash)?
+    if !step_checked(st)? {
+      return nil
+    }
+    exp = st.col_int(5)
+    if exp < now_ms() {
+      _ = self.delete_session(raw_token)
+      return nil
+    }
+    SessionRow {
+      user_id: st.col_text(0),
+      email: st.col_text(1),
+      role: st.col_text(2),
+      totp_enabled: st.col_int(3) == 1,
+      totp_verified: st.col_int(4) == 1,
+      expires_at: exp
+    }
+  }
+
+  pub fn mark_session_totp_verified(raw_token: String): Void | ControlError {
+    thash = hash_session_token(raw_token)
+    st = self.prep("UPDATE sessions SET totp_verified = 1 WHERE token_hash = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, thash)?
+    _ = step_checked(st)?
+  }
+
+  pub fn delete_session(raw_token: String): Void | ControlError {
+    thash = hash_session_token(raw_token)
+    st = self.prep("DELETE FROM sessions WHERE token_hash = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, thash)?
+    _ = step_checked(st)?
+  }
+
+  pub fn list_users: Array(UserRow) | ControlError {
+    st = self.prep("SELECT id, email, role, totp_enabled FROM users ORDER BY created_at ASC")?
+    defer { _ = st.close() }
+    out: Array(UserRow) = []
+    while step_checked(st)? {
+      out.push(UserRow {
+        id: st.col_text(0),
+        email: st.col_text(1),
+        role: st.col_text(2),
+        totp_enabled: st.col_int(3) == 1
+      })
+    }
+    out
+  }
+
   pub fn count_super_admins: Int | ControlError {
     st = self.prep("SELECT COUNT(*) FROM users WHERE role = 'super_admin'")?
     defer { _ = st.close() }
@@ -208,9 +430,6 @@ pub class ControlDb {
     nil
   }
 
-  // Atomically enforces super-admin invariants under BEGIN IMMEDIATE:
-  // 1. Only a super_admin can delete another super_admin.
-  // 2. The last remaining super_admin can never be deleted.
   pub fn delete_user(actor_user_id: String, target_user_id: String): Void | ControlError {
     self.exec_sql("BEGIN IMMEDIATE;")?
     res = self.delete_user_tx(actor_user_id, target_user_id)
@@ -249,8 +468,6 @@ pub class ControlDb {
     _ = step_checked(st)?
   }
 
-  // Atomic CLI contingency recovery: resets password + TOTP for an existing super_admin email,
-  // or creates a new super_admin if the email does not exist yet.
   pub fn reset_superadmin(email: String, new_password: String): UserRow | ControlError {
     norm_email = normalize_email(email)
     if norm_email.size == 0 || !norm_email.contains("@") {
@@ -279,15 +496,22 @@ pub class ControlDb {
     exists_id: String? = if step_checked(st_find)? { st_find.col_text(0) } else { nil }
 
     if uid = exists_id {
-      st_upd = self.prep("UPDATE users SET password_hash = ?1, role = 'super_admin', totp_enabled = 0, totp_secret_enc = '' WHERE id = ?2")?
+      st_upd = self.prep("UPDATE users SET password_hash = ?1, role = 'super_admin', totp_enabled = 0, totp_secret_enc = '', totp_last_step = 0 WHERE id = ?2")?
       defer { _ = st_upd.close() }
       bind_t(st_upd, 1, pw_hash)?
       bind_t(st_upd, 2, uid)?
       _ = step_checked(st_upd)?
+      // Revoke all existing sessions for this account on contingency reset.
+      st_del = self.prep("DELETE FROM sessions WHERE user_id = ?1")?
+      defer { _ = st_del.close() }
+      bind_t(st_del, 1, uid)?
+      _ = step_checked(st_del)?
       return UserRow { id: uid, email: norm_email, role: "super_admin", totp_enabled: false }
     }
     self.insert_user_tx(norm_email, pw_hash, "super_admin")
   }
+
+  // --- Projects ---
 
   pub fn list_projects_for_user(user_id: String): Array(ProjectRow) | ControlError {
     st = self.prep("SELECT p.id, p.account_id, p.name, p.is_default FROM projects p JOIN accounts a ON a.id = p.account_id WHERE a.owner_user_id = ?1 ORDER BY p.is_default DESC, p.name ASC")?
@@ -305,6 +529,24 @@ pub class ControlDb {
     out
   }
 
+  pub fn create_project(account_id: String, name: String): ProjectRow | ControlError {
+    n = name.strip()
+    if n.size == 0 || n.size > 64 {
+      return ControlError.new_err("project name must be 1..64 characters")
+    }
+    pid = "prj_${random_token_hex(8)}"
+    st = self.prep("INSERT INTO projects (id, account_id, name, is_default, created_at) VALUES (?1, ?2, ?3, 0, ?4)")?
+    defer { _ = st.close() }
+    bind_t(st, 1, pid)?
+    bind_t(st, 2, account_id)?
+    bind_t(st, 3, n)?
+    bind_i(st, 4, now_ms())?
+    _ = step_checked(st)?
+    ProjectRow { id: pid, account_id: account_id, name: n, is_default: false }
+  }
+
+  // --- Nodes ---
+
   pub fn register_node(
     name: String,
     private_ip: String,
@@ -313,27 +555,81 @@ pub class ControlDb {
     container_subnet: String
   ): NodeRow | ControlError {
     nid = "nod_${random_token_hex(8)}"
+    ts = now_ms()
     st = self.prep("INSERT INTO nodes (id, name, private_ip, public_ip, agent_url, container_subnet, last_seen_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)")?
     defer { _ = st.close() }
     bind_t(st, 1, nid)?
-    bind_t(st, 2, name)?
-    bind_t(st, 3, private_ip)?
-    bind_t(st, 4, public_ip)?
-    bind_t(st, 5, agent_url)?
-    bind_t(st, 6, container_subnet)?
-    bind_i(st, 7, now_ms())?
+    bind_t(st, 2, name.strip())?
+    bind_t(st, 3, private_ip.strip())?
+    bind_t(st, 4, public_ip.strip())?
+    bind_t(st, 5, agent_url.strip())?
+    bind_t(st, 6, container_subnet.strip())?
+    bind_i(st, 7, ts)?
     _ = step_checked(st)?
     NodeRow {
       id: nid,
-      name: name,
-      private_ip: private_ip,
-      public_ip: public_ip,
-      agent_url: agent_url,
-      container_subnet: container_subnet,
+      name: name.strip(),
+      private_ip: private_ip.strip(),
+      public_ip: public_ip.strip(),
+      agent_url: agent_url.strip(),
+      container_subnet: container_subnet.strip(),
       status: "online",
-      lxcfs_healthy: true
+      lxcfs_healthy: true,
+      last_seen_at: ts
     }
   }
+
+  pub fn list_nodes: Array(NodeRow) | ControlError {
+    st = self.prep("SELECT id, name, private_ip, public_ip, agent_url, container_subnet, status, lxcfs_healthy, last_seen_at FROM nodes ORDER BY name ASC")?
+    defer { _ = st.close() }
+    out: Array(NodeRow) = []
+    while step_checked(st)? {
+      out.push(NodeRow {
+        id: st.col_text(0),
+        name: st.col_text(1),
+        private_ip: st.col_text(2),
+        public_ip: st.col_text(3),
+        agent_url: st.col_text(4),
+        container_subnet: st.col_text(5),
+        status: st.col_text(6),
+        lxcfs_healthy: st.col_int(7) == 1,
+        last_seen_at: st.col_int(8)
+      })
+    }
+    out
+  }
+
+  pub fn get_node(node_id: String): NodeRow? | ControlError {
+    st = self.prep("SELECT id, name, private_ip, public_ip, agent_url, container_subnet, status, lxcfs_healthy, last_seen_at FROM nodes WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, node_id)?
+    if !step_checked(st)? {
+      return nil
+    }
+    NodeRow {
+      id: st.col_text(0),
+      name: st.col_text(1),
+      private_ip: st.col_text(2),
+      public_ip: st.col_text(3),
+      agent_url: st.col_text(4),
+      container_subnet: st.col_text(5),
+      status: st.col_text(6),
+      lxcfs_healthy: st.col_int(7) == 1,
+      last_seen_at: st.col_int(8)
+    }
+  }
+
+  pub fn update_node_health(node_id: String, status: String, lxcfs_healthy: Bool): Void | ControlError {
+    st = self.prep("UPDATE nodes SET status = ?1, lxcfs_healthy = ?2, last_seen_at = ?3 WHERE id = ?4")?
+    defer { _ = st.close() }
+    bind_t(st, 1, status)?
+    bind_i(st, 2, if lxcfs_healthy { 1 } else { 0 })?
+    bind_i(st, 3, now_ms())?
+    bind_t(st, 4, node_id)?
+    _ = step_checked(st)?
+  }
+
+  // --- Containers ---
 
   pub fn check_ip_available(ip: String): Void | ControlError {
     if ip.strip().size == 0 {
@@ -410,5 +706,364 @@ pub class ControlDb {
     bind_i(st, 13, now_ms())?
     _ = step_checked(st)?
     cid
+  }
+
+  pub fn list_containers(project_id: String = ""): Array(ContainerRow) | ControlError {
+    st = if project_id.size > 0 {
+      s = self.prep("SELECT id, project_id, node_id, name, template, distro_release, vcpus, millicores, shared_cpu, ram_mb, disk_gb, primary_ip, state FROM containers WHERE project_id = ?1 ORDER BY name ASC")?
+      bind_t(s, 1, project_id)?
+      s
+    } else {
+      self.prep("SELECT id, project_id, node_id, name, template, distro_release, vcpus, millicores, shared_cpu, ram_mb, disk_gb, primary_ip, state FROM containers ORDER BY name ASC")?
+    }
+    defer { _ = st.close() }
+    out: Array(ContainerRow) = []
+    while step_checked(st)? {
+      out.push(ContainerRow {
+        id: st.col_text(0),
+        project_id: st.col_text(1),
+        node_id: st.col_text(2),
+        name: st.col_text(3),
+        template: st.col_text(4),
+        distro_release: st.col_text(5),
+        vcpus: st.col_int(6),
+        millicores: st.col_int(7),
+        shared_cpu: st.col_int(8) == 1,
+        ram_mb: st.col_int(9),
+        disk_gb: st.col_int(10),
+        primary_ip: st.col_text(11),
+        state: st.col_text(12)
+      })
+    }
+    out
+  }
+
+  pub fn get_container(id: String): ContainerRow? | ControlError {
+    st = self.prep("SELECT id, project_id, node_id, name, template, distro_release, vcpus, millicores, shared_cpu, ram_mb, disk_gb, primary_ip, state FROM containers WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, id)?
+    if !step_checked(st)? {
+      return nil
+    }
+    ContainerRow {
+      id: st.col_text(0),
+      project_id: st.col_text(1),
+      node_id: st.col_text(2),
+      name: st.col_text(3),
+      template: st.col_text(4),
+      distro_release: st.col_text(5),
+      vcpus: st.col_int(6),
+      millicores: st.col_int(7),
+      shared_cpu: st.col_int(8) == 1,
+      ram_mb: st.col_int(9),
+      disk_gb: st.col_int(10),
+      primary_ip: st.col_text(11),
+      state: st.col_text(12)
+    }
+  }
+
+  pub fn update_container_state(id: String, state: String): Void | ControlError {
+    st = self.prep("UPDATE containers SET state = ?1 WHERE id = ?2")?
+    defer { _ = st.close() }
+    bind_t(st, 1, state)?
+    bind_t(st, 2, id)?
+    _ = step_checked(st)?
+  }
+
+  pub fn delete_container(id: String): Void | ControlError {
+    st = self.prep("DELETE FROM containers WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, id)?
+    _ = step_checked(st)?
+  }
+
+  // --- Certificates ---
+
+  pub fn create_certificate(
+    project_id: String,
+    name: String,
+    mode: String,
+    domains_json: String,
+    fullchain_pem: String,
+    privkey_enc: String,
+    expires_at: Int
+  ): CertificateRow | ControlError {
+    cid = "crt_${random_token_hex(8)}"
+    st = self.prep("INSERT INTO certificates (id, project_id, name, mode, domains_json, fullchain_pem, privkey_enc, expires_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)")?
+    defer { _ = st.close() }
+    bind_t(st, 1, cid)?
+    bind_t(st, 2, project_id)?
+    bind_t(st, 3, name.strip())?
+    bind_t(st, 4, mode)?
+    bind_t(st, 5, domains_json)?
+    bind_t(st, 6, fullchain_pem)?
+    bind_t(st, 7, privkey_enc)?
+    bind_i(st, 8, expires_at)?
+    bind_i(st, 9, now_ms())?
+    _ = step_checked(st)?
+    CertificateRow {
+      id: cid,
+      project_id: project_id,
+      name: name.strip(),
+      mode: mode,
+      domains_json: domains_json,
+      fullchain_pem: fullchain_pem,
+      privkey_enc: privkey_enc,
+      expires_at: expires_at
+    }
+  }
+
+  pub fn list_certificates(project_id: String = ""): Array(CertificateRow) | ControlError {
+    st = if project_id.size > 0 {
+      s = self.prep("SELECT id, project_id, name, mode, domains_json, fullchain_pem, privkey_enc, expires_at FROM certificates WHERE project_id = ?1 ORDER BY created_at DESC")?
+      bind_t(s, 1, project_id)?
+      s
+    } else {
+      self.prep("SELECT id, project_id, name, mode, domains_json, fullchain_pem, privkey_enc, expires_at FROM certificates ORDER BY created_at DESC")?
+    }
+    defer { _ = st.close() }
+    out: Array(CertificateRow) = []
+    while step_checked(st)? {
+      out.push(CertificateRow {
+        id: st.col_text(0),
+        project_id: st.col_text(1),
+        name: st.col_text(2),
+        mode: st.col_text(3),
+        domains_json: st.col_text(4),
+        fullchain_pem: st.col_text(5),
+        privkey_enc: st.col_text(6),
+        expires_at: st.col_int(7)
+      })
+    }
+    out
+  }
+
+  pub fn delete_certificate(id: String): Void | ControlError {
+    st = self.prep("DELETE FROM certificates WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, id)?
+    _ = step_checked(st)?
+  }
+
+  // --- Proxies ---
+
+  pub fn user_owns_project(user_id: String, project_id: String): Bool | ControlError {
+    st = self.prep("SELECT 1 FROM projects p JOIN accounts a ON a.id = p.account_id WHERE p.id = ?1 AND a.owner_user_id = ?2 LIMIT 1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, project_id)?
+    bind_t(st, 2, user_id)?
+    step_checked(st)
+  }
+
+  pub fn list_containers_for_user(user_id: String): Array(ContainerRow) | ControlError {
+    st = self.prep("SELECT c.id, c.project_id, c.node_id, c.name, c.template, c.distro_release, c.vcpus, c.millicores, c.shared_cpu, c.ram_mb, c.disk_gb, c.primary_ip, c.state FROM containers c JOIN projects p ON p.id = c.project_id JOIN accounts a ON a.id = p.account_id WHERE a.owner_user_id = ?1 ORDER BY c.name ASC")?
+    defer { _ = st.close() }
+    bind_t(st, 1, user_id)?
+    out: Array(ContainerRow) = []
+    while step_checked(st)? {
+      out.push(ContainerRow {
+        id: st.col_text(0),
+        project_id: st.col_text(1),
+        node_id: st.col_text(2),
+        name: st.col_text(3),
+        template: st.col_text(4),
+        distro_release: st.col_text(5),
+        vcpus: st.col_int(6),
+        millicores: st.col_int(7),
+        shared_cpu: st.col_int(8) == 1,
+        ram_mb: st.col_int(9),
+        disk_gb: st.col_int(10),
+        primary_ip: st.col_text(11),
+        state: st.col_text(12)
+      })
+    }
+    out
+  }
+
+  pub fn list_certificates_for_user(user_id: String): Array(CertificateRow) | ControlError {
+    st = self.prep("SELECT c.id, c.project_id, c.name, c.mode, c.domains_json, c.fullchain_pem, c.privkey_enc, c.expires_at FROM certificates c JOIN projects p ON p.id = c.project_id JOIN accounts a ON a.id = p.account_id WHERE a.owner_user_id = ?1 ORDER BY c.created_at DESC")?
+    defer { _ = st.close() }
+    bind_t(st, 1, user_id)?
+    out: Array(CertificateRow) = []
+    while step_checked(st)? {
+      out.push(CertificateRow {
+        id: st.col_text(0),
+        project_id: st.col_text(1),
+        name: st.col_text(2),
+        mode: st.col_text(3),
+        domains_json: st.col_text(4),
+        fullchain_pem: st.col_text(5),
+        privkey_enc: st.col_text(6),
+        expires_at: st.col_int(7)
+      })
+    }
+    out
+  }
+
+  pub fn get_certificate(id: String): CertificateRow? | ControlError {
+    st = self.prep("SELECT id, project_id, name, mode, domains_json, fullchain_pem, privkey_enc, expires_at FROM certificates WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, id)?
+    if !step_checked(st)? {
+      return nil
+    }
+    CertificateRow {
+      id: st.col_text(0),
+      project_id: st.col_text(1),
+      name: st.col_text(2),
+      mode: st.col_text(3),
+      domains_json: st.col_text(4),
+      fullchain_pem: st.col_text(5),
+      privkey_enc: st.col_text(6),
+      expires_at: st.col_int(7)
+    }
+  }
+
+  pub fn list_proxies_for_user(user_id: String): Array(ProxyRow) | ControlError {
+    st = self.prep("SELECT r.id, r.project_id, r.name, r.kind, r.visibility, r.domains_json, r.listen_port, COALESCE(r.certificate_id, ''), r.backends_json FROM proxies r JOIN projects p ON p.id = r.project_id JOIN accounts a ON a.id = p.account_id WHERE a.owner_user_id = ?1 ORDER BY r.created_at DESC")?
+    defer { _ = st.close() }
+    bind_t(st, 1, user_id)?
+    out: Array(ProxyRow) = []
+    while step_checked(st)? {
+      out.push(ProxyRow {
+        id: st.col_text(0),
+        project_id: st.col_text(1),
+        name: st.col_text(2),
+        kind: st.col_text(3),
+        visibility: st.col_text(4),
+        domains_json: st.col_text(5),
+        listen_port: st.col_int(6),
+        certificate_id: st.col_text(7),
+        backends_json: st.col_text(8)
+      })
+    }
+    out
+  }
+
+  pub fn get_proxy(id: String): ProxyRow? | ControlError {
+    st = self.prep("SELECT id, project_id, name, kind, visibility, domains_json, listen_port, COALESCE(certificate_id, ''), backends_json FROM proxies WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, id)?
+    if !step_checked(st)? {
+      return nil
+    }
+    ProxyRow {
+      id: st.col_text(0),
+      project_id: st.col_text(1),
+      name: st.col_text(2),
+      kind: st.col_text(3),
+      visibility: st.col_text(4),
+      domains_json: st.col_text(5),
+      listen_port: st.col_int(6),
+      certificate_id: st.col_text(7),
+      backends_json: st.col_text(8)
+    }
+  }
+
+  pub fn create_proxy(
+    project_id: String,
+    name: String,
+    kind: String,
+    visibility: String,
+    domains_json: String,
+    listen_port: Int,
+    certificate_id: String,
+    backends_json: String
+  ): ProxyRow | ControlError {
+    pid = "prx_${random_token_hex(8)}"
+    st = self.prep("INSERT INTO proxies (id, project_id, name, kind, visibility, domains_json, listen_port, certificate_id, backends_json, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)")?
+    defer { _ = st.close() }
+    bind_t(st, 1, pid)?
+    bind_t(st, 2, project_id)?
+    bind_t(st, 3, name.strip())?
+    bind_t(st, 4, kind)?
+    bind_t(st, 5, visibility)?
+    bind_t(st, 6, domains_json)?
+    bind_i(st, 7, listen_port)?
+    if certificate_id.size > 0 {
+      bind_t(st, 8, certificate_id)?
+    } else {
+      switch st.bind_null(8) {
+        case err: sqlite.SqliteError { return ControlError.new_err("sqlite bind_null(8): ${err.message()}") }
+        else { }
+      }
+    }
+    bind_t(st, 9, backends_json)?
+    bind_i(st, 10, now_ms())?
+    _ = step_checked(st)?
+    ProxyRow {
+      id: pid,
+      project_id: project_id,
+      name: name.strip(),
+      kind: kind,
+      visibility: visibility,
+      domains_json: domains_json,
+      listen_port: listen_port,
+      certificate_id: certificate_id,
+      backends_json: backends_json
+    }
+  }
+
+  pub fn list_proxies(project_id: String = ""): Array(ProxyRow) | ControlError {
+    st = if project_id.size > 0 {
+      s = self.prep("SELECT id, project_id, name, kind, visibility, domains_json, listen_port, COALESCE(certificate_id, ''), backends_json FROM proxies WHERE project_id = ?1 ORDER BY created_at DESC")?
+      bind_t(s, 1, project_id)?
+      s
+    } else {
+      self.prep("SELECT id, project_id, name, kind, visibility, domains_json, listen_port, COALESCE(certificate_id, ''), backends_json FROM proxies ORDER BY created_at DESC")?
+    }
+    defer { _ = st.close() }
+    out: Array(ProxyRow) = []
+    while step_checked(st)? {
+      out.push(ProxyRow {
+        id: st.col_text(0),
+        project_id: st.col_text(1),
+        name: st.col_text(2),
+        kind: st.col_text(3),
+        visibility: st.col_text(4),
+        domains_json: st.col_text(5),
+        listen_port: st.col_int(6),
+        certificate_id: st.col_text(7),
+        backends_json: st.col_text(8)
+      })
+    }
+    out
+  }
+
+  pub fn delete_proxy(id: String): Void | ControlError {
+    st = self.prep("DELETE FROM proxies WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, id)?
+    _ = step_checked(st)?
+  }
+
+  // --- Audit Log ---
+
+  pub fn record_audit(actor_user_id: String, action: String, target: String): Void | ControlError {
+    st = self.prep("INSERT INTO audit_log (actor_user_id, action, target, created_at) VALUES (?1, ?2, ?3, ?4)")?
+    defer { _ = st.close() }
+    bind_t(st, 1, actor_user_id)?
+    bind_t(st, 2, action)?
+    bind_t(st, 3, target)?
+    bind_i(st, 4, now_ms())?
+    _ = step_checked(st)?
+  }
+
+  pub fn list_audit(limit: Int = 50): Array(AuditRow) | ControlError {
+    lim = if limit <= 0 || limit > 500 { 50 } else { limit }
+    st = self.prep("SELECT id, actor_user_id, action, target, created_at FROM audit_log ORDER BY id DESC LIMIT ?1")?
+    defer { _ = st.close() }
+    bind_i(st, 1, lim)?
+    out: Array(AuditRow) = []
+    while step_checked(st)? {
+      out.push(AuditRow {
+        id: st.col_int(0),
+        actor_user_id: st.col_text(1),
+        action: st.col_text(2),
+        target: st.col_text(3),
+        created_at: st.col_int(4)
+      })
+    }
+    out
   }
 }

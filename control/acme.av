@@ -1,0 +1,132 @@
+// ACME v2 Challenge Orchestration:
+// 1. Targeted Multi-Node HTTP-01: pushes ephemeral `.well-known/acme-challenge/<token>`
+//    ONLY to the specific nodes assigned to that domain, validates, and guarantees cleanup.
+// 2. Cloudflare DNS-01: creates & cleans up `_acme-challenge.<domain>` TXT records via Cloudflare API.
+
+import std.http
+import std.json
+import control.agent_client { AgentClient, AgentHttpReply }
+import control.crypto { ControlError }
+import control.db { NodeRow }
+import control.tls_engine { is_valid_cert_domain }
+
+// Pushes an HTTP-01 challenge ONLY to `target_nodes`, invokes `validate_fn()`,
+// and guarantees cleanup on every node that received the challenge (even on error).
+pub fn orchestrate_http01_challenge(
+  agent: AgentClient,
+  target_nodes: Array(NodeRow),
+  chal_token: String,
+  key_authorization: String,
+  agent_auth_token: String,
+  validate_fn: fn(): Void | ControlError
+): Void | ControlError {
+  if target_nodes.size == 0 {
+    return ControlError.new_err("HTTP-01 requires at least one target node hosting the domain")
+  }
+  written: Array(NodeRow) = []
+  for n in target_nodes {
+    switch agent.write_acme_challenge(n, chal_token, key_authorization, agent_auth_token) {
+      case err: ControlError {
+        for wn in written {
+          _ = agent.remove_acme_challenge(wn, chal_token, agent_auth_token)
+        }
+        return ControlError.new_err("failed to push HTTP-01 challenge to '${n.name}': ${err.message()}")
+      }
+      case String {
+        written.push(n)
+      }
+    }
+  }
+
+  val_res = validate_fn()
+  for wn in written {
+    _ = agent.remove_acme_challenge(wn, chal_token, agent_auth_token)
+  }
+  val_res
+}
+
+fn is_valid_cf_id(s: String): Bool {
+  bs = s.bytes
+  if bs.size == 0 || bs.size > 64 {
+    return false
+  }
+  for i in 0..bs.size {
+    b = bs[i]
+    ok = (b >= 97 && b <= 122) ||
+    (b >= 65 && b <= 90) ||
+    (b >= 48 && b <= 57) ||
+    b == 45 || b == 95
+    if !ok {
+      return false
+    }
+  }
+  true
+}
+
+// Cloudflare DNS-01 client (pluggable HTTP transport for deterministic unit testing).
+pub class CloudflareDnsClient {
+  pub api_token: String
+  pub zone_id: String
+  call_fn: fn(String, String, String, String): AgentHttpReply | ControlError
+
+  pub fn initialize(self.api_token, self.zone_id, self.call_fn) {
+  }
+
+  pub fn self.live(api_token: String, zone_id: String): CloudflareDnsClient {
+    CloudflareDnsClient.new(api_token, zone_id, (method, url, body, bearer) {
+      headers = Hash(String, String).new()
+      headers["Content-Type"] = "application/json"
+      headers["Authorization"] = "Bearer ${bearer}"
+      resp = switch http.request(method, url, body, headers, false, 15000) {
+        case r: http.Response { r }
+        case err: http.HttpError { return ControlError.new_err("Cloudflare API ${method} failed: ${err.message}") }
+      }
+      AgentHttpReply { status: resp.status, body: resp.body_text() ?? "" }
+    })
+  }
+
+  pub fn create_acme_txt(domain: String, txt_value: String): String | ControlError {
+    if !is_valid_cf_id(self.zone_id) {
+      return ControlError.new_err("invalid Cloudflare zone_id")
+    }
+    if !is_valid_cert_domain(domain) {
+      return ControlError.new_err("invalid domain '${domain}' for DNS-01")
+    }
+    clean = if domain.starts_with("*.") { domain.slice(2, domain.size) } else { domain }
+    rec_name = "_acme-challenge.${clean}"
+    b = json.Json.object()
+    b.set("type", "TXT")
+    b.set("name", rec_name)
+    b.set("content", txt_value)
+    b.set("ttl", 120)
+
+    url = "https://api.cloudflare.com/client/v4/zones/${self.zone_id}/dns_records"
+    rep = self.call_fn("POST", url, b.end().to_s(), self.api_token)?
+    if rep.status < 200 || rep.status >= 300 {
+      return ControlError.new_err("Cloudflare create TXT failed (HTTP ${rep.status}): ${rep.body}")
+    }
+    doc = switch json.Json.parse(rep.body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return ControlError.new_err("invalid Cloudflare JSON: ${err.message}") }
+    }
+    if res = doc.get("result") {
+      if rid = res.str("id") {
+        if rid.size > 0 {
+          return rid
+        }
+      }
+    }
+    ControlError.new_err("Cloudflare create TXT response missing result.id")
+  }
+
+  pub fn delete_acme_txt(record_id: String): Void | ControlError {
+    if !is_valid_cf_id(self.zone_id) || !is_valid_cf_id(record_id) {
+      return ControlError.new_err("invalid Cloudflare zone_id or record_id")
+    }
+    url = "https://api.cloudflare.com/client/v4/zones/${self.zone_id}/dns_records/${record_id}"
+    rep = self.call_fn("DELETE", url, "", self.api_token)?
+    if rep.status < 200 || rep.status >= 300 {
+      return ControlError.new_err("Cloudflare delete TXT failed (HTTP ${rep.status}): ${rep.body}")
+    }
+  }
+}

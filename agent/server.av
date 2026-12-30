@@ -125,6 +125,11 @@ pub class AgentService {
     if method == "POST" && path == "/v1/proxies/reconcile" {
       return self.handle_reconcile_proxy(body_str)
     }
+    if method == "DELETE" && path.starts_with("/v1/proxies/") {
+      pid = path.slice(12, path.size)
+      kind = if body_str.contains("\"tcp\"") { ProxyKind.tcp } else { ProxyKind.http }
+      return void_result(self.nginx.remove_proxy(pid, kind))
+    }
     if method == "POST" && path == "/v1/certs/sync" {
       return self.handle_sync_cert(body_str)
     }
