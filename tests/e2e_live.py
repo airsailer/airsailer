@@ -24,6 +24,10 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import xml.etree.ElementTree as ET
+
+
+RESULTS = []
 
 
 def totp_now(secret_b32: str, offset_steps: int = 0) -> str:
@@ -56,8 +60,23 @@ def http_req(method, url, body=None, headers=None, timeout=180):
 
 def assert_eq(label, actual, expected):
     if actual != expected:
+        RESULTS.append((label, False, f"expected {expected!r}, got {actual!r}"))
         raise AssertionError(f"{label}: expected {expected!r}, got {actual!r}")
+    RESULTS.append((label, True, ""))
     print(f"  [PASS] {label}")
+
+
+def write_junit(path: str, elapsed: float):
+    failures = sum(1 for _, ok, _ in RESULTS if not ok)
+    ts = ET.Element("testsuite", name="airsailer.e2e", tests=str(len(RESULTS)), failures=str(failures), time=f"{elapsed:.3f}")
+    for name, ok, msg in RESULTS:
+        tc = ET.SubElement(ts, "testcase", name=name, classname="airsailer.e2e")
+        if not ok:
+            fail = ET.SubElement(tc, "failure", message=msg)
+            fail.text = msg
+    root = ET.Element("testsuites", tests=str(len(RESULTS)), failures=str(failures), time=f"{elapsed:.3f}")
+    root.append(ts)
+    ET.ElementTree(root).write(path, encoding="utf-8", xml_declaration=True)
 
 
 def main():
@@ -66,7 +85,9 @@ def main():
     parser.add_argument("--control-bin", required=True)
     parser.add_argument("--agent-cfg", required=True)
     parser.add_argument("--control-db", required=True)
+    parser.add_argument("--junit", default="")
     args = parser.parse_args()
+    t0 = time.monotonic()
 
     agent_url = "http://127.0.0.1:9443"
     control_url = "http://127.0.0.1:18080"
@@ -326,6 +347,8 @@ def main():
                     p.kill()
         agent_log.close()
         control_log.close()
+        if args.junit:
+            write_junit(args.junit, time.monotonic() - t0)
 
 
 if __name__ == "__main__":

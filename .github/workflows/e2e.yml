@@ -1,23 +1,32 @@
 name: Airsailer Live E2E (LXC 7.0, LXCFS 7.0, LVM Thin-Pool & Nginx)
 
 on:
-  workflow_dispatch:
   pull_request:
-    types: [labeled, synchronize, opened, reopened]
+    branches:
+      - master
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE'
+  push:
+    branches:
+      - master
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE'
+  workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   AVANT_VERSION: "v0.88.0"
 
 jobs:
   e2e-live:
-    if: >
-      github.event_name == 'workflow_dispatch' ||
-      github.event.label.name == 'run-e2e' ||
-      contains(github.event.pull_request.labels.*.name, 'run-e2e')
-
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -62,7 +71,21 @@ jobs:
             --agent-bin=/tmp/airsailer-agent-e2e \
             --control-bin=/tmp/airsailer-control-e2e \
             --agent-cfg=/tmp/airsailer-agent-e2e.json \
-            --control-db=/tmp/airsailer-control-e2e.db
+            --control-db=/tmp/airsailer-control-e2e.db \
+            --junit=junit-e2e.xml
+          sudo chown "$(id -u):$(id -g)" junit-e2e.xml
+
+      - name: Upload E2E test analytics to Codecov (soft)
+        if: always() && hashFiles('junit-e2e.xml') != ''
+        continue-on-error: true
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: junit-e2e.xml
+          flags: e2e
+          report_type: test_results
+          fail_ci_if_error: false
+          disable_search: true
 
       - name: Dump Diagnostics on Failure
         if: failure()
