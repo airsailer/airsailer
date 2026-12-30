@@ -51,6 +51,7 @@ jobs:
 
       - name: Unit tests coverage & JUnit (agent + control)
         run: |
+          set -o pipefail
           avant test --coverage --coverage-full-lines --junit junit-unit.xml tests/test_agent.av tests/test_control.av | tee /tmp/cov-unit.txt
           cp coverage/lcov.info coverage/unit.lcov
           {
@@ -62,6 +63,7 @@ jobs:
 
       - name: Integration & API tests coverage & JUnit
         run: |
+          set -o pipefail
           avant test --coverage --coverage-full-lines --junit junit-integration.xml tests/test_control_api.av | tee /tmp/cov-api.txt
           cp coverage/lcov.info coverage/integration.lcov
           {
@@ -73,6 +75,7 @@ jobs:
 
       - name: Combined full-suite coverage
         run: |
+          set -o pipefail
           avant test --coverage --coverage-full-lines | tee /tmp/cov-combined.txt
           {
             echo "## Airsailer — Combined Test Coverage"
@@ -170,6 +173,7 @@ jobs:
 
       - name: Run mutation testing
         run: |
+          set -o pipefail
           avant test --mutate | tee /tmp/mutation-report.txt
           {
             echo "## Airsailer — Mutation Testing"
