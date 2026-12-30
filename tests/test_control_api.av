@@ -17,6 +17,7 @@ import std.fs
 import std.http
 import std.json
 import std.testing
+import std.time
 
 fn make_req(method: String, path: String, body: String = "", token: String = ""): http.Request {
   hs: Array(http.Header) = []
@@ -107,7 +108,7 @@ fn main {
         return nil
       }
     }
-    code = totp_code(raw_sec, now_ms() / 1000, 30)
+    code = totp_code(raw_sec, time.now().unix_ms() / 1000, 30)
     ver_r = api.handle(make_req("POST", "/api/v1/auth/totp/verify", "{\"code\":\"${code}\"}", tok))
     t.check_eq(ver_r.status, 200, "totp verify 200")
     ver_doc = switch json.Json.parse(ver_r.body_text() ?? "") {
@@ -371,6 +372,60 @@ fn main {
     t.check(bad_mtls.status == StepStatus.failed, "write_agent_nginx_mtls_file fails cleanly on bad IP")
 
     _ = fs.remove_dir_all(cfg_dir)
+    nil
+  })
+
+  t.test("proxy fanout forwards domains & backends and rejects bad JSON", () {
+    db_path = "/tmp/airsailer-api-proxy-${now_ms()}.db"
+    cdb = switch ControlDb.open(db_path) {
+      case d: ControlDb { d }
+      case err: ControlError {
+        t.fail(err.message())
+        return nil
+      }
+    }
+    _ = cdb.reset_superadmin("root@example.com", "Sup3rSecr3t!")
+    cdb.close()
+
+    last_body = ""
+    fake_agent = AgentClient.new((_method, _url, body, _tok) {
+      last_body = body
+      AgentHttpReply { status: 200, body: "{\"ok\":true}" }
+    })
+    key32 = "0123456789abcdef0123456789abcdef".bytes
+    api = ControlApi.new(db_path, key32, "tok-1", fake_agent)
+
+    r_login = api.handle(make_req("POST", "/api/v1/auth/login", "{\"email\":\"root@example.com\",\"password\":\"Sup3rSecr3t!\"}"))
+    tok = switch json.Json.parse(r_login.body_text() ?? "") {
+      case v: json.Json { v.str("token") ?? "" }
+      case json.JsonError { "" }
+    }
+
+    _ = api.handle(make_req("POST", "/api/v1/nodes", "{\"name\":\"n1\",\"private_ip\":\"10.0.0.1\",\"public_ip\":\"1.2.3.4\",\"agent_url\":\"http://127.0.0.1:9443\"}", tok))
+
+    // Bad domains_json / non-array / invalid backends rejected with 400
+    r_bad = api.handle(make_req("POST", "/api/v1/proxies", "{\"name\":\"p-bad\",\"domains_json\":\"not-json\",\"backends_json\":\"[]\"}", tok))
+    t.check_eq(r_bad.status, 400, "invalid domains_json rejected with 400")
+    r_nonarr = api.handle(make_req("POST", "/api/v1/proxies", "{\"name\":\"p-obj\",\"domains_json\":\"{}\",\"backends_json\":\"[]\"}", tok))
+    t.check_eq(r_nonarr.status, 400, "non-array domains_json rejected with 400")
+    r_bad_be = api.handle(make_req("POST", "/api/v1/proxies", "{\"name\":\"p-be\",\"domains_json\":\"[\\\"a.com\\\"]\",\"backends_json\":\"[{\\\"ip\\\":\\\"\\\",\\\"port\\\":0}]\"}", tok))
+    t.check_eq(r_bad_be.status, 400, "invalid backend ip/port rejected with 400")
+
+    // Valid proxy forwards domains and backends arrays to agent
+    r_ok = api.handle(make_req(
+      "POST",
+      "/api/v1/proxies",
+      "{\"name\":\"p-ok\",\"kind\":\"http\",\"visibility\":\"public\",\"domains_json\":\"[\\\"app.example.com\\\"]\",\"listen_port\":80,\"backends_json\":\"[{\\\"node_id\\\":\\\"n1\\\",\\\"ip\\\":\\\"10.0.0.10\\\",\\\"port\\\":8080}]\"}",
+      tok
+    ))
+    t.check_eq(r_ok.status, 200, "valid proxy created")
+    t.check(last_body.contains("\"domains\":[\"app.example.com\"]"), "agent payload includes domains array")
+    t.check(last_body.contains("\"ip\":\"10.0.0.10\""), "agent payload includes backend ip")
+    t.check(last_body.contains("\"port\":8080"), "agent payload includes backend port")
+
+    _ = fs.delete(db_path)
+    _ = fs.delete("${db_path}-wal")
+    _ = fs.delete("${db_path}-shm")
     nil
   })
 

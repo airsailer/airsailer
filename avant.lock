@@ -3,7 +3,7 @@ version = 1
 
 [[package]]
 name = "sail_containers"
-source = "git+../sail-containers#7439717f062148aa707cc176b5b19c152c2f2615"
+source = "git+../sail-containers#ed9d66566ed49e61c375c088eb55868671fcacfe"
 rev = "avant-rewrite"
 
 [[package]]

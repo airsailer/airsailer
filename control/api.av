@@ -6,6 +6,7 @@
 import std.http
 import std.json
 import std.random
+import std.time
 import control.agent_client { AgentClient, is_valid_agent_segment, is_valid_agent_url }
 import control.crypto {
   ControlError,
@@ -259,7 +260,7 @@ pub class ControlApi {
     }
 
     // Find matching time step within +/-1 window (without early return).
-    cur_step = (now_ms() / 1000) / 30
+    cur_step = (time.now().unix_ms() / 1000) / 30
     matched_step = 0
     delta = -1
     while delta <= 1 {
@@ -537,7 +538,9 @@ pub class ControlApi {
           _ = cdb.delete_container(cid)
           return err_resp(502, err.message())
         }
-        case String { }
+        case String {
+          _ = cdb.update_container_state(cid, "RUNNING")
+        }
       }
     }
 
@@ -547,6 +550,7 @@ pub class ControlApi {
     b.set("name", name)
     b.set("node_id", node.id)
     b.set("primary_ip", ip)
+    b.set("state", if node.agent_url.size > 0 { "RUNNING" } else { "STOPPED" })
     ok_json(b.end().to_s())
   }
 
@@ -663,15 +667,79 @@ pub class ControlApi {
       }
     }
 
+    domains_raw = doc.str("domains_json") ?? "[]"
+    backends_raw = doc.str("backends_json") ?? "[]"
+    domains_doc = switch json.Json.parse(domains_raw) {
+      case v: json.Json { v }
+      case err: json.JsonError { return err_resp(400, "invalid domains_json: ${err.message}") }
+    }
+    if !domains_doc.is_arr() {
+      return err_resp(400, "domains_json must be a JSON array")
+    }
+    backends_doc = switch json.Json.parse(backends_raw) {
+      case v: json.Json { v }
+      case err: json.JsonError { return err_resp(400, "invalid backends_json: ${err.message}") }
+    }
+    if !backends_doc.is_arr() {
+      return err_resp(400, "backends_json must be a JSON array")
+    }
+    domains_list: Array(String) = []
+    if d_iter = domains_doc.arr() {
+      for d in d_iter {
+        s = switch d.str() {
+          case v: String { v.strip() }
+          case nil { return err_resp(400, "domains_json entries must be non-empty strings") }
+        }
+        if s.size == 0 {
+          return err_resp(400, "domains_json entries must be non-empty strings")
+        }
+        domains_list.push(s)
+      }
+    }
+    backend_nodes: Array(String) = []
+    backend_ips: Array(String) = []
+    backend_ports: Array(Int) = []
+    if b_iter = backends_doc.arr() {
+      for bi in b_iter {
+        if !bi.is_obj() {
+          return err_resp(400, "backends_json entries must be JSON objects")
+        }
+        bip = (bi.str("ip") ?? "").strip()
+        bport = bi.int("port") ?? 0
+        if bip.size == 0 || bport <= 0 || bport > 65535 {
+          return err_resp(400, "each backend requires a non-empty ip and port in 1..65535")
+        }
+        backend_nodes.push((bi.str("node_id") ?? "").strip())
+        backend_ips.push(bip)
+        backend_ports.push(bport)
+      }
+    }
+
+    // Re-serialize canonical JSON strings for DB persistence so DB and agent payloads match.
+    da = json.Json.array()
+    for d in domains_list {
+      _ = da.value(d)
+    }
+    domains_canon = da.end().to_s()
+    ba = json.Json.array()
+    for i in 0..backend_ips.size {
+      _ = ba.obj()
+      ba.set("node_id", backend_nodes[i])
+      ba.set("ip", backend_ips[i])
+      ba.set("port", backend_ports[i])
+      _ = ba.end()
+    }
+    backends_canon = ba.end().to_s()
+
     row = switch cdb.create_proxy(
       project_id,
       doc.str("name") ?? "",
       doc.str("kind") ?? "http",
       doc.str("visibility") ?? "public",
-      doc.str("domains_json") ?? "[]",
+      domains_canon,
       doc.int("listen_port") ?? 80,
       cert_id,
-      doc.str("backends_json") ?? "[]"
+      backends_canon
     ) {
       case r: ProxyRow { r }
       case err: ControlError { return err_resp(400, err.message()) }
@@ -690,6 +758,20 @@ pub class ControlApi {
         pb.set("visibility", row.visibility)
         pb.set("listen_port", row.listen_port)
         if row.certificate_id.size > 0 { pb.set("certificate_id", row.certificate_id) }
+        _ = pb.key("domains").arr()
+        for d in domains_list {
+          _ = pb.value(d)
+        }
+        _ = pb.end()
+        _ = pb.key("backends").arr()
+        for i in 0..backend_ips.size {
+          _ = pb.obj()
+          pb.set("node_id", backend_nodes[i])
+          pb.set("ip", backend_ips[i])
+          pb.set("port", backend_ports[i])
+          _ = pb.end()
+        }
+        _ = pb.end()
         switch self.agent.fanout_reconcile_proxy(active, pb.end().to_s(), self.agent_auth_token) {
           case err: ControlError {
             _ = cdb.delete_proxy(row.id)
@@ -801,7 +883,7 @@ pub class ControlApi {
     da = json.Json.array()
     da.add(domain)
     domains_json = da.end().to_s()
-    expires_at = if mode == "self_signed" { now_ms() + (days * 86400000) } else { 0 }
+    expires_at = if mode == "self_signed" { time.now().unix_ms() + (days * 86400000) } else { 0 }
 
     row = switch cdb.create_certificate(
       project_id, name, mode, domains_json, bundle.fullchain_pem, bundle.privkey_enc, expires_at

@@ -360,7 +360,7 @@ fn push_http_proxy_location(lines: Array(String), up: String, max_body_mb: Int) 
   lines.push("    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;")
   lines.push("    proxy_set_header X-Forwarded-Proto $scheme;")
   lines.push("    proxy_set_header Upgrade $http_upgrade;")
-  lines.push("    proxy_set_header Connection $connection_upgrade;")
+  lines.push("    proxy_set_header Connection $airsailer_connection_upgrade;")
   lines.push("    client_max_body_size ${mb}m;")
   lines.push("  }")
 }
@@ -419,8 +419,21 @@ pub class NginxReconciler {
     }
   }
 
+  fn ensure_ws_map: Bool | SailError {
+    map_path = "${self.http_dir}/00-airsailer-ws-map.conf"
+    switch fs.size(map_path) {
+      case sz: Int {
+        if sz > 0 { return false }
+      }
+      case IoError { }
+    }
+    content = "# Managed by Airsailer: WebSocket Connection upgrade map\nmap $http_upgrade $airsailer_connection_upgrade {\n  default upgrade;\n  '' close;\n}\n"
+    atomic_write_file(map_path, content, 420)?
+    true
+  }
+
   // Writes rendered proxy config atomically, validates via `nginx -t`, and reloads.
-  // Automatically rolls back to previous file content (or deletes new file) on any error.
+  // Automatically rolls back to previous file content (or deletes new files) on any error.
   pub fn apply_proxy(spec: ProxySpec): Void | SailError {
     rendered = render_proxy_config(spec, self.self_node_id, self.certs_dir, self.acme_webroot)?
     dir = switch spec.kind {
@@ -428,20 +441,33 @@ pub class NginxReconciler {
       case tcp { self.stream_dir }
     }
     ensure_dir(dir)?
+    created_ws_map = switch spec.kind {
+      case http { self.ensure_ws_map()? }
+      case tcp { false }
+    }
+    map_path = "${self.http_dir}/00-airsailer-ws-map.conf"
     path = self.target_path(spec)
     prev = read_existing_if_present(path)?
 
-    atomic_write_file(path, rendered, 420)?
+    switch atomic_write_file(path, rendered, 420) {
+      case err: SailError {
+        if created_ws_map { _ = fs.delete(map_path) }
+        return err
+      }
+      else { }
+    }
 
     chk_res = self.runner.run("nginx", ["-t"])
     switch chk_res {
       case err: SailError {
         self.restore_or_delete(path, prev)
+        if created_ws_map { _ = fs.delete(map_path) }
         return err
       }
       case out: process.Output {
         if out.status != 0 {
           self.restore_or_delete(path, prev)
+          if created_ws_map { _ = fs.delete(map_path) }
           return SailError.storage("nginx -t failed (rolled back '${path}'): ${out.stderr.strip()}")
         }
       }

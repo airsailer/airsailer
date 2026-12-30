@@ -6,6 +6,7 @@
 
 import std.digest
 import std.sqlite
+import std.time
 import control.crypto { ControlError, hash_password, random_token_hex, verify_password }
 
 pub struct UserRow {
@@ -201,7 +202,7 @@ pub class ControlDb {
     uid = "usr_${random_token_hex(8)}"
     aid = "acc_${random_token_hex(8)}"
     pid = "prj_${random_token_hex(8)}"
-    ts = now_ms()
+    ts = time.now().unix_ms()
 
     st = self.prep("INSERT INTO users (id, email, password_hash, role, created_at) VALUES (?1, ?2, ?3, ?4, ?5)")?
     defer { _ = st.close() }
@@ -328,7 +329,7 @@ pub class ControlDb {
   }
 
   pub fn create_session(user_id: String, totp_verified: Bool, ttl_ms: Int = 86400000): String | ControlError {
-    now = now_ms()
+    now = time.now().unix_ms()
     // Opportunistically prune expired sessions to bound table growth.
     if st_prune = self.prep("DELETE FROM sessions WHERE expires_at < ?1") {
       _ = st_prune.bind_int(1, now)
@@ -366,7 +367,7 @@ pub class ControlDb {
       return nil
     }
     exp = st.col_int(5)
-    if exp < now_ms() {
+    if exp < time.now().unix_ms() {
       _ = self.delete_session(raw_token)
       return nil
     }
@@ -540,7 +541,7 @@ pub class ControlDb {
     bind_t(st, 1, pid)?
     bind_t(st, 2, account_id)?
     bind_t(st, 3, n)?
-    bind_i(st, 4, now_ms())?
+    bind_i(st, 4, time.now().unix_ms())?
     _ = step_checked(st)?
     ProjectRow { id: pid, account_id: account_id, name: n, is_default: false }
   }
@@ -555,7 +556,7 @@ pub class ControlDb {
     container_subnet: String
   ): NodeRow | ControlError {
     nid = "nod_${random_token_hex(8)}"
-    ts = now_ms()
+    ts = time.now().unix_ms()
     st = self.prep("INSERT INTO nodes (id, name, private_ip, public_ip, agent_url, container_subnet, last_seen_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)")?
     defer { _ = st.close() }
     bind_t(st, 1, nid)?
@@ -624,7 +625,7 @@ pub class ControlDb {
     defer { _ = st.close() }
     bind_t(st, 1, status)?
     bind_i(st, 2, if lxcfs_healthy { 1 } else { 0 })?
-    bind_i(st, 3, now_ms())?
+    bind_i(st, 3, time.now().unix_ms())?
     bind_t(st, 4, node_id)?
     _ = step_checked(st)?
   }
@@ -703,7 +704,7 @@ pub class ControlDb {
     bind_i(st, 10, ram_mb)?
     bind_i(st, 11, disk_gb)?
     bind_t(st, 12, primary_ip.strip())?
-    bind_i(st, 13, now_ms())?
+    bind_i(st, 13, time.now().unix_ms())?
     _ = step_checked(st)?
     cid
   }
@@ -799,7 +800,7 @@ pub class ControlDb {
     bind_t(st, 6, fullchain_pem)?
     bind_t(st, 7, privkey_enc)?
     bind_i(st, 8, expires_at)?
-    bind_i(st, 9, now_ms())?
+    bind_i(st, 9, time.now().unix_ms())?
     _ = step_checked(st)?
     CertificateRow {
       id: cid,
@@ -989,7 +990,7 @@ pub class ControlDb {
       }
     }
     bind_t(st, 9, backends_json)?
-    bind_i(st, 10, now_ms())?
+    bind_i(st, 10, time.now().unix_ms())?
     _ = step_checked(st)?
     ProxyRow {
       id: pid,
@@ -1045,7 +1046,7 @@ pub class ControlDb {
     bind_t(st, 1, actor_user_id)?
     bind_t(st, 2, action)?
     bind_t(st, 3, target)?
-    bind_i(st, 4, now_ms())?
+    bind_i(st, 4, time.now().unix_ms())?
     _ = step_checked(st)?
   }
 

@@ -136,6 +136,25 @@ fn main {
       }
       else { t.fail("expected nginx -t failure") }
     }
+    // Failed nginx -t must also roll back a newly created 00-airsailer-ws-map.conf
+    ws_rolled_back = switch fs.size("${http_dir}/00-airsailer-ws-map.conf") {
+      case Int { false }
+      case IoError { true }
+    }
+    t.check(ws_rolled_back, "newly created ws map rolled back on nginx -t failure")
+
+    // Successful HTTP apply creates namespaced 00-airsailer-ws-map.conf
+    ok_nginx = CommandRunner.new((_prog, _args) { process.Output.new(0, "", "") })
+    rec_ok = NginxReconciler.new("node-2", http_dir, stream_dir, certs_dir, acme_dir, ok_nginx)
+    switch rec_ok.apply_proxy(spec) {
+      case err: SailError { t.fail(err.message()) }
+      else { }
+    }
+    ws_map = switch fs.read("${http_dir}/00-airsailer-ws-map.conf") {
+      case s: String { s }
+      case IoError { "" }
+    }
+    t.check(ws_map.contains("map $http_upgrade $airsailer_connection_upgrade"), "namespaced ws map created on success")
 
     // Targeted ACME HTTP-01 challenge write & cleanup + traversal rejection
     switch rec.write_acme_challenge("tok_abc-123", "tok_abc-123.thumbprint") {
