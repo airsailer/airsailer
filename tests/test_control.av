@@ -270,6 +270,39 @@ fn main {
       case ControlError { t.check(true, "invalid private key PEM rejected") }
       case CertBundle { t.fail("invalid key PEM must fail") }
     }
+
+    // RFC 4648 base32 non-multiple lengths, boundary chars, -1 TOTP window, cert domain boundaries
+    t.check_eq(base32_encode("f".bytes), "MY", "base32 1-byte remainder")
+    t.check_eq(base32_encode("fo".bytes), "MZXQ", "base32 2-byte remainder")
+    t.check_eq(base32_encode("foo".bytes), "MZXW6", "base32 3-byte remainder")
+    switch base32_decode("AZ az 27") {
+      case bs: Bytes { t.check(bs.size > 0, "base32 boundary chars AZaz27 decoded") }
+      case err: ControlError { t.fail(err.message()) }
+    }
+    raw_rfc = switch base32_decode("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ") {
+      case bs: Bytes { bs }
+      case ControlError { "".bytes }
+    }
+    t.check(totp_verify(raw_rfc, "287082", 29, 1), "totp verify -1 step window")
+    t.check(is_valid_cert_domain("a0-z9.A0-Z9.example.com"), "cert domain boundary chars valid")
+    t.check(!is_valid_cert_domain("bad-.example.com"), "cert domain trailing hyphen rejected")
+
+    // Certificate private key AES-256-GCM AAD binds ciphertext to its owning project
+    cert_pem = "-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----\n"
+    key_pem = "-----BEGIN PRIVATE KEY-----\nTESTKEY\n-----END PRIVATE KEY-----\n"
+    switch import_origin_certificate(key32, cert_pem, key_pem, "cert:prj_alpha") {
+      case b: CertBundle {
+        switch decrypt_secret(key32, b.privkey_enc, "cert:prj_alpha") {
+          case plain: String { t.check_eq(plain, key_pem, "cert key decrypts with matching project AAD") }
+          case err: ControlError { t.fail(err.message()) }
+        }
+        switch decrypt_secret(key32, b.privkey_enc, "cert:prj_beta") {
+          case ControlError { t.check(true, "cert key rejected with mismatched project AAD") }
+          case String { t.fail("mismatched project AAD must fail decryption") }
+        }
+      }
+      case err: ControlError { t.fail(err.message()) }
+    }
     nil
   })
 

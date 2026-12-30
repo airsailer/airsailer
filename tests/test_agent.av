@@ -184,8 +184,8 @@ fn main {
     }
     _ = rec.remove_acme_challenge("tok_abc-123")
 
-    // Cert sync
-    switch rec.sync_certificate("cert-vdb", "CERT_PEM", "KEY_PEM") {
+    // Cert sync succeeds with valid nginx -t, and rolls back previous cert when nginx -t fails
+    switch rec_ok.sync_certificate("cert-vdb", "CERT_PEM", "KEY_PEM") {
       case err: SailError { t.fail(err.message()) }
       else { }
     }
@@ -194,6 +194,21 @@ fn main {
       case IoError { "" }
     }
     t.check_eq(got_cert, "CERT_PEM", "cert synced")
+    switch rec.sync_certificate("cert-vdb", "BROKEN_CERT", "BROKEN_KEY") {
+      case SailError {
+        restored_cert = switch fs.read("${certs_dir}/cert-vdb/fullchain.pem") {
+          case s: String { s }
+          case IoError { "" }
+        }
+        t.check_eq(restored_cert, "CERT_PEM", "cert rolled back on nginx -t failure")
+        st_out = switch process.output("stat", ["-c", "%a", "${certs_dir}/cert-vdb/privkey.pem"]) {
+          case o: process.Output { o.stdout.strip() }
+          case ProcessError { "" }
+        }
+        t.check_eq(st_out, "600", "rolled-back privkey.pem preserves 0600 permissions")
+      }
+      else { t.fail("expected nginx -t failure on cert sync") }
+    }
     _ = fs.remove_dir_all(dir)
     nil
   })
@@ -346,16 +361,16 @@ fn main {
     ok_runner = CommandRunner.new((_p, _a) { process.Output.new(0, "", "") })
     healthy_lxcfs = LxcfsChecker.new(() { LxcfsHealth { healthy: true, mount_path: "/var/lib/lxcfs", hook_present: true, detail: "ok" } })
 
-    svc = AgentService.new("")
-    svc.config = AgentConfig {
+    svc = AgentService.new(AgentConfig {
       node_id: "node-1",
       auth_token: "secret-tok",
+      network_mode: NetworkMode.veth_routed,
       lxc_base_path: lxc_dir,
       nginx_http_dir: http_dir,
       nginx_stream_dir: stream_dir,
       certs_dir: certs_dir,
       acme_webroot: acme_dir
-    }
+    })
     svc.sail = Client.create(
       ClientConfig { lxc_base_path: lxc_dir, total_cores: 4, shared_pool_cores: 2, total_ram_mb: 4096 },
       fake_drv,
@@ -378,8 +393,39 @@ fn main {
     t.check_eq(r_h.status, 200, "agent /v1/health 200")
     t.check((r_h.body_text() ?? "").contains("\"lxc_version\":\"7.0.0\""), "health reports lxc 7.0.0")
 
-    // Create container (bad JSON + valid with network)
+    // Create container (bad JSON, unsupported network mode, omitted mode defaults to agent config, valid with network)
     t.check_eq(svc.handle_request(mk("POST", "/v1/containers", "{bad", "secret-tok")).status, 400, "bad container JSON 400")
+    t.check_eq(svc.handle_request(mk(
+      "POST",
+      "/v1/containers",
+      "{\"name\":\"web-bad-net\",\"networks\":[{\"mode\":\"bridge_invalid\",\"ip\":\"10.0.0.6/32\"}]}",
+      "secret-tok"
+    )).status, 400, "unsupported network mode rejected 400")
+    t.check_eq(svc.handle_request(mk(
+      "POST",
+      "/v1/containers",
+      "{\"name\":\"web-bad-tpl\",\"template\":\"../../etc\",\"distro_release\":\"trixie\"}",
+      "secret-tok"
+    )).status, 400, "traversal template rejected 400")
+    t.check_eq(svc.handle_request(mk(
+      "POST",
+      "/v1/containers",
+      "{\"name\":\"web-bad-arch\",\"template\":\"debian\",\"distro_release\":\"trixie\",\"arch\":\"amd64;id\"}",
+      "secret-tok"
+    )).status, 400, "invalid arch rejected 400")
+    r_def = svc.handle_request(mk(
+      "POST",
+      "/v1/containers",
+      "{\"name\":\"web-def-net\",\"template\":\"debian\",\"distro_release\":\"trixie\",\"networks\":[{\"ip\":\"10.0.0.7/32\",\"gateway\":\"10.0.0.1\"}]}",
+      "secret-tok"
+    ))
+    t.check_eq(r_def.status, 200, "omitted network mode defaults to agent config")
+    def_cfg = switch fs.read("${lxc_dir}/web-def-net/config") {
+      case s: String { s }
+      case IoError { "" }
+    }
+    t.check(def_cfg.contains("lxc.net.0.type = veth"), "omitted mode used veth_routed from agent config")
+    _ = svc.handle_request(mk("DELETE", "/v1/containers/web-def-net", "", "secret-tok"))
     r_c = svc.handle_request(mk(
       "POST",
       "/v1/containers",
@@ -511,6 +557,60 @@ fn main {
     }
     t.check(saw_lxcfs_fail, "unhealthy LXCFS fails production setup")
     t.check(saw_tp_applied, "missing thinpool created when thinpool_gb > 0")
+
+    // Boundary and rollback checks (iface/slug/domain/ws-map/sysctl rollback/local unhealthy lxcfs)
+    t.check(is_valid_iface("aZ09_-.1"), "iface boundary chars valid")
+    t.check(!is_valid_iface("bad!if"), "iface special char rejected")
+    t.check(is_valid_domain("a0-z9.example.com"), "domain boundary chars valid")
+    t.check(!is_valid_domain("bad-.example.com"), "trailing hyphen domain rejected")
+    t.check(is_valid_acme_token("aZ09_-"), "acme token boundary chars valid")
+    t.check(!is_valid_acme_token(""), "empty acme token rejected")
+    t.check(upstream_name("App.09-a_z").contains("airsailer_App_2e09_2da_5fz"), "upstream_name escapes dot/dash/underscore")
+
+    // 0-byte truncated 00-airsailer-ws-map.conf is rewritten on HTTP apply
+    _ = fs.make_dir("${dir}/http")
+    _ = fs.write("${dir}/http/00-airsailer-ws-map.conf", "")
+    switch rec.apply_proxy(ProxySpec {
+      id: "ws-rew",
+      kind: ProxyKind.http,
+      domains: ["ws.example.com"],
+      backends: [ProxyBackend { node_id: "node-1", ip: "10.0.0.1", port: 8080 }]
+    }) {
+      case err: SailError { t.fail(err.message()) }
+      else {
+        rew = switch fs.read("${dir}/http/00-airsailer-ws-map.conf") {
+          case s: String { s }
+          case IoError { "" }
+        }
+        t.check(rew.contains("$airsailer_connection_upgrade"), "0-byte ws map rewritten")
+      }
+    }
+
+    // Sysctl apply failure rolls back previous file; local mode skips unhealthy LXCFS; thinpool_gb==0 fails when missing
+    sys_p = "${dir}/rollback-sysctl.conf"
+    _ = fs.write(sys_p, "# old sysctl\n")
+    fail_sys = CommandRunner.new((prog, _a) {
+      if prog == "sysctl" || prog == "lvs" || prog == "lvcreate" { return process.Output.new(1, "", "err") }
+      process.Output.new(0, "", "")
+    })
+    sr_rb = SetupRunner.create(prod_cfg, sys_p, fail_sys, unhealthy)
+    reps_rb = sr_rb.run_all(false, 0)
+    saw_sys_fail = false
+    saw_tp_fail = false
+    for r in reps_rb {
+      if r.name == "sysctl" && r.status == StepStatus.failed { saw_sys_fail = true }
+      if r.name == "lvm_thinpool" && r.status == StepStatus.failed { saw_tp_fail = true }
+    }
+    t.check(saw_sys_fail, "sysctl failure reported")
+    t.check(saw_tp_fail, "lvcreate failure reported")
+    restored_sys = switch fs.read(sys_p) {
+      case s: String { s }
+      case IoError { "" }
+    }
+    t.check_eq(restored_sys, "# old sysctl\n", "sysctl rolled back on failure")
+
+    sr_loc = SetupRunner.create(AgentConfig.local_defaults(), "${dir}/loc-sys.conf", ok_runner, unhealthy)
+    t.check(sr_loc.step_lxcfs().status == StepStatus.skipped, "local mode skips unhealthy LXCFS")
 
     _ = fs.remove_dir_all(dir)
     nil

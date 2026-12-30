@@ -24,6 +24,8 @@ concurrency:
 
 env:
   AVANT_VERSION: "v0.88.0"
+  AVANT_SHA256: "6090fd973bf1d0a33f02fd6626b5f5c716e2aecee9da9eb7141f0a0edbfbea58"
+  AIRSAILER_KEYRING_SHA256: "7922f2a4b96d850e463267aca85230c4089fab5bf171dc30fd3f289188201685"
 
 jobs:
   e2e-live:
@@ -33,7 +35,9 @@ jobs:
 
       - name: Install system dependencies & LXC 7.0 + LXCFS 7.0
         run: |
-          curl -fsSL https://repo.airsailer.io/airsailer-archive-keyring.asc | sudo gpg --dearmor -o /usr/share/keyrings/airsailer-archive-keyring.gpg
+          curl -fsSL --retry 5 --retry-all-errors https://repo.airsailer.io/airsailer-archive-keyring.asc -o /tmp/airsailer-keyring.asc
+          echo "${AIRSAILER_KEYRING_SHA256}  /tmp/airsailer-keyring.asc" | sha256sum -c -
+          sudo gpg --dearmor -o /usr/share/keyrings/airsailer-archive-keyring.gpg /tmp/airsailer-keyring.asc
           echo "deb [arch=amd64 signed-by=/usr/share/keyrings/airsailer-archive-keyring.gpg] https://repo.airsailer.io $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/airsailer.list > /dev/null
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
@@ -44,6 +48,7 @@ jobs:
       - name: Install Avant
         run: |
           curl -fsSL --retry 5 --retry-all-errors "https://github.com/avant-lang/avant/releases/download/${AVANT_VERSION}/avant-linux-x86_64.tar.gz" -o /tmp/avant.tar.gz
+          echo "${AVANT_SHA256}  /tmp/avant.tar.gz" | sha256sum -c -
           mkdir -p /tmp/avant
           tar -xzf /tmp/avant.tar.gz -C /tmp/avant --strip-components=1
           echo "/tmp/avant" >> "$GITHUB_PATH"

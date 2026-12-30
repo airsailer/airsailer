@@ -54,21 +54,29 @@ pub fn random_token_hex(num_bytes: Int = 32): String {
   buf.to_s()
 }
 
-// Encrypts a UTF-8 secret with AES-256-GCM using a 32-byte key and a fresh 12-byte nonce.
+// Derives a 32-byte AES-256-GCM key from AIRSAILER_MASTER_KEY using PBKDF2-HMAC-SHA256.
+pub fn derive_master_key(master: String): Bytes | ControlError {
+  switch crypto.pbkdf2_hmac_sha256(master.bytes, "airsailer-master-key-v1".bytes, 100000, 32) {
+    case k: Bytes { k }
+    case err: crypto.CryptoError { ControlError.new_err("key derivation failed: ${err.message}") }
+  }
+}
+
+// Encrypts a UTF-8 secret with AES-256-GCM using a 32-byte key, fresh 12-byte nonce, and optional AAD.
 // Output format: "v1:<nonce_b64>:<ciphertext_and_tag_b64>"
-pub fn encrypt_secret(key32: Bytes, plaintext: String): String | ControlError {
+pub fn encrypt_secret(key32: Bytes, plaintext: String, aad: String = ""): String | ControlError {
   if key32.size != 32 {
     return ControlError.new_err("AES-256-GCM key must be 32 bytes")
   }
   nonce = random.bytes(12)
-  ct = switch crypto.aes_256_gcm_encrypt(key32, nonce, plaintext.bytes) {
+  ct = switch crypto.aes_256_gcm_encrypt(key32, nonce, plaintext.bytes, aad.bytes) {
     case out: Bytes { out }
     case err: crypto.CryptoError { return ControlError.new_err("encrypt failed: ${err.message}") }
   }
   "v1:${nonce.to_base64()}:${ct.to_base64()}"
 }
 
-pub fn decrypt_secret(key32: Bytes, encoded: String): String | ControlError {
+pub fn decrypt_secret(key32: Bytes, encoded: String, aad: String = ""): String | ControlError {
   if key32.size != 32 {
     return ControlError.new_err("AES-256-GCM key must be 32 bytes")
   }
@@ -84,7 +92,7 @@ pub fn decrypt_secret(key32: Bytes, encoded: String): String | ControlError {
     case b: Bytes { b }
     case base64.Base64Error { return ControlError.new_err("invalid ciphertext base64") }
   }
-  pt = switch crypto.aes_256_gcm_decrypt(key32, nonce, ct) {
+  pt = switch crypto.aes_256_gcm_decrypt(key32, nonce, ct, aad.bytes) {
     case b: Bytes { b }
     case err: crypto.CryptoError { return ControlError.new_err("decrypt failed: ${err.message}") }
   }

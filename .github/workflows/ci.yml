@@ -21,6 +21,7 @@ concurrency:
 
 env:
   AVANT_VERSION: "v0.88.0"
+  AVANT_SHA256: "6090fd973bf1d0a33f02fd6626b5f5c716e2aecee9da9eb7141f0a0edbfbea58"
 
 jobs:
   test-coverage-and-build:
@@ -36,6 +37,7 @@ jobs:
       - name: Install Avant
         run: |
           curl -fsSL --retry 5 --retry-all-errors "https://github.com/avant-lang/avant/releases/download/${AVANT_VERSION}/avant-linux-x86_64.tar.gz" -o /tmp/avant.tar.gz
+          echo "${AVANT_SHA256}  /tmp/avant.tar.gz" | sha256sum -c -
           mkdir -p /tmp/avant
           tar -xzf /tmp/avant.tar.gz -C /tmp/avant --strip-components=1
           echo "/tmp/avant" >> "$GITHUB_PATH"
@@ -163,6 +165,7 @@ jobs:
       - name: Install Avant
         run: |
           curl -fsSL --retry 5 --retry-all-errors "https://github.com/avant-lang/avant/releases/download/${AVANT_VERSION}/avant-linux-x86_64.tar.gz" -o /tmp/avant.tar.gz
+          echo "${AVANT_SHA256}  /tmp/avant.tar.gz" | sha256sum -c -
           mkdir -p /tmp/avant
           tar -xzf /tmp/avant.tar.gz -C /tmp/avant --strip-components=1
           echo "/tmp/avant" >> "$GITHUB_PATH"

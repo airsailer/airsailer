@@ -5,6 +5,7 @@
 // with `BEGIN IMMEDIATE` transactions and checked binds/steps throughout.
 
 import std.digest
+import std.json
 import std.sqlite
 import std.time
 import control.crypto { ControlError, hash_password, random_token_hex, verify_password }
@@ -106,6 +107,19 @@ fn normalize_email(raw: String): String {
   buf.to_s()
 }
 
+fn domains_overlap(a: String, b: String): Bool {
+  if a == b { return true }
+  if a.starts_with("*.") {
+    suf = a.slice(2, a.size)
+    if b == suf || b.ends_with(".${suf}") { return true }
+  }
+  if b.starts_with("*.") {
+    suf = b.slice(2, b.size)
+    if a == suf || a.ends_with(".${suf}") { return true }
+  }
+  false
+}
+
 fn hash_session_token(raw_token: String): String {
   digest.sha256_hex(raw_token.bytes)
 }
@@ -134,13 +148,18 @@ fn step_checked(st: sqlite.Stmt): Bool | ControlError {
 pub class ControlDb {
   db: sqlite.Db
 
-  pub fn self.open(path: String): ControlDb | ControlError {
+  pub fn self.open(path: String, run_migrate: Bool = true): ControlDb | ControlError {
     conn = switch sqlite.open(path) {
       case d: sqlite.Db { d }
       case err: sqlite.SqliteError { return ControlError.new_err("sqlite open failed: ${err.message()}") }
     }
     cdb = ControlDb.new(conn)
-    cdb.migrate()?
+    if run_migrate {
+      cdb.migrate()?
+    } else {
+      cdb.exec_sql("PRAGMA foreign_keys=ON;")?
+      cdb.exec_sql("PRAGMA busy_timeout=5000;")?
+    }
     cdb
   }
 
@@ -170,9 +189,16 @@ pub class ControlDb {
     self.exec_sql("PRAGMA foreign_keys=ON;")?
     self.exec_sql("PRAGMA busy_timeout=5000;")?
 
-    self.exec_sql("CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('super_admin', 'admin', 'user')), totp_secret_enc TEXT NOT NULL DEFAULT '', totp_enabled INTEGER NOT NULL DEFAULT 0, totp_last_step INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);")?
+    self.exec_sql("CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('super_admin', 'admin', 'user')), totp_secret_enc TEXT NOT NULL DEFAULT '', totp_enabled INTEGER NOT NULL DEFAULT 0, totp_last_step INTEGER NOT NULL DEFAULT 0, totp_failed_attempts INTEGER NOT NULL DEFAULT 0, totp_locked_until INTEGER NOT NULL DEFAULT 0, login_failed_attempts INTEGER NOT NULL DEFAULT 0, login_locked_until INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);")?
+    // Safe additive migrations for pre-existing databases.
+    _ = self.exec_sql("ALTER TABLE users ADD COLUMN totp_failed_attempts INTEGER NOT NULL DEFAULT 0;")
+    _ = self.exec_sql("ALTER TABLE users ADD COLUMN totp_locked_until INTEGER NOT NULL DEFAULT 0;")
+    _ = self.exec_sql("ALTER TABLE users ADD COLUMN login_failed_attempts INTEGER NOT NULL DEFAULT 0;")
+    _ = self.exec_sql("ALTER TABLE users ADD COLUMN login_locked_until INTEGER NOT NULL DEFAULT 0;")
 
-    self.exec_sql("CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, totp_verified INTEGER NOT NULL DEFAULT 0, expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL);")?
+    self.exec_sql("CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, totp_verified INTEGER NOT NULL DEFAULT 0, totp_attempts INTEGER NOT NULL DEFAULT 0, expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL);")?
+    // Safe additive migration for pre-existing databases created before totp_attempts.
+    _ = self.exec_sql("ALTER TABLE sessions ADD COLUMN totp_attempts INTEGER NOT NULL DEFAULT 0;")
     self.exec_sql("CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);")?
 
     self.exec_sql("CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('personal', 'organization')), owner_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, created_at INTEGER NOT NULL);")?
@@ -191,7 +217,7 @@ pub class ControlDb {
 
     self.exec_sql("CREATE TABLE IF NOT EXISTS certificates (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, name TEXT NOT NULL, mode TEXT NOT NULL CHECK(mode IN ('self_signed', 'internal_ca', 'cloudflare_origin', 'acme_http01', 'acme_dns01')), domains_json TEXT NOT NULL, fullchain_pem TEXT NOT NULL DEFAULT '', privkey_enc TEXT NOT NULL DEFAULT '', expires_at INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);")?
 
-    self.exec_sql("CREATE TABLE IF NOT EXISTS proxies (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, name TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('http', 'tcp')), visibility TEXT NOT NULL CHECK(visibility IN ('public', 'private')), domains_json TEXT NOT NULL DEFAULT '[]', listen_port INTEGER NOT NULL DEFAULT 80, certificate_id TEXT REFERENCES certificates(id) ON DELETE SET NULL, backends_json TEXT NOT NULL DEFAULT '[]', created_at INTEGER NOT NULL);")?
+    self.exec_sql("CREATE TABLE IF NOT EXISTS proxies (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, name TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('http', 'tcp')), visibility TEXT NOT NULL CHECK(visibility IN ('public', 'private')), domains_json TEXT NOT NULL DEFAULT '[]', listen_port INTEGER NOT NULL DEFAULT 80, certificate_id TEXT REFERENCES certificates(id) ON DELETE RESTRICT, backends_json TEXT NOT NULL DEFAULT '[]', created_at INTEGER NOT NULL);")?
 
     self.exec_sql("CREATE TABLE IF NOT EXISTS audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, actor_user_id TEXT NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL, created_at INTEGER NOT NULL);")?
   }
@@ -257,22 +283,119 @@ pub class ControlDb {
 
   pub fn authenticate_password(email: String, password: String): UserRow | ControlError {
     norm = normalize_email(email)
-    st = self.prep("SELECT id, email, password_hash, role, totp_enabled FROM users WHERE email = ?1")?
+    st = self.prep("SELECT id, email, password_hash, role, totp_enabled, login_locked_until FROM users WHERE email = ?1")?
     defer { _ = st.close() }
     bind_t(st, 1, norm)?
     if !step_checked(st)? {
+      // Equalize login timing across existing vs. unknown emails (prevents user enumeration).
+      _ = verify_password(password, "$2b$12$C6UzMDM.H6dfI/f/IKxGhu6cW8X0Y2h6z9Q4M5S1K7P3V8N2R6T4e")
       return ControlError.new_err("invalid email or password")
     }
+    uid = st.col_text(0)
+    u_email = st.col_text(1)
     pw_hash = st.col_text(2)
+    u_role = st.col_text(3)
+    u_totp = st.col_int(4) == 1
+    locked_until = st.col_int(5)
+    now = time.now().unix_ms()
+    if locked_until > now {
+      return ControlError.new_err("locked: too many failed login attempts; try again later")
+    }
     if !verify_password(password, pw_hash) {
+      _ = self.record_login_failure(uid)
       return ControlError.new_err("invalid email or password")
     }
+    _ = self.clear_login_failures(uid)
     UserRow {
-      id: st.col_text(0),
-      email: st.col_text(1),
-      role: st.col_text(3),
-      totp_enabled: st.col_int(4) == 1
+      id: uid,
+      email: u_email,
+      role: u_role,
+      totp_enabled: u_totp
     }
+  }
+
+  fn record_login_failure(user_id: String): Void | ControlError {
+    self.exec_sql("BEGIN IMMEDIATE;")?
+    res = self.record_login_failure_tx(user_id)
+    switch res {
+      case err: ControlError {
+        _ = self.exec_sql("ROLLBACK;")
+        err
+      }
+      else {
+        self.exec_sql("COMMIT;")?
+      }
+    }
+  }
+
+  fn record_login_failure_tx(user_id: String): Void | ControlError {
+    upd = self.prep("UPDATE users SET login_failed_attempts = login_failed_attempts + 1 WHERE id = ?1")?
+    defer { _ = upd.close() }
+    bind_t(upd, 1, user_id)?
+    _ = step_checked(upd)?
+
+    st = self.prep("SELECT login_failed_attempts FROM users WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, user_id)?
+    if step_checked(st)? && st.col_int(0) >= 10 {
+      lock_until = time.now().unix_ms() + 900000
+      lupd = self.prep("UPDATE users SET login_locked_until = ?1, login_failed_attempts = 0 WHERE id = ?2")?
+      defer { _ = lupd.close() }
+      bind_i(lupd, 1, lock_until)?
+      bind_t(lupd, 2, user_id)?
+      _ = step_checked(lupd)?
+    }
+  }
+
+  fn clear_login_failures(user_id: String): Void | ControlError {
+    upd = self.prep("UPDATE users SET login_failed_attempts = 0, login_locked_until = 0 WHERE id = ?1 AND (login_failed_attempts > 0 OR login_locked_until > 0)")?
+    defer { _ = upd.close() }
+    bind_t(upd, 1, user_id)?
+    _ = step_checked(upd)?
+  }
+
+  // Atomically verifies the caller's session is active/unexpired and TOTP is not yet
+  // enabled before staging a new encrypted TOTP secret (preventing concurrent setup/verify
+  // races from resetting totp_enabled back to 0).
+  pub fn stage_user_totp(raw_token: String, user_id: String, secret_enc: String): Void | ControlError {
+    self.exec_sql("BEGIN IMMEDIATE;")?
+    res = self.stage_user_totp_tx(raw_token, user_id, secret_enc)
+    switch res {
+      case err: ControlError {
+        _ = self.exec_sql("ROLLBACK;")
+        err
+      }
+      else {
+        self.exec_sql("COMMIT;")?
+      }
+    }
+  }
+
+  fn stage_user_totp_tx(raw_token: String, user_id: String, secret_enc: String): Void | ControlError {
+    thash = hash_session_token(raw_token)
+    now = time.now().unix_ms()
+    st_s = self.prep("SELECT 1 FROM sessions WHERE token_hash = ?1 AND user_id = ?2 AND expires_at >= ?3 LIMIT 1")?
+    defer { _ = st_s.close() }
+    bind_t(st_s, 1, thash)?
+    bind_t(st_s, 2, user_id)?
+    bind_i(st_s, 3, now)?
+    if !step_checked(st_s)? {
+      return ControlError.new_err("unauthorized: session expired or revoked")
+    }
+    st_u = self.prep("SELECT totp_enabled FROM users WHERE id = ?1")?
+    defer { _ = st_u.close() }
+    bind_t(st_u, 1, user_id)?
+    if !step_checked(st_u)? {
+      return ControlError.new_err("user not found")
+    }
+    if st_u.col_int(0) == 1 {
+      return ControlError.new_err("conflict: TOTP 2FA is already enabled for this account")
+    }
+    upd = self.prep("UPDATE users SET totp_secret_enc = ?1 WHERE id = ?2 AND totp_enabled = 0")?
+    defer { _ = upd.close() }
+    bind_t(upd, 1, secret_enc)?
+    bind_t(upd, 2, user_id)?
+    _ = step_checked(upd)?
   }
 
   pub fn set_user_totp(user_id: String, secret_enc: String, enabled: Bool): Void | ControlError {
@@ -294,6 +417,79 @@ pub class ControlDb {
     st.col_text(0)
   }
 
+  // Atomically verifies the session is active/unexpired, checks lockout & TOTP replay,
+  // updates totp_last_step & enables TOTP, revokes all pre-2FA sessions on first-time
+  // activation (or just the old session otherwise), and mints a rotated verified session.
+  pub fn consume_totp_and_rotate_session(
+    old_raw_token: String,
+    user_id: String,
+    step: Int,
+    ttl_ms: Int = 86400000
+  ): String | ControlError {
+    self.exec_sql("BEGIN IMMEDIATE;")?
+    res = self.consume_totp_and_rotate_session_tx(old_raw_token, user_id, step, ttl_ms)
+    switch res {
+      case tok: String {
+        self.exec_sql("COMMIT;")?
+        tok
+      }
+      case err: ControlError {
+        _ = self.exec_sql("ROLLBACK;")
+        err
+      }
+    }
+  }
+
+  fn consume_totp_and_rotate_session_tx(
+    old_raw_token: String,
+    user_id: String,
+    step: Int,
+    ttl_ms: Int
+  ): String | ControlError {
+    thash = hash_session_token(old_raw_token)
+    now = time.now().unix_ms()
+    st_s = self.prep("SELECT 1 FROM sessions WHERE token_hash = ?1 AND user_id = ?2 AND expires_at >= ?3 LIMIT 1")?
+    defer { _ = st_s.close() }
+    bind_t(st_s, 1, thash)?
+    bind_t(st_s, 2, user_id)?
+    bind_i(st_s, 3, now)?
+    if !step_checked(st_s)? {
+      return ControlError.new_err("unauthorized: session expired or revoked")
+    }
+
+    st_u = self.prep("SELECT totp_last_step, totp_enabled, totp_locked_until FROM users WHERE id = ?1")?
+    defer { _ = st_u.close() }
+    bind_t(st_u, 1, user_id)?
+    if !step_checked(st_u)? {
+      return ControlError.new_err("user not found")
+    }
+    last_step = st_u.col_int(0)
+    was_enabled = st_u.col_int(1) == 1
+    locked_until = st_u.col_int(2)
+    if locked_until > now {
+      return ControlError.new_err("locked: too many failed TOTP attempts; try again later")
+    }
+    if step <= last_step {
+      return ControlError.new_err("replay: TOTP code already used; wait for the next 30-second code")
+    }
+
+    upd = self.prep("UPDATE users SET totp_last_step = ?1, totp_enabled = 1, totp_failed_attempts = 0, totp_locked_until = 0 WHERE id = ?2")?
+    defer { _ = upd.close() }
+    bind_i(upd, 1, step)?
+    bind_t(upd, 2, user_id)?
+    _ = step_checked(upd)?
+
+    if !was_enabled {
+      st_del = self.prep("DELETE FROM sessions WHERE user_id = ?1")?
+      defer { _ = st_del.close() }
+      bind_t(st_del, 1, user_id)?
+      _ = step_checked(st_del)?
+    } else {
+      self.delete_session(old_raw_token)?
+    }
+    self.create_session(user_id, true, ttl_ms)
+  }
+
   // Atomically checks that `step` is strictly newer than `totp_last_step` (preventing
   // TOTP code replay within the 90s window), updates `totp_last_step`, and enables TOTP.
   pub fn consume_totp_step(user_id: String, step: Int): Void | ControlError {
@@ -311,21 +507,33 @@ pub class ControlDb {
   }
 
   fn consume_totp_step_tx(user_id: String, step: Int): Void | ControlError {
-    st = self.prep("SELECT totp_last_step FROM users WHERE id = ?1")?
+    st = self.prep("SELECT totp_last_step, totp_locked_until FROM users WHERE id = ?1")?
     defer { _ = st.close() }
     bind_t(st, 1, user_id)?
     if !step_checked(st)? {
       return ControlError.new_err("user not found")
     }
     last_step = st.col_int(0)
+    locked_until = st.col_int(1)
+    if locked_until > time.now().unix_ms() {
+      return ControlError.new_err("locked: too many failed TOTP attempts; try again later")
+    }
     if step <= last_step {
       return ControlError.new_err("TOTP code already used; wait for the next 30-second code")
     }
-    upd = self.prep("UPDATE users SET totp_last_step = ?1, totp_enabled = 1 WHERE id = ?2")?
+    upd = self.prep("UPDATE users SET totp_last_step = ?1, totp_enabled = 1, totp_failed_attempts = 0, totp_locked_until = 0 WHERE id = ?2")?
     defer { _ = upd.close() }
     bind_i(upd, 1, step)?
     bind_t(upd, 2, user_id)?
     _ = step_checked(upd)?
+  }
+
+  pub fn is_user_totp_locked(user_id: String): Bool | ControlError {
+    st = self.prep("SELECT totp_locked_until FROM users WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, user_id)?
+    if !step_checked(st)? { return false }
+    st.col_int(0) > time.now().unix_ms()
   }
 
   pub fn create_session(user_id: String, totp_verified: Bool, ttl_ms: Int = 86400000): String | ControlError {
@@ -349,10 +557,111 @@ pub class ControlDb {
     raw_token
   }
 
-  // Rotates a session token in place upon TOTP 2FA privilege elevation.
-  pub fn rotate_session_totp_verified(old_raw_token: String, user_id: String, ttl_ms: Int = 86400000): String | ControlError {
-    _ = self.delete_session(old_raw_token)
+  // Atomically verifies the old session is still active/unexpired, rotates the session token
+  // upon TOTP 2FA privilege elevation, and optionally revokes all other pre-2FA sessions on
+  // first-time TOTP activation.
+  pub fn rotate_session_totp_verified(
+    old_raw_token: String,
+    user_id: String,
+    revoke_all_user_sessions: Bool = false,
+    ttl_ms: Int = 86400000
+  ): String | ControlError {
+    self.exec_sql("BEGIN IMMEDIATE;")?
+    res = self.rotate_session_tx(old_raw_token, user_id, revoke_all_user_sessions, ttl_ms)
+    switch res {
+      case tok: String {
+        self.exec_sql("COMMIT;")?
+        tok
+      }
+      case err: ControlError {
+        _ = self.exec_sql("ROLLBACK;")
+        err
+      }
+    }
+  }
+
+  fn rotate_session_tx(
+    old_raw_token: String,
+    user_id: String,
+    revoke_all_user_sessions: Bool,
+    ttl_ms: Int
+  ): String | ControlError {
+    thash = hash_session_token(old_raw_token)
+    now = time.now().unix_ms()
+    st = self.prep("SELECT 1 FROM sessions WHERE token_hash = ?1 AND user_id = ?2 AND expires_at >= ?3 LIMIT 1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, thash)?
+    bind_t(st, 2, user_id)?
+    bind_i(st, 3, now)?
+    if !step_checked(st)? {
+      return ControlError.new_err("unauthorized: session expired or revoked")
+    }
+    if revoke_all_user_sessions {
+      st_del = self.prep("DELETE FROM sessions WHERE user_id = ?1")?
+      defer { _ = st_del.close() }
+      bind_t(st_del, 1, user_id)?
+      _ = step_checked(st_del)?
+    } else {
+      self.delete_session(old_raw_token)?
+    }
     self.create_session(user_id, true, ttl_ms)
+  }
+
+  // Atomically records a failed TOTP verification attempt on both the session and user;
+  // revokes the session and locks the user for 15 minutes across all sessions after 5 failures.
+  pub fn record_totp_failure(raw_token: String, user_id: String = ""): Int | ControlError {
+    self.exec_sql("BEGIN IMMEDIATE;")?
+    res = self.record_totp_failure_tx(raw_token, user_id)
+    switch res {
+      case attempts: Int {
+        self.exec_sql("COMMIT;")?
+        attempts
+      }
+      case err: ControlError {
+        _ = self.exec_sql("ROLLBACK;")
+        err
+      }
+    }
+  }
+
+  fn record_totp_failure_tx(raw_token: String, user_id: String): Int | ControlError {
+    thash = hash_session_token(raw_token)
+    upd = self.prep("UPDATE sessions SET totp_attempts = totp_attempts + 1 WHERE token_hash = ?1")?
+    defer { _ = upd.close() }
+    bind_t(upd, 1, thash)?
+    _ = step_checked(upd)?
+
+    st = self.prep("SELECT totp_attempts, user_id FROM sessions WHERE token_hash = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, thash)?
+    attempts = 5
+    uid = user_id
+    if step_checked(st)? {
+      attempts = st.col_int(0)
+      if uid.size == 0 { uid = st.col_text(1) }
+    }
+    if attempts >= 5 {
+      self.delete_session(raw_token)?
+    }
+    if uid.size > 0 {
+      uupd = self.prep("UPDATE users SET totp_failed_attempts = totp_failed_attempts + 1 WHERE id = ?1")?
+      defer { _ = uupd.close() }
+      bind_t(uupd, 1, uid)?
+      _ = step_checked(uupd)?
+
+      ust = self.prep("SELECT totp_failed_attempts FROM users WHERE id = ?1")?
+      defer { _ = ust.close() }
+      bind_t(ust, 1, uid)?
+      if step_checked(ust)? && ust.col_int(0) >= 5 {
+        lock_until = time.now().unix_ms() + 900000
+        lupd = self.prep("UPDATE users SET totp_locked_until = ?1, totp_failed_attempts = 0 WHERE id = ?2")?
+        defer { _ = lupd.close() }
+        bind_i(lupd, 1, lock_until)?
+        bind_t(lupd, 2, uid)?
+        _ = step_checked(lupd)?
+      }
+    }
+    attempts
   }
 
   pub fn get_session(raw_token: String): SessionRow? | ControlError {
@@ -379,14 +688,6 @@ pub class ControlDb {
       totp_verified: st.col_int(4) == 1,
       expires_at: exp
     }
-  }
-
-  pub fn mark_session_totp_verified(raw_token: String): Void | ControlError {
-    thash = hash_session_token(raw_token)
-    st = self.prep("UPDATE sessions SET totp_verified = 1 WHERE token_hash = ?1")?
-    defer { _ = st.close() }
-    bind_t(st, 1, thash)?
-    _ = step_checked(st)?
   }
 
   pub fn delete_session(raw_token: String): Void | ControlError {
@@ -463,6 +764,9 @@ pub class ControlDb {
         return ControlError.new_err("cannot delete the last remaining super_admin")
       }
     }
+    if self.user_has_active_resources(target_user_id)? {
+      return ControlError.new_err("conflict: cannot delete user with active containers, proxies, or certificates; delete them first")
+    }
     st = self.prep("DELETE FROM users WHERE id = ?1")?
     defer { _ = st.close() }
     bind_t(st, 1, target_user_id)?
@@ -497,7 +801,7 @@ pub class ControlDb {
     exists_id: String? = if step_checked(st_find)? { st_find.col_text(0) } else { nil }
 
     if uid = exists_id {
-      st_upd = self.prep("UPDATE users SET password_hash = ?1, role = 'super_admin', totp_enabled = 0, totp_secret_enc = '', totp_last_step = 0 WHERE id = ?2")?
+      st_upd = self.prep("UPDATE users SET password_hash = ?1, role = 'super_admin', totp_enabled = 0, totp_secret_enc = '', totp_last_step = 0, totp_failed_attempts = 0, totp_locked_until = 0, login_failed_attempts = 0, login_locked_until = 0 WHERE id = ?2")?
       defer { _ = st_upd.close() }
       bind_t(st_upd, 1, pw_hash)?
       bind_t(st_upd, 2, uid)?
@@ -656,12 +960,13 @@ pub class ControlDb {
     shared_cpu: Bool,
     ram_mb: Int,
     disk_gb: Int,
-    primary_ip: String
+    primary_ip: String,
+    initial_state: String = "STOPPED"
   ): String | ControlError {
     self.exec_sql("BEGIN IMMEDIATE;")?
     res = self.record_container_tx(
       project_id, node_id, name, template, distro_release,
-      vcpus, millicores, shared_cpu, ram_mb, disk_gb, primary_ip
+      vcpus, millicores, shared_cpu, ram_mb, disk_gb, primary_ip, initial_state
     )
     switch res {
       case cid: String {
@@ -686,11 +991,12 @@ pub class ControlDb {
     shared_cpu: Bool,
     ram_mb: Int,
     disk_gb: Int,
-    primary_ip: String
+    primary_ip: String,
+    initial_state: String
   ): String | ControlError {
     self.check_ip_available(primary_ip)?
     cid = "cnt_${random_token_hex(8)}"
-    st = self.prep("INSERT INTO containers (id, project_id, node_id, name, template, distro_release, vcpus, millicores, shared_cpu, ram_mb, disk_gb, primary_ip, state, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 'RUNNING', ?13)")?
+    st = self.prep("INSERT INTO containers (id, project_id, node_id, name, template, distro_release, vcpus, millicores, shared_cpu, ram_mb, disk_gb, primary_ip, state, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)")?
     defer { _ = st.close() }
     bind_t(st, 1, cid)?
     bind_t(st, 2, project_id)?
@@ -704,7 +1010,8 @@ pub class ControlDb {
     bind_i(st, 10, ram_mb)?
     bind_i(st, 11, disk_gb)?
     bind_t(st, 12, primary_ip.strip())?
-    bind_i(st, 13, time.now().unix_ms())?
+    bind_t(st, 13, initial_state)?
+    bind_i(st, 14, time.now().unix_ms())?
     _ = step_checked(st)?
     cid
   }
@@ -769,6 +1076,47 @@ pub class ControlDb {
     bind_t(st, 1, state)?
     bind_t(st, 2, id)?
     _ = step_checked(st)?
+  }
+
+  pub fn update_container_state_if_active(id: String, state: String): Void | ControlError {
+    st = self.prep("UPDATE containers SET state = ?1 WHERE id = ?2 AND state NOT IN ('CREATING', 'DELETING')")?
+    defer { _ = st.close() }
+    bind_t(st, 1, state)?
+    bind_t(st, 2, id)?
+    _ = step_checked(st)?
+  }
+
+  // Atomically checks that the container is not already CREATING/DELETING and its IP is not
+  // referenced by any active proxy, then marks state as 'DELETING' inside BEGIN IMMEDIATE.
+  // Returns the prior state for rollback.
+  pub fn begin_delete_container(id: String): String | ControlError {
+    self.exec_sql("BEGIN IMMEDIATE;")?
+    res = self.begin_delete_container_tx(id)
+    switch res {
+      case prev_state: String {
+        self.exec_sql("COMMIT;")?
+        prev_state
+      }
+      case err: ControlError {
+        _ = self.exec_sql("ROLLBACK;")
+        err
+      }
+    }
+  }
+
+  fn begin_delete_container_tx(id: String): String | ControlError {
+    ct = switch self.get_container(id)? {
+      case c: ContainerRow { c }
+      case nil { return ControlError.new_err("not_found: container not found") }
+    }
+    if ct.state == "DELETING" || ct.state == "CREATING" {
+      return ControlError.new_err("conflict: container is currently transitioning (${ct.state})")
+    }
+    if ct.primary_ip.size > 0 && self.is_container_ip_referenced_by_proxy(ct.primary_ip)? {
+      return ControlError.new_err("conflict: container IP '${ct.primary_ip}' is referenced by an active proxy; delete or update the proxy first")
+    }
+    self.update_container_state(ct.id, "DELETING")?
+    ct.state
   }
 
   pub fn delete_container(id: String): Void | ControlError {
@@ -843,6 +1191,44 @@ pub class ControlDb {
     st = self.prep("DELETE FROM certificates WHERE id = ?1")?
     defer { _ = st.close() }
     bind_t(st, 1, id)?
+    _ = step_checked(st)?
+  }
+
+  // Atomically checks that no proxy references the certificate and deletes the row
+  // inside BEGIN IMMEDIATE to eliminate TOCTOU races with concurrent proxy creation.
+  pub fn delete_certificate_guarded(id: String): Void | ControlError {
+    self.exec_sql("BEGIN IMMEDIATE;")?
+    res = self.delete_certificate_guarded_tx(id)
+    switch res {
+      case err: ControlError {
+        _ = self.exec_sql("ROLLBACK;")
+        err
+      }
+      else {
+        self.exec_sql("COMMIT;")?
+      }
+    }
+  }
+
+  fn delete_certificate_guarded_tx(id: String): Void | ControlError {
+    if self.is_cert_referenced_by_proxy(id)? {
+      return ControlError.new_err("conflict: certificate is referenced by an active proxy; delete or update the proxy first")
+    }
+    self.delete_certificate(id)
+  }
+
+  pub fn restore_certificate(row: CertificateRow): Void | ControlError {
+    st = self.prep("INSERT OR IGNORE INTO certificates (id, project_id, name, mode, domains_json, fullchain_pem, privkey_enc, expires_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)")?
+    defer { _ = st.close() }
+    bind_t(st, 1, row.id)?
+    bind_t(st, 2, row.project_id)?
+    bind_t(st, 3, row.name)?
+    bind_t(st, 4, row.mode)?
+    bind_t(st, 5, row.domains_json)?
+    bind_t(st, 6, row.fullchain_pem)?
+    bind_t(st, 7, row.privkey_enc)?
+    bind_i(st, 8, row.expires_at)?
+    bind_i(st, 9, time.now().unix_ms())?
     _ = step_checked(st)?
   }
 
@@ -969,8 +1355,99 @@ pub class ControlDb {
     domains_json: String,
     listen_port: Int,
     certificate_id: String,
-    backends_json: String
+    backends_json: String,
+    enforce_project_ownership: Bool = false
   ): ProxyRow | ControlError {
+    self.exec_sql("BEGIN IMMEDIATE;")?
+    res = self.create_proxy_tx(
+      project_id, name, kind, visibility, domains_json, listen_port, certificate_id, backends_json,
+      enforce_project_ownership
+    )
+    switch res {
+      case r: ProxyRow {
+        self.exec_sql("COMMIT;")?
+        r
+      }
+      case err: ControlError {
+        _ = self.exec_sql("ROLLBACK;")
+        err
+      }
+    }
+  }
+
+  fn create_proxy_tx(
+    project_id: String,
+    name: String,
+    kind: String,
+    visibility: String,
+    domains_json: String,
+    listen_port: Int,
+    certificate_id: String,
+    backends_json: String,
+    enforce_project_ownership: Bool
+  ): ProxyRow | ControlError {
+    // Re-verify certificate existence/ownership and tenant backend container ownership
+    // atomically inside BEGIN IMMEDIATE to prevent TOCTOU races with concurrent deletions.
+    if certificate_id.size > 0 {
+      cert = switch self.get_certificate(certificate_id)? {
+        case c: CertificateRow { c }
+        case nil { return ControlError.new_err("not_found: certificate '${certificate_id}' not found") }
+      }
+      if enforce_project_ownership && cert.project_id != project_id {
+        return ControlError.new_err("forbidden: certificate does not belong to target project")
+      }
+    }
+    if enforce_project_ownership {
+      if bdoc = json.Json.parse(backends_json) {
+        if biter = bdoc.arr() {
+          for b in biter {
+            bip = (b.str("ip") ?? "").strip()
+            if bip.size > 0 && !self.project_owns_container_ip(project_id, bip)? {
+              return ControlError.new_err("forbidden: backend IP '${bip}' does not belong to any active container in project '${project_id}'")
+            }
+          }
+        }
+      }
+    }
+    if kind == "tcp" {
+      if self.tcp_port_conflict_exists(listen_port)? {
+        return ControlError.new_err("conflict: TCP port ${listen_port} is already assigned to another proxy")
+      }
+    } else if kind == "http" {
+      new_domains: Array(String) = []
+      if ndoc = json.Json.parse(domains_json) {
+        if niter = ndoc.arr() {
+          for nd in niter {
+            if ns = nd.str() {
+              s = normalize_email(ns)
+              if s.size > 0 { new_domains.push(s) }
+            }
+          }
+        }
+      }
+      if new_domains.size > 0 {
+        existing = self.list_proxies()?
+        for ep in existing {
+          if ep.kind == "http" {
+            if edoc = json.Json.parse(ep.domains_json) {
+              if eiter = edoc.arr() {
+                for ed in eiter {
+                  if es = ed.str() {
+                    es_l = normalize_email(es)
+                    for nd in new_domains {
+                      if domains_overlap(nd, es_l) {
+                        return ControlError.new_err("conflict: domain '${nd}' overlaps with '${es_l}' claimed by another proxy")
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
     pid = "prx_${random_token_hex(8)}"
     st = self.prep("INSERT INTO proxies (id, project_id, name, kind, visibility, domains_json, listen_port, certificate_id, backends_json, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)")?
     defer { _ = st.close() }
@@ -1036,6 +1513,64 @@ pub class ControlDb {
     defer { _ = st.close() }
     bind_t(st, 1, id)?
     _ = step_checked(st)?
+  }
+
+  pub fn is_cert_referenced_by_proxy(cert_id: String): Bool | ControlError {
+    st = self.prep("SELECT 1 FROM proxies WHERE certificate_id = ?1 LIMIT 1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, cert_id)?
+    step_checked(st)
+  }
+
+  pub fn user_has_active_resources(user_id: String): Bool | ControlError {
+    st = self.prep("SELECT 1 FROM containers c JOIN projects p ON c.project_id = p.id JOIN accounts a ON p.account_id = a.id WHERE a.owner_user_id = ?1 LIMIT 1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, user_id)?
+    if step_checked(st)? { return true }
+
+    st2 = self.prep("SELECT 1 FROM proxies pr JOIN projects p ON pr.project_id = p.id JOIN accounts a ON p.account_id = a.id WHERE a.owner_user_id = ?1 LIMIT 1")?
+    defer { _ = st2.close() }
+    bind_t(st2, 1, user_id)?
+    if step_checked(st2)? { return true }
+
+    st3 = self.prep("SELECT 1 FROM certificates ce JOIN projects p ON ce.project_id = p.id JOIN accounts a ON p.account_id = a.id WHERE a.owner_user_id = ?1 LIMIT 1")?
+    defer { _ = st3.close() }
+    bind_t(st3, 1, user_id)?
+    step_checked(st3)
+  }
+
+  pub fn project_owns_container_ip(project_id: String, ip: String): Bool | ControlError {
+    st = self.prep("SELECT 1 FROM containers WHERE project_id = ?1 AND primary_ip = ?2 AND state NOT IN ('CREATING', 'DELETING') LIMIT 1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, project_id)?
+    bind_t(st, 2, ip)?
+    step_checked(st)
+  }
+
+  pub fn is_container_ip_referenced_by_proxy(ip: String): Bool | ControlError {
+    target = ip.strip()
+    if target.size == 0 { return false }
+    st = self.prep("SELECT backends_json FROM proxies")?
+    defer { _ = st.close() }
+    while step_checked(st)? {
+      if doc = json.Json.parse(st.col_text(0)) {
+        if iter = doc.arr() {
+          for b in iter {
+            if (b.str("ip") ?? "").strip() == target {
+              return true
+            }
+          }
+        }
+      }
+    }
+    false
+  }
+
+  pub fn tcp_port_conflict_exists(listen_port: Int): Bool | ControlError {
+    st = self.prep("SELECT 1 FROM proxies WHERE kind = 'tcp' AND listen_port = ?1 LIMIT 1")?
+    defer { _ = st.close() }
+    bind_i(st, 1, listen_port)?
+    step_checked(st)
   }
 
   // --- Audit Log ---

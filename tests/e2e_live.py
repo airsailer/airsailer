@@ -333,12 +333,37 @@ def main():
         st, _, _ = http_req("GET", f"{control_url}/api/v1/projects", headers=auth)
         assert_eq("List projects status", st, 200)
 
-        st, _, body = http_req("POST", f"{control_url}/api/v1/certificates", {"name": "e2e-cert", "mode": "self_signed", "domain": "e2e.airsailer.local", "days": 30}, auth)
+        st, _, body = http_req("POST", f"{control_url}/api/v1/certificates", {"name": "e2e-cert", "mode": "self_signed", "domain": "e2e-tls.airsailer.local", "days": 30}, auth)
         assert_eq("Create & sync self-signed cert status", st, 200)
         cert_id = json.loads(body)["id"]
         assert os.path.exists(f"/etc/airsailer/certs/{cert_id}/fullchain.pem"), "cert fullchain not synced to agent"
+
+        # Verify HTTPS proxy with certificate works cleanly on Nginx 1.24+ (Ubuntu 24.04 & Debian 13)
+        st, _, body = http_req(
+            "POST",
+            f"{control_url}/api/v1/proxies",
+            {
+                "name": "e2e-https",
+                "kind": "http",
+                "visibility": "public",
+                "domains_json": json.dumps(["e2e-tls.airsailer.local"]),
+                "listen_port": 80,
+                "certificate_id": cert_id,
+                "backends_json": json.dumps([{"node_id": "e2e-node-1", "ip": "127.0.0.1", "port": 19999}]),
+            },
+            auth,
+        )
+        assert_eq(f"Create HTTPS proxy status (body={body})", st, 200)
+        https_proxy_id = json.loads(body)["id"]
+        # Referenced certificate cannot be deleted while proxy uses it (409)
+        st_inuse, _, _ = http_req("DELETE", f"{control_url}/api/v1/certificates/{cert_id}", headers=auth)
+        assert_eq("Delete in-use cert blocked -> 409", st_inuse, 409)
+        st, _, _ = http_req("DELETE", f"{control_url}/api/v1/proxies/{https_proxy_id}", headers=auth)
+        assert_eq("Delete HTTPS proxy status", st, 200)
+
         st, _, _ = http_req("DELETE", f"{control_url}/api/v1/certificates/{cert_id}", headers=auth)
         assert_eq("Delete cert status", st, 200)
+        assert not os.path.exists(f"/etc/airsailer/certs/{cert_id}"), "cert directory not removed from agent"
 
         print("==> 7. Audit Log & Logout Verification")
         st, _, body = http_req("GET", f"{control_url}/api/v1/audit", headers=auth)

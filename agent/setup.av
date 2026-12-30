@@ -66,6 +66,12 @@ pub fn render_agent_config_json(cfg: AgentConfig): String {
   b.set("mode", if cfg.mode == AgentMode.production { "production" } else { "local" })
   b.set("storage_mode", if cfg.storage_mode == StorageMode.lvm_thin { "lvm_thin" } else { "dir" })
   b.set("network_mode", if cfg.network_mode == NetworkMode.ipvlan_l3s { "ipvlan_l3s" } else { "veth_routed" })
+  lxcfs_s = switch cfg.lxcfs_policy {
+    case required { "required" }
+    case disabled { "disabled" }
+    case optional { "optional" }
+  }
+  b.set("lxcfs_policy", lxcfs_s)
   b.set("lxc_base_path", cfg.lxc_base_path)
   b.set("lvm_vg", cfg.lvm_vg)
   b.set("lvm_thinpool", cfg.lvm_thinpool)
@@ -79,6 +85,19 @@ pub fn render_agent_config_json(cfg: AgentConfig): String {
   b.set("shared_pool_cores", cfg.shared_pool_cores)
   b.set("shared_overcommit_pct", cfg.shared_overcommit_pct)
   b.set("reserved_ram_mb", cfg.reserved_ram_mb)
+  b.set("nginx_http_dir", cfg.nginx_http_dir)
+  b.set("nginx_stream_dir", cfg.nginx_stream_dir)
+  b.set("certs_dir", cfg.certs_dir)
+  b.set("acme_webroot", cfg.acme_webroot)
+  _ = b.key("peer_routes").arr()
+  for pr in cfg.peer_routes {
+    _ = b.obj()
+    b.set("subnet_cidr", pr.subnet_cidr)
+    b.set("via_ip", pr.via_ip)
+    b.set("dev", pr.dev)
+    _ = b.end()
+  }
+  _ = b.end()
   b.end().to_s()
 }
 

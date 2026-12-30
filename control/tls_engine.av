@@ -61,7 +61,8 @@ pub fn is_valid_cert_domain(s: String): Bool {
 pub fn import_origin_certificate(
   key32: Bytes,
   fullchain_pem: String,
-  privkey_pem: String
+  privkey_pem: String,
+  aad: String = ""
 ): CertBundle | ControlError {
   if !fullchain_pem.contains("-----BEGIN CERTIFICATE-----") {
     return ControlError.new_err("fullchain_pem missing BEGIN CERTIFICATE header")
@@ -69,7 +70,7 @@ pub fn import_origin_certificate(
   if !privkey_pem.contains("-----BEGIN ") || !privkey_pem.contains("PRIVATE KEY-----") {
     return ControlError.new_err("privkey_pem missing PRIVATE KEY header")
   }
-  enc = encrypt_secret(key32, privkey_pem)?
+  enc = encrypt_secret(key32, privkey_pem, aad)?
   CertBundle {
     fullchain_pem: fullchain_pem,
     privkey_pem: privkey_pem,
@@ -79,7 +80,12 @@ pub fn import_origin_certificate(
 
 // Generates a self-signed ECDSA P-256 certificate via shell-free `openssl` argv
 // inside a 0700 temporary directory.
-pub fn generate_self_signed(key32: Bytes, domain: String, days: Int = 365): CertBundle | ControlError {
+pub fn generate_self_signed(
+  key32: Bytes,
+  domain: String,
+  days: Int = 365,
+  aad: String = ""
+): CertBundle | ControlError {
   if !is_valid_cert_domain(domain) {
     return ControlError.new_err("invalid certificate domain '${domain}'")
   }
@@ -125,7 +131,7 @@ pub fn generate_self_signed(key32: Bytes, domain: String, days: Int = 365): Cert
     case s: String { s }
     case err: IoError { return ControlError.new_err("failed to read generated key: ${err.message()}") }
   }
-  enc = encrypt_secret(key32, key)?
+  enc = encrypt_secret(key32, key, aad)?
   CertBundle { fullchain_pem: cert, privkey_pem: key, privkey_enc: enc }
 }
 

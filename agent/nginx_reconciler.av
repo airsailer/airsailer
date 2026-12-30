@@ -318,11 +318,10 @@ pub fn render_proxy_config(
         lines.push("")
         lines.push("server {")
         lines.push("  server_name ${server_names};")
-        lines.push("  listen ${bind_prefix}443 ssl;")
+        lines.push("  listen ${bind_prefix}443 ssl http2;")
         if spec.visibility == ProxyVisibility.public {
-          lines.push("  listen [::]:443 ssl;")
+          lines.push("  listen [::]:443 ssl http2;")
         }
-        lines.push("  http2 on;")
         lines.push("  ssl_certificate ${certs_dir}/${cert_id}/fullchain.pem;")
         lines.push("  ssl_certificate_key ${certs_dir}/${cert_id}/privkey.pem;")
         push_http_proxy_location(lines, up, spec.max_body_mb)
@@ -411,9 +410,9 @@ pub class NginxReconciler {
     }
   }
 
-  fn restore_or_delete(path: String, prev: String?) {
+  fn restore_or_delete(path: String, prev: String?, mode: Int = 420) {
     if old = prev {
-      _ = atomic_write_file(path, old, 420)
+      _ = atomic_write_file(path, old, mode)
     } else {
       _ = fs.delete(path)
     }
@@ -473,9 +472,20 @@ pub class NginxReconciler {
       }
     }
 
-    rel = self.runner.run("nginx", ["-s", "reload"])?
-    if rel.status != 0 {
-      return SailError.storage("nginx reload failed: ${rel.stderr.strip()}")
+    rel_res = self.runner.run("nginx", ["-s", "reload"])
+    switch rel_res {
+      case err: SailError {
+        self.restore_or_delete(path, prev)
+        if created_ws_map { _ = fs.delete(map_path) }
+        return err
+      }
+      case rel: process.Output {
+        if rel.status != 0 {
+          self.restore_or_delete(path, prev)
+          if created_ws_map { _ = fs.delete(map_path) }
+          return SailError.storage("nginx reload failed (rolled back '${path}'): ${rel.stderr.strip()}")
+        }
+      }
     }
   }
 
@@ -488,7 +498,12 @@ pub class NginxReconciler {
       case tcp { "${self.stream_dir}/airsailer-${id}.conf" }
     }
     prev = read_existing_if_present(path)?
-    _ = fs.delete(path)
+    if _ = prev {
+      switch fs.delete(path) {
+        case err: IoError { return SailError.io("failed to remove '${path}': ${err.message()}") }
+        else { }
+      }
+    }
 
     chk_res = self.runner.run("nginx", ["-t"])
     switch chk_res {
@@ -504,9 +519,18 @@ pub class NginxReconciler {
       }
     }
 
-    rel = self.runner.run("nginx", ["-s", "reload"])?
-    if rel.status != 0 {
-      return SailError.storage("nginx reload failed after removing '${path}': ${rel.stderr.strip()}")
+    rel_res = self.runner.run("nginx", ["-s", "reload"])
+    switch rel_res {
+      case err: SailError {
+        self.restore_or_delete(path, prev)
+        return err
+      }
+      case rel: process.Output {
+        if rel.status != 0 {
+          self.restore_or_delete(path, prev)
+          return SailError.storage("nginx reload failed after removing '${path}' (restored): ${rel.stderr.strip()}")
+        }
+      }
     }
   }
 
@@ -520,9 +544,66 @@ pub class NginxReconciler {
     ensure_dir(self.certs_dir)?
     cdir = "${self.certs_dir}/${cert_id}"
     ensure_dir(cdir)?
-    atomic_write_file("${cdir}/fullchain.pem", fullchain_pem, 420)?
+    fc_path = "${cdir}/fullchain.pem"
+    pk_path = "${cdir}/privkey.pem"
+    prev_fc = read_existing_if_present(fc_path)?
+    prev_pk = read_existing_if_present(pk_path)?
+
+    atomic_write_file(fc_path, fullchain_pem, 420)?
     // 0600 (384 decimal) for private keys.
-    atomic_write_file("${cdir}/privkey.pem", privkey_pem, 384)?
+    switch atomic_write_file(pk_path, privkey_pem, 384) {
+      case err: SailError {
+        self.restore_or_delete(fc_path, prev_fc)
+        return err
+      }
+      else { }
+    }
+
+    // Validate and reload Nginx so renewed certificates take effect in memory;
+    // roll back previous PEM files (preserving 0600 on privkey.pem) on any failure.
+    chk_res = self.runner.run("nginx", ["-t"])
+    switch chk_res {
+      case err: SailError {
+        self.restore_or_delete(fc_path, prev_fc, 420)
+        self.restore_or_delete(pk_path, prev_pk, 384)
+        return err
+      }
+      case out: process.Output {
+        if out.status != 0 {
+          self.restore_or_delete(fc_path, prev_fc, 420)
+          self.restore_or_delete(pk_path, prev_pk, 384)
+          return SailError.storage("nginx -t failed after syncing cert '${cert_id}' (rolled back): ${out.stderr.strip()}")
+        }
+      }
+    }
+    rel_res = self.runner.run("nginx", ["-s", "reload"])
+    switch rel_res {
+      case err: SailError {
+        self.restore_or_delete(fc_path, prev_fc, 420)
+        self.restore_or_delete(pk_path, prev_pk, 384)
+        return err
+      }
+      case rel: process.Output {
+        if rel.status != 0 {
+          self.restore_or_delete(fc_path, prev_fc, 420)
+          self.restore_or_delete(pk_path, prev_pk, 384)
+          return SailError.storage("nginx reload failed after syncing cert '${cert_id}' (rolled back): ${rel.stderr.strip()}")
+        }
+      }
+    }
+  }
+
+  pub fn remove_certificate(cert_id: String): Void | SailError {
+    if !is_valid_slug(cert_id) {
+      return SailError.invalid_config("invalid certificate id: '${cert_id}'")
+    }
+    cdir = "${self.certs_dir}/${cert_id}"
+    if fs.is_dir(cdir) {
+      switch fs.remove_dir_all(cdir) {
+        case err: IoError { return SailError.io("failed to remove certificate dir '${cdir}': ${err.message()}") }
+        else { }
+      }
+    }
   }
 
   // Targeted multi-node ACME HTTP-01 challenge file management (RFC 8555 tokens).

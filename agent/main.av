@@ -120,7 +120,7 @@ fn main {
   }
 
   if cmd == "trim" {
-    svc = AgentService.new(cfg_path)
+    svc = AgentService.new(cfg)
     n = svc.trim_running_containers()
     puts("Trimmed ${n} running container(s).")
     return
@@ -134,15 +134,32 @@ fn main {
 
     host = "127.0.0.1"
     port = 9443
-    if colon = cfg.listen_addr.last_index_of(":") {
-      host = cfg.listen_addr.slice(0, colon)
-      if host.starts_with("[") && host.ends_with("]") && host.size > 2 {
-        host = host.slice(1, host.size - 1)
+    addr = cfg.listen_addr.strip()
+    if addr.starts_with("[") {
+      if close_b = addr.index_of("]") {
+        host = addr.slice(1, close_b)
+        rest = addr.slice(close_b + 1, addr.size)
+        if rest.starts_with(":") {
+          port = rest.slice(1, rest.size).to_i() ?? 9443
+        }
       }
-      port = cfg.listen_addr.slice(colon + 1, cfg.listen_addr.size).to_i() ?? 9443
+    } else if (addr.index_of(":") ?? -1) == (addr.last_index_of(":") ?? -1) {
+      if colon = addr.index_of(":") {
+        host = addr.slice(0, colon)
+        port = addr.slice(colon + 1, addr.size).to_i() ?? 9443
+      } else if addr.size > 0 {
+        host = addr
+      }
+    } else {
+      // Bare IPv6 literal without port (e.g. "::1").
+      host = addr
     }
-    if !is_loopback_host(host) && cfg.auth_token.size == 0 {
-      puts("error: refusing to bind unauthenticated plaintext agent on non-loopback host '${host}'; bind 127.0.0.1 or configure auth_token")
+    if !is_loopback_host(host) {
+      puts("error: refusing to bind plaintext agent on non-loopback host '${host}'; bind 127.0.0.1:9443 and terminate mTLS via local Nginx on private_ip")
+      exit(1)
+    }
+    if cfg.auth_token.size == 0 {
+      puts("error: refusing to start airsailer-agent with empty auth_token; configure auth_token in '${cfg_path}'")
       exit(1)
     }
 
@@ -166,19 +183,30 @@ fn main {
         return
       }
     }
-    // Serialize agent operations across HTTP worker threads while reading fresh
-    // filesystem truth on each request (zero split-brain with manual LXC ops).
-    gate = Mutex(Int).new(0)
+    // Scope mutexes by subsystem so slow container creation or fstrim never blocks
+    // /v1/health or Nginx/cert/ACME reconciliation across worker threads.
+    nginx_gate = Mutex(Int).new(0)
+    container_gate = Mutex(Int).new(0)
     _ = srv.fallback((req: http.Request): http.Response {
-      gate.with((_g): http.Response {
-        if cfg_path.size > 0 {
+      p = req.path
+      run_req = (): http.Response {
+        req_cfg = if cfg_path.size > 0 {
           switch load_agent_config(cfg_path) {
+            case c: AgentConfig { c }
             case String { return http.Response.json("{\"error\":\"agent config reload failed\"}", 500) }
-            case AgentConfig { }
           }
+        } else {
+          cfg
         }
-        AgentService.new(cfg_path).handle_request(req)
-      })
+        AgentService.new(req_cfg).handle_request(req)
+      }
+      if p.starts_with("/v1/proxies") || p.starts_with("/v1/certs") || p.starts_with("/v1/acme") {
+        return nginx_gate.with((_g): http.Response { run_req() })
+      }
+      if p.starts_with("/v1/containers") {
+        return container_gate.with((_g): http.Response { run_req() })
+      }
+      run_req()
     })
     srv.serve()
     return

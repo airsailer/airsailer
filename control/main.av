@@ -1,11 +1,10 @@
 // airsailer-control CLI entrypoint: `serve` and `reset-superadmin`.
 
-import std.digest
 import std.http
 import std.process
 import control.agent_client { AgentClient }
 import control.api { ControlApi }
-import control.crypto { ControlError }
+import control.crypto { ControlError, derive_master_key }
 import control.db { ControlDb, UserRow }
 
 fn print_usage {
@@ -20,8 +19,15 @@ fn print_usage {
   puts("  AIRSAILER_AGENT_TOKEN   Bearer token sent when calling airsailer-agent nodes")
 }
 
-fn derive_key32(master: String): Bytes {
-  digest.sha256(master.bytes)
+fn is_loopback(h: String): Bool {
+  s = h.strip()
+  s == "127.0.0.1" || s == "localhost" || s == "::1" || s == "[::1]"
+}
+
+fn restrict_db_permissions(db_path: String) {
+  _ = process.output("chmod", ["600", "--", db_path])
+  _ = process.output("chmod", ["600", "--", "${db_path}-wal"])
+  _ = process.output("chmod", ["600", "--", "${db_path}-shm"])
 }
 
 fn main {
@@ -64,6 +70,7 @@ fn main {
       }
     }
     defer cdb.close()
+    restrict_db_permissions(db_path)
     switch cdb.reset_superadmin(email, password) {
       case u: UserRow {
         puts("super_admin ready: id=${u.id} email=${u.email} (TOTP reset)")
@@ -83,17 +90,28 @@ fn main {
       exit(1)
     }
     agent_token = process.env("AIRSAILER_AGENT_TOKEN") ?? ""
-    key32 = derive_key32(master_key)
+    key32 = switch derive_master_key(master_key) {
+      case k: Bytes { k }
+      case err: ControlError {
+        puts("error: ${err.message()}")
+        exit(1)
+        return
+      }
+    }
 
-    // Initialize schema on startup.
-    switch ControlDb.open(db_path) {
+    // Initialize schema once on startup and restrict database file permissions to 0600.
+    switch ControlDb.open(db_path, true) {
       case d: ControlDb { d.close() }
       case err: ControlError {
         puts("failed to initialize database '${db_path}': ${err.message()}")
         exit(1)
       }
     }
+    restrict_db_permissions(db_path)
 
+    if !is_loopback(host) {
+      puts("warning: binding plaintext HTTP control plane on non-loopback host '${host}'; terminate TLS via reverse proxy")
+    }
     puts("airsailer-control listening on http://${host}:${port} (db=${db_path})")
     srv = switch http.listen(port, host) {
       case s: http.Server { s }

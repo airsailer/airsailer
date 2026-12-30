@@ -30,16 +30,7 @@ pub class AgentService {
   pub nginx: NginxReconciler
   pub net: NetReconciler
 
-  pub fn initialize(cfg_path: String, load_ok: Bool = true) {
-    cfg = if cfg_path.size == 0 {
-      AgentConfig.local_defaults()
-    } else {
-      switch load_agent_config(cfg_path) {
-        case c: AgentConfig { c }
-        case String { AgentConfig.local_defaults() }
-      }
-    }
-    _ = load_ok
+  pub fn initialize(cfg: AgentConfig) {
     self.config = cfg
     scfg = ClientConfig {
       lxc_base_path: cfg.lxc_base_path,
@@ -64,7 +55,9 @@ pub class AgentService {
     self.net = NetReconciler.system()
   }
 
-  // Runs safe fstrim inside all running containers (nsenter -t <pid> -m -- fstrim -A).
+  // Runs safe host-side fstrim against each running container's /proc/<pid>/root
+  // mountpoint without entering the container mount namespace or executing any
+  // container-controlled binary.
   pub fn trim_running_containers: Int {
     trimmed = 0
     cts = switch self.sail.list() {
@@ -73,7 +66,7 @@ pub class AgentService {
     }
     for ci in cts {
       if ci.state == "RUNNING" && ci.pid > 1 {
-        switch process.output("nsenter", ["-t", ci.pid.to_s(), "-m", "--", "fstrim", "-A"]) {
+        switch process.output("fstrim", ["/proc/${ci.pid}/root"]) {
           case out: process.Output {
             if out.status == 0 {
               trimmed = trimmed + 1
@@ -87,12 +80,13 @@ pub class AgentService {
   }
 
   pub fn handle_request(req: http.Request): http.Response {
-    if self.config.auth_token.size > 0 {
-      auth = req.headers().get("authorization") ?? ""
-      expected = "Bearer ${self.config.auth_token}"
-      if !crypto.constant_time_eq(auth.bytes, expected.bytes) {
-        return json_err(401, "unauthorized")
-      }
+    if self.config.auth_token.size == 0 {
+      return json_err(401, "agent auth_token not configured")
+    }
+    auth = req.headers().get("authorization") ?? ""
+    expected = "Bearer ${self.config.auth_token}"
+    if !crypto.constant_time_eq(auth.bytes, expected.bytes) {
+      return json_err(401, "unauthorized")
     }
     path = req.path
     method = req.method
@@ -127,11 +121,23 @@ pub class AgentService {
     }
     if method == "DELETE" && path.starts_with("/v1/proxies/") {
       pid = path.slice(12, path.size)
-      kind = if body_str.contains("\"tcp\"") { ProxyKind.tcp } else { ProxyKind.http }
+      kind_str = if body_str.strip().size > 0 {
+        switch json.Json.parse(body_str) {
+          case v: json.Json { v.str("kind") ?? "http" }
+          case json.JsonError { return json_err(400, "invalid JSON in DELETE proxy body") }
+        }
+      } else {
+        "http"
+      }
+      kind = if kind_str == "tcp" { ProxyKind.tcp } else { ProxyKind.http }
       return void_result(self.nginx.remove_proxy(pid, kind))
     }
     if method == "POST" && path == "/v1/certs/sync" {
       return self.handle_sync_cert(body_str)
+    }
+    if method == "DELETE" && path.starts_with("/v1/certs/") {
+      cid = path.slice(10, path.size)
+      return void_result(self.nginx.remove_certificate(cid))
     }
     if method == "POST" && path == "/v1/acme/challenge" {
       return self.handle_acme_challenge(body_str, false)
@@ -213,6 +219,14 @@ pub class AgentService {
     template = doc.str("template") ?? "debian"
     rel = doc.str("distro_release")
     arch = doc.str("arch") ?? "amd64"
+    if !is_valid_template_token(template) || !is_valid_template_token(arch) {
+      return json_err(400, "invalid container template or arch")
+    }
+    if r = rel {
+      if r.size > 0 && !is_valid_template_token(r) {
+        return json_err(400, "invalid container distro_release")
+      }
+    }
     local_tpl = doc.bool("local_template") ?? false
     vcpus = doc.int("vcpus") ?? 1
     millicores = doc.int("millicores") ?? (vcpus * 1000)
@@ -226,8 +240,21 @@ pub class AgentService {
     nets: Array(Network) = []
     if net_iter = doc.arr("networks") {
       for item in net_iter {
-        mode_s = item.str("mode") ?? "ipvlan_l3s"
-        mode = if mode_s == "veth_routed" { NetworkMode.veth_routed } else { NetworkMode.ipvlan_l3s }
+        mode = switch item.str("mode") {
+          case m: String {
+            ms = m.strip()
+            if ms.size == 0 {
+              self.config.network_mode
+            } else if ms == "veth_routed" {
+              NetworkMode.veth_routed
+            } else if ms == "ipvlan_l3s" {
+              NetworkMode.ipvlan_l3s
+            } else {
+              return json_err(400, "unsupported network mode '${ms}' (expected ipvlan_l3s or veth_routed)")
+            }
+          }
+          case nil { self.config.network_mode }
+        }
         nets.push(Network {
           mode: mode,
           link: item.str("link") ?? self.config.public_iface,
@@ -377,6 +404,26 @@ pub class AgentService {
     key_auth = doc.str("key_authorization") ?? ""
     void_result(self.nginx.write_acme_challenge(token, key_auth))
   }
+}
+
+fn is_valid_template_token(s: String): Bool {
+  bs = s.bytes
+  if bs.size == 0 || bs.size > 64 || s.contains("..") {
+    return false
+  }
+  first = bs[0]
+  if first == 45 || first == 46 {
+    return false
+  }
+  for i in 0..bs.size {
+    b = bs[i]
+    ok = (b >= 97 && b <= 122) ||
+    (b >= 65 && b <= 90) ||
+    (b >= 48 && b <= 57) ||
+    b == 45 || b == 95 || b == 46
+    if !ok { return false }
+  }
+  true
 }
 
 fn json_ok(body: String): http.Response {

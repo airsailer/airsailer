@@ -7,7 +7,15 @@ import std.http
 import std.json
 import std.random
 import std.time
-import control.agent_client { AgentClient, is_valid_agent_segment, is_valid_agent_url }
+import control.agent_client {
+  AgentClient,
+  is_disallowed_tenant_ip,
+  is_ipv4_host_in_cidr,
+  is_valid_agent_segment,
+  is_valid_agent_url,
+  is_valid_canonical_ip,
+  is_valid_ipv4_cidr
+}
 import control.crypto {
   ControlError,
   base32_decode,
@@ -29,7 +37,7 @@ import control.db {
   UserRow
 }
 import control.tls_engine { CertBundle, generate_self_signed, import_origin_certificate, is_valid_cert_domain }
-import control.ui { render_dashboard_html }
+import control.ui { render_dashboard_html, render_dashboard_js }
 
 pub class ControlApi {
   pub db_path: String
@@ -58,23 +66,30 @@ pub class ControlApi {
     path = req.path
     body = req.body_text() ?? ""
 
-    // Serve Admin Web UI with strict security headers.
+    // Serve Admin Web UI with strict security headers (zero unsafe-inline scripts).
     if method == "GET" && (path == "/" || path == "/index.html") {
       return http.Response.text(render_dashboard_html(), 200)
         .header("Content-Type", "text/html; charset=utf-8")
         .header("X-Frame-Options", "DENY")
         .header("X-Content-Type-Options", "nosniff")
-        .header("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'")
+        .header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'self'")
+        .header("Cache-Control", "no-store")
+    }
+    if method == "GET" && path == "/app.js" {
+      return http.Response.text(render_dashboard_js(), 200)
+        .header("Content-Type", "application/javascript; charset=utf-8")
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Cache-Control", "no-store")
     }
 
     if method == "GET" && path == "/api/v1/health" {
       b = json.Json.object()
       b.set("status", "ok")
       b.set("service", "airsailer-control")
-      return http.Response.json(b.end().to_s(), 200)
+      return ok_json(b.end().to_s())
     }
 
-    cdb = switch ControlDb.open(self.db_path) {
+    cdb = switch ControlDb.open(self.db_path, false) {
       case d: ControlDb { d }
       case err: ControlError { return err_resp(500, err.message()) }
     }
@@ -107,7 +122,7 @@ pub class ControlApi {
       return self.handle_me(cdb, sess)
     }
     if method == "POST" && path == "/api/v1/auth/totp/setup" {
-      return self.handle_totp_setup(cdb, sess)
+      return self.handle_totp_setup(cdb, sess, raw_token)
     }
 
     // Users (admin / super_admin only)
@@ -120,7 +135,13 @@ pub class ControlApi {
       if !is_admin(sess) { return err_resp(403, "admin role required") }
       uid = path.slice(14, path.size)
       switch cdb.delete_user(sess.user_id, uid) {
-        case err: ControlError { return err_resp(400, err.message()) }
+        case err: ControlError {
+          msg = err.message()
+          if msg.starts_with("conflict: ") {
+            return err_resp(409, msg.slice(10, msg.size))
+          }
+          return err_resp(400, msg)
+        }
         else {
           _ = cdb.record_audit(sess.user_id, "user.delete", uid)
           return ok_json("{\"ok\":true}")
@@ -136,7 +157,7 @@ pub class ControlApi {
 
     // Nodes
     if path == "/api/v1/nodes" {
-      if method == "GET" { return self.handle_list_nodes(cdb) }
+      if method == "GET" { return self.handle_list_nodes(cdb, sess) }
       if method == "POST" {
         if !is_admin(sess) { return err_resp(403, "admin role required") }
         return self.handle_register_node(cdb, sess, body)
@@ -197,7 +218,13 @@ pub class ControlApi {
     password = doc.str("password") ?? ""
     user = switch cdb.authenticate_password(email, password) {
       case u: UserRow { u }
-      case err: ControlError { return err_resp(401, err.message()) }
+      case err: ControlError {
+        msg = err.message()
+        if msg.starts_with("locked: ") {
+          return err_resp(429, msg.slice(8, msg.size))
+        }
+        return err_resp(401, msg)
+      }
     }
     token = switch cdb.create_session(user.id, !user.totp_enabled) {
       case t: String { t }
@@ -213,18 +240,27 @@ pub class ControlApi {
     ok_json(b.end().to_s())
   }
 
-  fn handle_totp_setup(cdb: ControlDb, sess: SessionRow): http.Response {
+  fn handle_totp_setup(cdb: ControlDb, sess: SessionRow, raw_token: String): http.Response {
     if sess.totp_enabled {
       return err_resp(409, "TOTP 2FA is already enabled for this account")
     }
     raw = random.bytes(20)
     b32 = base32_encode(raw)
-    enc = switch encrypt_secret(self.enc_key32, b32) {
+    enc = switch encrypt_secret(self.enc_key32, b32, "totp:${sess.user_id}") {
       case s: String { s }
       case err: ControlError { return err_resp(500, err.message()) }
     }
-    switch cdb.set_user_totp(sess.user_id, enc, false) {
-      case err: ControlError { return err_resp(500, err.message()) }
+    switch cdb.stage_user_totp(raw_token, sess.user_id, enc) {
+      case err: ControlError {
+        msg = err.message()
+        if msg.starts_with("unauthorized: ") {
+          return err_resp(401, msg.slice(14, msg.size))
+        }
+        if msg.starts_with("conflict: ") {
+          return err_resp(409, msg.slice(10, msg.size))
+        }
+        return err_resp(500, msg)
+      }
       else { }
     }
     uri = "otpauth://totp/Airsailer:${percent_encode(sess.email)}?secret=${b32}&issuer=Airsailer"
@@ -235,12 +271,19 @@ pub class ControlApi {
   }
 
   fn handle_totp_verify(cdb: ControlDb, sess: SessionRow, raw_token: String, body: String): http.Response {
+    switch cdb.is_user_totp_locked(sess.user_id) {
+      case locked: Bool {
+        if locked { return err_resp(429, "too many failed TOTP attempts; try again later") }
+      }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
     doc = switch json.Json.parse(body) {
       case v: json.Json { v }
       case err: json.JsonError { return err_resp(400, "invalid JSON: ${err.message}") }
     }
     code = (doc.str("code") ?? "").strip()
     if code.size != 6 {
+      _ = cdb.record_totp_failure(raw_token, sess.user_id)
       return err_resp(401, "invalid TOTP code")
     }
     enc = switch cdb.get_user_totp_enc(sess.user_id) {
@@ -250,7 +293,7 @@ pub class ControlApi {
     if enc.size == 0 {
       return err_resp(400, "TOTP is not configured for this user")
     }
-    b32 = switch decrypt_secret(self.enc_key32, enc) {
+    b32 = switch decrypt_secret(self.enc_key32, enc, "totp:${sess.user_id}") {
       case s: String { s }
       case err: ControlError { return err_resp(500, err.message()) }
     }
@@ -273,19 +316,28 @@ pub class ControlApi {
       delta = delta + 1
     }
     if matched_step == 0 {
+      _ = cdb.record_totp_failure(raw_token, sess.user_id)
       return err_resp(401, "invalid TOTP code")
     }
 
-    // Atomically prevent replay of the same TOTP step & enable TOTP.
-    switch cdb.consume_totp_step(sess.user_id, matched_step) {
-      case err: ControlError { return err_resp(401, err.message()) }
-      else { }
-    }
-
-    // Rotate session token on 2FA elevation.
-    new_token = switch cdb.rotate_session_totp_verified(raw_token, sess.user_id) {
+    // Atomically verify session, prevent TOTP replay/lockout, enable TOTP,
+    // revoke pre-2FA sibling sessions on first-time activation, and rotate token.
+    new_token = switch cdb.consume_totp_and_rotate_session(raw_token, sess.user_id, matched_step) {
       case t: String { t }
-      case err: ControlError { return err_resp(500, err.message()) }
+      case err: ControlError {
+        msg = err.message()
+        if msg.starts_with("locked: ") {
+          return err_resp(429, msg.slice(8, msg.size))
+        }
+        if msg.starts_with("unauthorized: ") {
+          return err_resp(401, msg.slice(14, msg.size))
+        }
+        if msg.starts_with("replay: ") {
+          _ = cdb.record_totp_failure(raw_token, sess.user_id)
+          return err_resp(401, msg.slice(8, msg.size))
+        }
+        return err_resp(500, msg)
+      }
     }
     _ = cdb.record_audit(sess.user_id, "auth.totp_verified", sess.email)
     b = json.Json.object()
@@ -399,22 +451,25 @@ pub class ControlApi {
     ok_json(b.end().to_s())
   }
 
-  fn handle_list_nodes(cdb: ControlDb): http.Response {
+  fn handle_list_nodes(cdb: ControlDb, sess: SessionRow): http.Response {
     nodes = switch cdb.list_nodes() {
       case xs: Array(NodeRow) { xs }
       case err: ControlError { return err_resp(500, err.message()) }
     }
+    admin = is_admin(sess)
     parts: Array(String) = []
     for n in nodes {
       b = json.Json.object()
       b.set("id", n.id)
       b.set("name", n.name)
-      b.set("private_ip", n.private_ip)
       b.set("public_ip", n.public_ip)
-      b.set("agent_url", n.agent_url)
       b.set("container_subnet", n.container_subnet)
       b.set("status", n.status)
       b.set("lxcfs_healthy", n.lxcfs_healthy)
+      if admin {
+        b.set("private_ip", n.private_ip)
+        b.set("agent_url", n.agent_url)
+      }
       parts.push(b.end().to_s())
     }
     ok_json("[${parts.join(",")}]")
@@ -425,17 +480,27 @@ pub class ControlApi {
       case v: json.Json { v }
       case err: json.JsonError { return err_resp(400, "invalid JSON: ${err.message}") }
     }
+    name = (doc.str("name") ?? "").strip()
+    if !is_valid_agent_segment(name) {
+      return err_resp(400, "invalid node name '${name}'")
+    }
+    private_ip = (doc.str("private_ip") ?? "").strip()
+    if !is_valid_canonical_ip(private_ip) {
+      return err_resp(400, "invalid node private_ip '${private_ip}'")
+    }
+    public_ip = (doc.str("public_ip") ?? "").strip()
+    if public_ip.size > 0 && !is_valid_canonical_ip(public_ip) {
+      return err_resp(400, "invalid node public_ip '${public_ip}'")
+    }
+    container_subnet = (doc.str("container_subnet") ?? "10.0.0.0/23").strip()
+    if !is_valid_ipv4_cidr(container_subnet) {
+      return err_resp(400, "invalid node container_subnet '${container_subnet}'")
+    }
     agent_url = (doc.str("agent_url") ?? "").strip()
     if agent_url.size > 0 && !is_valid_agent_url(agent_url) {
       return err_resp(400, "invalid or disallowed agent_url")
     }
-    n = switch cdb.register_node(
-      doc.str("name") ?? "",
-      doc.str("private_ip") ?? "",
-      doc.str("public_ip") ?? "",
-      agent_url,
-      doc.str("container_subnet") ?? "10.0.0.0/23"
-    ) {
+    n = switch cdb.register_node(name, private_ip, public_ip, agent_url, container_subnet) {
       case row: NodeRow { row }
       case err: ControlError { return err_resp(400, err.message()) }
     }
@@ -487,9 +552,11 @@ pub class ControlApi {
     }
     project_id = doc.str("project_id") ?? ""
     if project_id.size == 0 {
-      if projs = cdb.list_projects_for_user(sess.user_id) {
-        if projs.size > 0 { project_id = projs[0].id }
+      projs = switch cdb.list_projects_for_user(sess.user_id) {
+        case ps: Array(ProjectRow) { ps }
+        case err: ControlError { return err_resp(500, err.message()) }
       }
+      if projs.size > 0 { project_id = projs[0].id }
     }
     if !self.can_access_project(cdb, sess, project_id) {
       return err_resp(403, "access denied to project '${project_id}'")
@@ -505,17 +572,41 @@ pub class ControlApi {
     if !is_valid_agent_segment(name) {
       return err_resp(400, "invalid container name: '${name}'")
     }
-    template = doc.str("template") ?? "debian"
-    rel = doc.str("distro_release") ?? "trixie"
+    template = (doc.str("template") ?? "debian").strip()
+    rel = (doc.str("distro_release") ?? "trixie").strip()
+    if !is_valid_agent_segment(template) {
+      return err_resp(400, "invalid container template: '${template}'")
+    }
+    if rel.size > 0 && !is_valid_agent_segment(rel) {
+      return err_resp(400, "invalid container distro_release: '${rel}'")
+    }
     vcpus = doc.int("vcpus") ?? 1
     millicores = doc.int("millicores") ?? (vcpus * 1000)
     shared = doc.bool("shared_cpu") ?? false
     ram_mb = doc.int("ram_mb") ?? 512
     disk_gb = doc.int("disk_gb") ?? 10
+    if vcpus < 1 || vcpus > 256 || millicores < 100 || millicores > (vcpus * 1000) || ram_mb < 64 || disk_gb < 1 {
+      return err_resp(400, "invalid container resources (require vcpus 1..256, millicores 100..vcpus*1000, ram_mb >= 64, disk_gb >= 1)")
+    }
     ip = (doc.str("primary_ip") ?? "").strip()
+    if ip.size > 0 {
+      if !is_ipv4_host_in_cidr(ip, node.container_subnet) {
+        return err_resp(400, "primary_ip '${ip}' must be a valid host IPv4 inside node container_subnet '${node.container_subnet}'")
+      }
+      all_nodes = switch cdb.list_nodes() {
+        case xs: Array(NodeRow) { xs }
+        case err: ControlError { return err_resp(500, err.message()) }
+      }
+      for nd in all_nodes {
+        if ip == nd.private_ip || (nd.public_ip.size > 0 && ip == nd.public_ip) {
+          return err_resp(400, "primary_ip '${ip}' conflicts with host IP of node '${nd.name}'")
+        }
+      }
+    }
 
+    init_state = if node.agent_url.size > 0 { "CREATING" } else { "STOPPED" }
     cid = switch cdb.record_container(
-      project_id, node.id, name, template, rel, vcpus, millicores, shared, ram_mb, disk_gb, ip
+      project_id, node.id, name, template, rel, vcpus, millicores, shared, ram_mb, disk_gb, ip, init_state
     ) {
       case id: String { id }
       case err: ControlError { return err_resp(409, err.message()) }
@@ -533,6 +624,14 @@ pub class ControlApi {
       cb.set("ram_mb", ram_mb)
       cb.set("disk_gb", disk_gb)
       cb.set("autostart", true)
+      if ip.size > 0 {
+        _ = cb.key("networks").arr()
+        _ = cb.obj()
+        cb.set("ip", ip)
+        cb.set("name", "eth0")
+        _ = cb.end()
+        _ = cb.end()
+      }
       switch self.agent.create_container(node, cb.end().to_s(), self.agent_auth_token) {
         case err: ControlError {
           _ = cdb.delete_container(cid)
@@ -566,6 +665,9 @@ pub class ControlApi {
     if !self.can_access_project(cdb, sess, ct.project_id) {
       return err_resp(403, "access denied to container")
     }
+    if ct.state == "DELETING" || ct.state == "CREATING" {
+      return err_resp(409, "container is currently transitioning (${ct.state})")
+    }
     switch cdb.get_node(ct.node_id) {
       case n: NodeRow {
         if n.agent_url.size > 0 {
@@ -578,7 +680,7 @@ pub class ControlApi {
       else { }
     }
     next_state = if action == "stop" { "STOPPED" } else { "RUNNING" }
-    _ = cdb.update_container_state(ct.id, next_state)
+    _ = cdb.update_container_state_if_active(ct.id, next_state)
     _ = cdb.record_audit(sess.user_id, "container.${action}", ct.name)
     b = json.Json.object()
     b.set("ok", true)
@@ -595,16 +697,36 @@ pub class ControlApi {
     if !self.can_access_project(cdb, sess, ct.project_id) {
       return err_resp(403, "access denied to container")
     }
+    prev_state = switch cdb.begin_delete_container(ct.id) {
+      case s: String { s }
+      case err: ControlError {
+        msg = err.message()
+        if msg.starts_with("conflict: ") {
+          return err_resp(409, msg.slice(10, msg.size))
+        }
+        if msg.starts_with("not_found: ") {
+          return err_resp(404, msg.slice(11, msg.size))
+        }
+        return err_resp(500, msg)
+      }
+    }
     switch cdb.get_node(ct.node_id) {
       case n: NodeRow {
         if n.agent_url.size > 0 {
           switch self.agent.destroy_container(n, ct.name, self.agent_auth_token) {
-            case err: ControlError { return err_resp(502, err.message()) }
+            case err: ControlError {
+              _ = cdb.update_container_state(ct.id, prev_state)
+              return err_resp(502, err.message())
+            }
             case String { }
           }
         }
       }
-      else { }
+      case nil { }
+      case err: ControlError {
+        _ = cdb.update_container_state(ct.id, prev_state)
+        return err_resp(500, err.message())
+      }
     }
     _ = cdb.delete_container(ct.id)
     _ = cdb.record_audit(sess.user_id, "container.delete", ct.name)
@@ -647,9 +769,11 @@ pub class ControlApi {
     }
     project_id = doc.str("project_id") ?? ""
     if project_id.size == 0 {
-      if projs = cdb.list_projects_for_user(sess.user_id) {
-        if projs.size > 0 { project_id = projs[0].id }
+      projs = switch cdb.list_projects_for_user(sess.user_id) {
+        case ps: Array(ProjectRow) { ps }
+        case err: ControlError { return err_resp(500, err.message()) }
       }
+      if projs.size > 0 { project_id = projs[0].id }
     }
     if !self.can_access_project(cdb, sess, project_id) {
       return err_resp(403, "access denied to project '${project_id}'")
@@ -731,54 +855,122 @@ pub class ControlApi {
     }
     backends_canon = ba.end().to_s()
 
+    proxy_kind = doc.str("kind") ?? "http"
+    proxy_vis = doc.str("visibility") ?? "public"
+    proxy_port = doc.int("listen_port") ?? 80
+
+    if proxy_kind != "http" && proxy_kind != "tcp" {
+      return err_resp(400, "invalid proxy kind '${proxy_kind}' (expected http or tcp)")
+    }
+    if proxy_vis != "public" && proxy_vis != "private" {
+      return err_resp(400, "invalid proxy visibility '${proxy_vis}' (expected public or private)")
+    }
+    if backend_ips.size == 0 {
+      return err_resp(400, "proxy requires at least one backend")
+    }
+    if proxy_kind == "http" {
+      if domains_list.size == 0 {
+        return err_resp(400, "HTTP proxy requires at least one domain")
+      }
+      for d in domains_list {
+        if !is_valid_cert_domain(d) {
+          return err_resp(400, "invalid HTTP proxy domain '${d}'")
+        }
+      }
+    } else if proxy_port < 1 || proxy_port > 65535 {
+      return err_resp(400, "TCP proxy listen_port must be in 1..65535")
+    }
+
+    // Enforce multi-tenant isolation & anti-SSRF / anti-hijacking rules for proxies.
+    if !is_admin(sess) {
+      if proxy_vis == "private" {
+        return err_resp(403, "admin role required for private-LAN proxies")
+      }
+      if proxy_kind == "tcp" && proxy_port < 1024 {
+        return err_resp(403, "admin role required for privileged TCP ports (< 1024)")
+      }
+      for bip in backend_ips {
+        if is_disallowed_tenant_backend_ip(bip) {
+          return err_resp(403, "backend IP '${bip}' is not allowed for non-admin tenants")
+        }
+        owns_ip = switch cdb.project_owns_container_ip(project_id, bip) {
+          case ok: Bool { ok }
+          case err: ControlError { return err_resp(500, err.message()) }
+        }
+        if !owns_ip {
+          return err_resp(403, "backend IP '${bip}' does not belong to any container in project '${project_id}'")
+        }
+      }
+    }
+
+    // Enforce cluster-wide uniqueness, cert existence, and tenant ownership atomically
+    // inside create_proxy (BEGIN IMMEDIATE).
     row = switch cdb.create_proxy(
       project_id,
       doc.str("name") ?? "",
-      doc.str("kind") ?? "http",
-      doc.str("visibility") ?? "public",
+      proxy_kind,
+      proxy_vis,
       domains_canon,
-      doc.int("listen_port") ?? 80,
+      proxy_port,
       cert_id,
-      backends_canon
+      backends_canon,
+      !is_admin(sess)
     ) {
       case r: ProxyRow { r }
-      case err: ControlError { return err_resp(400, err.message()) }
+      case err: ControlError {
+        msg = err.message()
+        if msg.starts_with("conflict: ") {
+          return err_resp(409, msg.slice(10, msg.size))
+        }
+        if msg.starts_with("forbidden: ") {
+          return err_resp(403, msg.slice(11, msg.size))
+        }
+        if msg.starts_with("not_found: ") {
+          return err_resp(404, msg.slice(11, msg.size))
+        }
+        return err_resp(400, msg)
+      }
     }
 
     // Re-serialize canonical proxy payload using the DB-assigned row.id.
-    if nodes = cdb.list_nodes() {
-      active: Array(NodeRow) = []
-      for n in nodes {
-        if n.agent_url.size > 0 { active.push(n) }
+    nodes = switch cdb.list_nodes() {
+      case xs: Array(NodeRow) { xs }
+      case err: ControlError {
+        _ = cdb.delete_proxy(row.id)
+        return err_resp(500, err.message())
       }
-      if active.size > 0 {
-        pb = json.Json.object()
-        pb.set("id", row.id)
-        pb.set("kind", row.kind)
-        pb.set("visibility", row.visibility)
-        pb.set("listen_port", row.listen_port)
-        if row.certificate_id.size > 0 { pb.set("certificate_id", row.certificate_id) }
-        _ = pb.key("domains").arr()
-        for d in domains_list {
-          _ = pb.value(d)
-        }
+    }
+    active: Array(NodeRow) = []
+    for n in nodes {
+      if n.agent_url.size > 0 { active.push(n) }
+    }
+    if active.size > 0 {
+      pb = json.Json.object()
+      pb.set("id", row.id)
+      pb.set("kind", row.kind)
+      pb.set("visibility", row.visibility)
+      pb.set("listen_port", row.listen_port)
+      if row.certificate_id.size > 0 { pb.set("certificate_id", row.certificate_id) }
+      _ = pb.key("domains").arr()
+      for d in domains_list {
+        _ = pb.value(d)
+      }
+      _ = pb.end()
+      _ = pb.key("backends").arr()
+      for i in 0..backend_ips.size {
+        _ = pb.obj()
+        pb.set("node_id", backend_nodes[i])
+        pb.set("ip", backend_ips[i])
+        pb.set("port", backend_ports[i])
         _ = pb.end()
-        _ = pb.key("backends").arr()
-        for i in 0..backend_ips.size {
-          _ = pb.obj()
-          pb.set("node_id", backend_nodes[i])
-          pb.set("ip", backend_ips[i])
-          pb.set("port", backend_ports[i])
-          _ = pb.end()
+      }
+      _ = pb.end()
+      switch self.agent.fanout_reconcile_proxy(active, pb.end().to_s(), self.agent_auth_token) {
+        case err: ControlError {
+          _ = cdb.delete_proxy(row.id)
+          return err_resp(502, err.message())
         }
-        _ = pb.end()
-        switch self.agent.fanout_reconcile_proxy(active, pb.end().to_s(), self.agent_auth_token) {
-          case err: ControlError {
-            _ = cdb.delete_proxy(row.id)
-            return err_resp(502, err.message())
-          }
-          else { }
-        }
+        else { }
       }
     }
 
@@ -798,16 +990,19 @@ pub class ControlApi {
     if !self.can_access_project(cdb, sess, prx.project_id) {
       return err_resp(403, "access denied to proxy")
     }
-    if nodes = cdb.list_nodes() {
-      active: Array(NodeRow) = []
-      for n in nodes {
-        if n.agent_url.size > 0 { active.push(n) }
-      }
-      if active.size > 0 {
-        switch self.agent.fanout_remove_proxy(active, prx.id, prx.kind, self.agent_auth_token) {
-          case err: ControlError { return err_resp(502, err.message()) }
-          else { }
-        }
+    nodes = switch cdb.list_nodes() {
+      case xs: Array(NodeRow) { xs }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    active: Array(NodeRow) = []
+    for n in nodes {
+      if n.agent_url.size > 0 { active.push(n) }
+    }
+    if active.size > 0 {
+      rollback_json = build_proxy_agent_payload(prx)
+      switch self.agent.fanout_remove_proxy(active, prx.id, prx.kind, self.agent_auth_token, rollback_json) {
+        case err: ControlError { return err_resp(502, err.message()) }
+        else { }
       }
     }
     switch cdb.delete_proxy(prx.id) {
@@ -852,9 +1047,11 @@ pub class ControlApi {
     }
     project_id = doc.str("project_id") ?? ""
     if project_id.size == 0 {
-      if projs = cdb.list_projects_for_user(sess.user_id) {
-        if projs.size > 0 { project_id = projs[0].id }
+      projs = switch cdb.list_projects_for_user(sess.user_id) {
+        case ps: Array(ProjectRow) { ps }
+        case err: ControlError { return err_resp(500, err.message()) }
       }
+      if projs.size > 0 { project_id = projs[0].id }
     }
     if !self.can_access_project(cdb, sess, project_id) {
       return err_resp(403, "access denied to project '${project_id}'")
@@ -868,13 +1065,17 @@ pub class ControlApi {
     }
     days = doc.int("days") ?? 365
 
+    if mode != "self_signed" && mode != "cloudflare_origin" {
+      return err_resp(400, "unsupported certificate mode '${mode}' (expected self_signed or cloudflare_origin)")
+    }
+    cert_aad = "cert:${project_id}"
     bundle = if mode == "cloudflare_origin" {
-      switch import_origin_certificate(self.enc_key32, doc.str("fullchain_pem") ?? "", doc.str("privkey_pem") ?? "") {
+      switch import_origin_certificate(self.enc_key32, doc.str("fullchain_pem") ?? "", doc.str("privkey_pem") ?? "", cert_aad) {
         case b: CertBundle { b }
         case err: ControlError { return err_resp(400, err.message()) }
       }
     } else {
-      switch generate_self_signed(self.enc_key32, domain, days) {
+      switch generate_self_signed(self.enc_key32, domain, days, cert_aad) {
         case b: CertBundle { b }
         case err: ControlError { return err_resp(400, err.message()) }
       }
@@ -892,19 +1093,24 @@ pub class ControlApi {
       case err: ControlError { return err_resp(400, err.message()) }
     }
 
-    if nodes = cdb.list_nodes() {
-      active: Array(NodeRow) = []
-      for n in nodes {
-        if n.agent_url.size > 0 { active.push(n) }
+    nodes = switch cdb.list_nodes() {
+      case xs: Array(NodeRow) { xs }
+      case err: ControlError {
+        _ = cdb.delete_certificate(row.id)
+        return err_resp(500, err.message())
       }
-      if active.size > 0 {
-        switch self.agent.fanout_sync_certificate(active, row.id, bundle.fullchain_pem, bundle.privkey_pem, self.agent_auth_token) {
-          case err: ControlError {
-            _ = cdb.delete_certificate(row.id)
-            return err_resp(502, err.message())
-          }
-          else { }
+    }
+    active: Array(NodeRow) = []
+    for n in nodes {
+      if n.agent_url.size > 0 { active.push(n) }
+    }
+    if active.size > 0 {
+      switch self.agent.fanout_sync_certificate(active, row.id, bundle.fullchain_pem, bundle.privkey_pem, self.agent_auth_token) {
+        case err: ControlError {
+          _ = cdb.delete_certificate(row.id)
+          return err_resp(502, err.message())
         }
+        else { }
       }
     }
 
@@ -925,13 +1131,48 @@ pub class ControlApi {
     if !self.can_access_project(cdb, sess, cert.project_id) {
       return err_resp(403, "access denied to certificate")
     }
-    switch cdb.delete_certificate(cert.id) {
+    nodes = switch cdb.list_nodes() {
+      case xs: Array(NodeRow) { xs }
       case err: ControlError { return err_resp(500, err.message()) }
-      else {
-        _ = cdb.record_audit(sess.user_id, "cert.delete", cert.id)
-        return ok_json("{\"ok\":true}")
+    }
+    // Atomically delete DB record guarded by proxy reference check inside BEGIN IMMEDIATE
+    // before removing PEM files from agents, preventing TOCTOU races with proxy creation.
+    switch cdb.delete_certificate_guarded(cert.id) {
+      case err: ControlError {
+        msg = err.message()
+        if msg.starts_with("conflict: ") {
+          return err_resp(409, msg.slice(10, msg.size))
+        }
+        return err_resp(500, msg)
+      }
+      else { }
+    }
+    active: Array(NodeRow) = []
+    for n in nodes {
+      if n.agent_url.size > 0 { active.push(n) }
+    }
+    if active.size > 0 {
+      // Decrypt private key so partial multi-node delete failures can re-sync already-removed nodes.
+      privkey_pem = if cert.privkey_enc.size > 0 {
+        switch decrypt_secret(self.enc_key32, cert.privkey_enc, "cert:${cert.project_id}") {
+          case s: String { s }
+          case ControlError { "" }
+        }
+      } else {
+        ""
+      }
+      switch self.agent.fanout_remove_certificate(
+        active, cert.id, self.agent_auth_token, cert.fullchain_pem, privkey_pem
+      ) {
+        case err: ControlError {
+          _ = cdb.restore_certificate(cert)
+          return err_resp(502, err.message())
+        }
+        else { }
       }
     }
+    _ = cdb.record_audit(sess.user_id, "cert.delete", cert.id)
+    ok_json("{\"ok\":true}")
   }
 
   fn handle_list_audit(cdb: ControlDb): http.Response {
@@ -951,6 +1192,38 @@ pub class ControlApi {
     }
     ok_json("[${parts.join(",")}]")
   }
+}
+
+fn build_proxy_agent_payload(prx: ProxyRow): String {
+  pb = json.Json.object()
+  pb.set("id", prx.id)
+  pb.set("kind", prx.kind)
+  pb.set("visibility", prx.visibility)
+  pb.set("listen_port", prx.listen_port)
+  if prx.certificate_id.size > 0 { pb.set("certificate_id", prx.certificate_id) }
+  _ = pb.key("domains").arr()
+  if ddoc = json.Json.parse(prx.domains_json) {
+    if diter = ddoc.arr() {
+      for d in diter {
+        if s = d.str() { _ = pb.value(s) }
+      }
+    }
+  }
+  _ = pb.end()
+  _ = pb.key("backends").arr()
+  if bdoc = json.Json.parse(prx.backends_json) {
+    if biter = bdoc.arr() {
+      for bi in biter {
+        _ = pb.obj()
+        pb.set("node_id", bi.str("node_id") ?? "")
+        pb.set("ip", bi.str("ip") ?? "")
+        pb.set("port", bi.int("port") ?? 0)
+        _ = pb.end()
+      }
+    }
+  }
+  _ = pb.end()
+  pb.end().to_s()
 }
 
 fn is_admin(sess: SessionRow): Bool {
@@ -986,12 +1259,16 @@ fn percent_encode(s: String): String {
   buf.to_s()
 }
 
+fn is_disallowed_tenant_backend_ip(ip: String): Bool {
+  is_disallowed_tenant_ip(ip)
+}
+
 fn ok_json(body: String): http.Response {
-  http.Response.json(body, 200)
+  http.Response.json(body, 200).header("Cache-Control", "no-store")
 }
 
 fn err_resp(status: Int, msg: String): http.Response {
   b = json.Json.object()
   b.set("error", msg)
-  http.Response.json(b.end().to_s(), status)
+  http.Response.json(b.end().to_s(), status).header("Cache-Control", "no-store")
 }
