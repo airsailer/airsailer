@@ -32,16 +32,42 @@ import control.db {
   CertificateRow,
   ContainerRow,
   ControlDb,
+  DnsRecordRow,
+  DnsZoneRow,
   NodeRow,
   NodeTelemetryRow,
+  NodeTopologyRow,
+  OrgMemberRow,
+  OrganizationRow,
   ProjectRow,
   ProxyRow,
+  ServiceRow,
   SessionRow,
   UserRow
 }
+import control.dns_nsd { render_nsd_zonefile, validate_dns_record }
 import control.join_firewall { JoinFirewall }
 import control.join_service { JoinService }
+import control.recipes {
+  RecipePlan,
+  parse_custom_recipe_toml,
+  plan_builtin_recipe,
+  render_catalog_json,
+  render_recipe_plan_json
+}
 import control.tls_engine { CertBundle, generate_self_signed, import_origin_certificate, is_valid_cert_domain }
+import control.topology {
+  NodePeerPlan,
+  NodeTopologyInfo,
+  compute_node_peer_plan,
+  render_node_peer_plan_json
+}
+import control.validation {
+  is_reserved_email_local_part,
+  is_reserved_identifier,
+  is_valid_display_identifier,
+  is_valid_lan_group
+}
 import control.ui {
   render_airsailer_css,
   render_alumna_css,
@@ -75,6 +101,32 @@ pub class ControlApi {
       return false
     }
     switch cdb.user_owns_project(sess.user_id, project_id) {
+      case ok: Bool { ok }
+      case ControlError { false }
+    }
+  }
+
+  fn can_write_project(cdb: ControlDb, sess: SessionRow, project_id: String): Bool {
+    if is_admin(sess) {
+      return true
+    }
+    if project_id.size == 0 {
+      return false
+    }
+    switch cdb.user_can_write_project(sess.user_id, project_id) {
+      case ok: Bool { ok }
+      case ControlError { false }
+    }
+  }
+
+  fn can_manage_project(cdb: ControlDb, sess: SessionRow, project_id: String): Bool {
+    if is_admin(sess) {
+      return true
+    }
+    if project_id.size == 0 {
+      return false
+    }
+    switch cdb.user_can_manage_project(sess.user_id, project_id) {
       case ok: Bool { ok }
       case ControlError { false }
     }
@@ -235,11 +287,87 @@ pub class ControlApi {
       if !is_admin(sess) { return err_resp(403, "admin role required") }
       return self.handle_node_telemetry(cdb)
     }
+    if path.starts_with("/api/v1/nodes/") && path.ends_with("/topology") && method == "GET" && path.size > 23 {
+      if !is_admin(sess) { return err_resp(403, "admin role required") }
+      nid = path.slice(14, path.size - 9)
+      if nid.contains("/") { return err_resp(400, "invalid node id") }
+      return self.handle_node_topology(cdb, nid)
+    }
+    if path.starts_with("/api/v1/nodes/") && path.ends_with("/lan-group") && method == "POST" && path.size > 24 {
+      if !is_admin(sess) { return err_resp(403, "admin role required") }
+      nid = path.slice(14, path.size - 10)
+      if nid.contains("/") { return err_resp(400, "invalid node id") }
+      return self.handle_update_node_lan_group(cdb, sess, nid, body)
+    }
     if path == "/api/v1/nodes" {
       if method == "GET" { return self.handle_list_nodes(cdb, sess) }
       if method == "POST" {
         if !is_admin(sess) { return err_resp(403, "admin role required") }
         return self.handle_register_node(cdb, sess, body)
+      }
+    }
+
+    // Organizations & Project Membership
+    if path == "/api/v1/orgs" {
+      if method == "GET" { return self.handle_list_orgs(cdb, sess) }
+      if method == "POST" { return self.handle_create_org(cdb, sess, body) }
+    }
+    if path.starts_with("/api/v1/orgs/") {
+      rest = path.slice(13, path.size)
+      parts = rest.split("/")
+      if parts.size == 2 && parts[1] == "members" {
+        if method == "GET" { return self.handle_list_org_members(cdb, sess, parts[0]) }
+        if method == "POST" { return self.handle_add_org_member(cdb, sess, parts[0], body) }
+      }
+      if parts.size == 3 && parts[1] == "members" && method == "DELETE" {
+        return self.handle_remove_org_member(cdb, sess, parts[0], parts[2])
+      }
+    }
+    if path.starts_with("/api/v1/projects/") && path.ends_with("/members") && method == "POST" && path.size > 25 {
+      pid = path.slice(17, path.size - 8)
+      if !pid.contains("/") {
+        return self.handle_add_project_member(cdb, sess, pid, body)
+      }
+    }
+
+    // Managed DNS (Infrastructure -> DNS)
+    if path == "/api/v1/dns/zones" {
+      if method == "GET" { return self.handle_list_dns_zones(cdb, sess) }
+      if method == "POST" { return self.handle_create_dns_zone(cdb, sess, body) }
+    }
+    if path.starts_with("/api/v1/dns/zones/") {
+      rest = path.slice(18, path.size)
+      parts = rest.split("/")
+      if parts.size == 1 && method == "DELETE" {
+        return self.handle_delete_dns_zone(cdb, sess, parts[0])
+      }
+      if parts.size == 2 && parts[1] == "zonefile" && method == "GET" {
+        return self.handle_dns_zonefile(cdb, sess, parts[0])
+      }
+      if parts.size == 2 && parts[1] == "records" {
+        if method == "GET" { return self.handle_list_dns_records(cdb, sess, parts[0]) }
+        if method == "POST" { return self.handle_create_dns_record(cdb, sess, parts[0], body) }
+      }
+      if parts.size == 3 && parts[1] == "records" && method == "DELETE" {
+        return self.handle_delete_dns_record(cdb, sess, parts[0], parts[2], query_has_flag(req.query(), "force"))
+      }
+    }
+
+    // PaaS Recipe Catalog & Managed Services (Databases, Cache & Events, Object Storage, Managed Apps)
+    if method == "GET" && path == "/api/v1/recipes" {
+      return ok_json(render_catalog_json())
+    }
+    if method == "POST" && path == "/api/v1/recipes/plan" {
+      return self.handle_plan_recipe(cdb, body)
+    }
+    if path == "/api/v1/services" {
+      if method == "GET" { return self.handle_list_services(cdb, sess) }
+      if method == "POST" { return self.handle_create_service(cdb, sess, body) }
+    }
+    if path.starts_with("/api/v1/services/") && method == "DELETE" {
+      sid = path.slice(17, path.size)
+      if !sid.contains("/") && sid.size > 0 {
+        return self.handle_delete_service(cdb, sess, sid)
       }
     }
 
@@ -486,6 +614,9 @@ pub class ControlApi {
     email = doc.str("email") ?? ""
     password = doc.str("password") ?? ""
     role = doc.str("role") ?? "user"
+    if is_reserved_email_local_part(email) {
+      return err_resp(400, "reserved user identifier is not allowed")
+    }
     if role == "super_admin" && sess.role != "super_admin" {
       return err_resp(403, "only super_admin can create another super_admin")
     }
@@ -523,15 +654,30 @@ pub class ControlApi {
       case v: json.Json { v }
       case err: json.JsonError { return err_resp(400, "invalid JSON: ${err.message}") }
     }
-    projs = switch cdb.list_projects_for_user(sess.user_id) {
-      case ps: Array(ProjectRow) { ps }
-      case err: ControlError { return err_resp(500, err.message()) }
+    name = (doc.str("name") ?? "").strip()
+    if !is_valid_display_identifier(name) {
+      return err_resp(400, "invalid project name '${name}'")
     }
-    if projs.size == 0 {
-      return err_resp(400, "no owning account found")
+    if is_reserved_identifier(name) {
+      return err_resp(400, "reserved project name '${name}' is not allowed")
     }
-    name = doc.str("name") ?? ""
-    p = switch cdb.create_project(projs[0].account_id, name) {
+    req_acc = (doc.str("account_id") ?? "").strip()
+    target_acc = if req_acc.size > 0 {
+      can_acc = switch cdb.user_can_create_project_in_account(sess.user_id, req_acc) {
+        case ok: Bool { ok }
+        case ControlError { false }
+      }
+      if !is_admin(sess) && !can_acc {
+        return err_resp(403, "access denied to account '${req_acc}'")
+      }
+      req_acc
+    } else {
+      switch cdb.get_personal_account_id(sess.user_id) {
+        case aid: String { aid }
+        case err: ControlError { return err_resp(400, err.message()) }
+      }
+    }
+    p = switch cdb.create_project(target_acc, name) {
       case row: ProjectRow { row }
       case err: ControlError { return err_resp(400, err.message()) }
     }
@@ -650,7 +796,7 @@ pub class ControlApi {
       }
       if projs.size > 0 { project_id = projs[0].id }
     }
-    if !self.can_access_project(cdb, sess, project_id) {
+    if !self.can_write_project(cdb, sess, project_id) {
       return err_resp(403, "access denied to project '${project_id}'")
     }
 
@@ -666,6 +812,9 @@ pub class ControlApi {
     name = (doc.str("name") ?? "").strip()
     if !is_valid_agent_segment(name) {
       return err_resp(400, "invalid container name: '${name}'")
+    }
+    if is_reserved_identifier(name) {
+      return err_resp(400, "reserved container name '${name}' is not allowed")
     }
     template = (doc.str("template") ?? "debian").strip()
     rel = (doc.str("distro_release") ?? "trixie").strip()
@@ -757,7 +906,7 @@ pub class ControlApi {
       case nil { return err_resp(404, "container not found") }
       case err: ControlError { return err_resp(500, err.message()) }
     }
-    if !self.can_access_project(cdb, sess, ct.project_id) {
+    if !self.can_write_project(cdb, sess, ct.project_id) {
       return err_resp(403, "access denied to container")
     }
     if ct.state == "DELETING" || ct.state == "CREATING" {
@@ -792,7 +941,7 @@ pub class ControlApi {
       case nil { return err_resp(404, "container not found") }
       case err: ControlError { return err_resp(500, err.message()) }
     }
-    if !self.can_access_project(cdb, sess, ct.project_id) {
+    if !self.can_write_project(cdb, sess, ct.project_id) {
       return err_resp(403, "access denied to container")
     }
     prev_state = switch cdb.begin_delete_container(ct.id) {
@@ -891,7 +1040,7 @@ pub class ControlApi {
       case nil { return err_resp(404, "container not found") }
       case err: ControlError { return err_resp(500, err.message()) }
     }
-    if !self.can_access_project(cdb, sess, ct.project_id) {
+    if !self.can_write_project(cdb, sess, ct.project_id) {
       return err_resp(403, "access denied to container")
     }
     if ct.state == "CREATING" || ct.state == "DELETING" {
@@ -946,7 +1095,7 @@ pub class ControlApi {
       case nil { return err_resp(404, "container not found") }
       case err: ControlError { return err_resp(500, err.message()) }
     }
-    if !self.can_access_project(cdb, sess, ct.project_id) {
+    if !self.can_write_project(cdb, sess, ct.project_id) {
       return err_resp(403, "access denied to container")
     }
     if ct.state == "CREATING" || ct.state == "DELETING" {
@@ -960,6 +1109,9 @@ pub class ControlApi {
     snapshot = doc.bool("snapshot") ?? true
     if !is_valid_agent_segment(target) || target == ct.name {
       return err_resp(400, "invalid target_name '${target}'")
+    }
+    if is_reserved_identifier(target) {
+      return err_resp(400, "reserved container name '${target}' is not allowed")
     }
     node = switch cdb.get_node(ct.node_id) {
       case n: NodeRow { n }
@@ -1058,7 +1210,7 @@ pub class ControlApi {
       }
       if projs.size > 0 { project_id = projs[0].id }
     }
-    if !self.can_access_project(cdb, sess, project_id) {
+    if !self.can_write_project(cdb, sess, project_id) {
       return err_resp(403, "access denied to project '${project_id}'")
     }
 
@@ -1270,7 +1422,7 @@ pub class ControlApi {
       case nil { return err_resp(404, "proxy not found") }
       case err: ControlError { return err_resp(500, err.message()) }
     }
-    if !self.can_access_project(cdb, sess, prx.project_id) {
+    if !self.can_write_project(cdb, sess, prx.project_id) {
       return err_resp(403, "access denied to proxy")
     }
     nodes = switch cdb.list_active_nodes() {
@@ -1336,7 +1488,7 @@ pub class ControlApi {
       }
       if projs.size > 0 { project_id = projs[0].id }
     }
-    if !self.can_access_project(cdb, sess, project_id) {
+    if !self.can_write_project(cdb, sess, project_id) {
       return err_resp(403, "access denied to project '${project_id}'")
     }
 
@@ -1411,7 +1563,7 @@ pub class ControlApi {
       case nil { return err_resp(404, "certificate not found") }
       case err: ControlError { return err_resp(500, err.message()) }
     }
-    if !self.can_access_project(cdb, sess, cert.project_id) {
+    if !self.can_write_project(cdb, sess, cert.project_id) {
       return err_resp(403, "access denied to certificate")
     }
     nodes = switch cdb.list_active_nodes() {
@@ -1495,6 +1647,526 @@ pub class ControlApi {
     }
     ok_json("[${parts.join(",")}]")
   }
+
+  // --- Hybrid Node Topology ---
+
+  fn handle_node_topology(cdb: ControlDb, node_id: String): http.Response {
+    rows = switch cdb.list_node_topologies() {
+      case xs: Array(NodeTopologyRow) { xs }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    infos: Array(NodeTopologyInfo) = []
+    target: NodeTopologyInfo? = nil
+    for r in rows {
+      info = NodeTopologyInfo {
+        node_id: r.id,
+        node_name: r.name,
+        private_ip: r.private_ip,
+        public_ip: r.public_ip,
+        container_subnet: r.container_subnet,
+        lan_group: r.lan_group,
+        lan_ip: r.lan_ip,
+        wg_public_key: r.wg_public_key,
+        wg_endpoint_port: r.wg_endpoint_port
+      }
+      infos.push(info)
+      if r.id == node_id { target = info }
+    }
+    local = switch target {
+      case t: NodeTopologyInfo { t }
+      case nil { return err_resp(404, "node '${node_id}' not found") }
+    }
+    plan = compute_node_peer_plan(local, infos)
+    ok_json(render_node_peer_plan_json(plan))
+  }
+
+  fn handle_update_node_lan_group(cdb: ControlDb, sess: SessionRow, node_id: String, body: String): http.Response {
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return err_resp(400, "invalid JSON: ${err.message}") }
+    }
+    lg = (doc.str("lan_group") ?? "").strip()
+    lip = (doc.str("lan_ip") ?? "").strip()
+    if !is_valid_lan_group(lg) {
+      return err_resp(400, "invalid lan_group '${lg}'")
+    }
+    if lg.size > 0 && lip.size == 0 {
+      return err_resp(400, "lan_ip is required when lan_group is set")
+    }
+    if lip.size > 0 && !is_valid_canonical_ip(lip) {
+      return err_resp(400, "invalid lan_ip '${lip}'")
+    }
+    updated = switch cdb.update_node_lan_group(node_id, lg, lip) {
+      case ok: Bool { ok }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    if !updated { return err_resp(404, "node '${node_id}' not found") }
+    _ = cdb.record_audit(sess.user_id, "node.lan_group_update", "${node_id}:${lg}:${lip}")
+    ok_json("{\"ok\":true,\"node_id\":\"${node_id}\",\"lan_group\":\"${lg}\",\"lan_ip\":\"${lip}\"}")
+  }
+
+  // --- Organizations & Project Membership ---
+
+  fn handle_list_orgs(cdb: ControlDb, sess: SessionRow): http.Response {
+    orgs = switch cdb.list_organizations_for_user(sess.user_id, is_admin(sess)) {
+      case xs: Array(OrganizationRow) { xs }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    parts: Array(String) = []
+    for o in orgs {
+      b = json.Json.object()
+      b.set("id", o.id)
+      b.set("name", o.name)
+      b.set("owner_user_id", o.owner_user_id)
+      b.set("created_at", o.created_at)
+      parts.push(b.end().to_s())
+    }
+    ok_json("[${parts.join(",")}]")
+  }
+
+  fn handle_create_org(cdb: ControlDb, sess: SessionRow, body: String): http.Response {
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return err_resp(400, "invalid JSON: ${err.message}") }
+    }
+    name = (doc.str("name") ?? "").strip()
+    if !is_valid_display_identifier(name) {
+      return err_resp(400, "invalid organization name '${name}'")
+    }
+    if is_reserved_identifier(name) {
+      return err_resp(400, "reserved organization name '${name}' is not allowed")
+    }
+    o = switch cdb.create_organization(sess.user_id, name) {
+      case row: OrganizationRow { row }
+      case err: ControlError { return err_resp(400, err.message()) }
+    }
+    _ = cdb.record_audit(sess.user_id, "org.create", "${o.id}:${o.name}")
+    b = json.Json.object()
+    b.set("id", o.id)
+    b.set("name", o.name)
+    b.set("owner_user_id", o.owner_user_id)
+    http.Response.json(b.end().to_s(), 201).header("Cache-Control", "no-store")
+  }
+
+  fn handle_list_org_members(cdb: ControlDb, sess: SessionRow, org_id: String): http.Response {
+    can = switch cdb.user_can_manage_org(sess.user_id, org_id) {
+      case ok: Bool { ok }
+      case ControlError { false }
+    }
+    if !is_admin(sess) && !can {
+      return err_resp(403, "access denied to organization")
+    }
+    ms = switch cdb.list_org_members(org_id) {
+      case xs: Array(OrgMemberRow) { xs }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    parts: Array(String) = []
+    for m in ms {
+      b = json.Json.object()
+      b.set("org_id", m.org_id)
+      b.set("user_id", m.user_id)
+      b.set("email", m.email)
+      b.set("role", m.role)
+      parts.push(b.end().to_s())
+    }
+    ok_json("[${parts.join(",")}]")
+  }
+
+  fn handle_add_org_member(cdb: ControlDb, sess: SessionRow, org_id: String, body: String): http.Response {
+    can = switch cdb.user_can_manage_org(sess.user_id, org_id) {
+      case ok: Bool { ok }
+      case ControlError { false }
+    }
+    if !is_admin(sess) && !can {
+      return err_resp(403, "organization admin role required")
+    }
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return err_resp(400, "invalid JSON: ${err.message}") }
+    }
+    email = doc.str("email") ?? ""
+    role = doc.str("role") ?? "member"
+    actor_is_owner = is_admin(sess) || switch cdb.user_is_org_owner(sess.user_id, org_id) {
+      case ok: Bool { ok }
+      case ControlError { false }
+    }
+    m = switch cdb.add_org_member_by_email(org_id, email, role, actor_is_owner) {
+      case row: OrgMemberRow { row }
+      case err: ControlError {
+        msg = err.message()
+        if msg.starts_with("only an organization owner") { return err_resp(403, msg) }
+        return err_resp(400, msg)
+      }
+    }
+    _ = cdb.record_audit(sess.user_id, "org.member_add", "${org_id}:${m.email}:${m.role}")
+    b = json.Json.object()
+    b.set("org_id", m.org_id)
+    b.set("user_id", m.user_id)
+    b.set("email", m.email)
+    b.set("role", m.role)
+    ok_json(b.end().to_s())
+  }
+
+  fn handle_remove_org_member(cdb: ControlDb, sess: SessionRow, org_id: String, uid: String): http.Response {
+    can = switch cdb.user_can_manage_org(sess.user_id, org_id) {
+      case ok: Bool { ok }
+      case ControlError { false }
+    }
+    if !is_admin(sess) && !can {
+      return err_resp(403, "organization admin role required")
+    }
+    actor_is_owner = is_admin(sess) || switch cdb.user_is_org_owner(sess.user_id, org_id) {
+      case ok: Bool { ok }
+      case ControlError { false }
+    }
+    rem = switch cdb.remove_org_member(org_id, uid, actor_is_owner) {
+      case ok: Bool { ok }
+      case err: ControlError {
+        msg = err.message()
+        if msg.starts_with("only an organization owner") { return err_resp(403, msg) }
+        return err_resp(400, msg)
+      }
+    }
+    if !rem { return err_resp(404, "member not found") }
+    _ = cdb.record_audit(sess.user_id, "org.member_remove", "${org_id}:${uid}")
+    ok_json("{\"removed\":true}")
+  }
+
+  fn handle_add_project_member(cdb: ControlDb, sess: SessionRow, pid: String, body: String): http.Response {
+    if !self.can_manage_project(cdb, sess, pid) {
+      return err_resp(403, "project admin role required")
+    }
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return err_resp(400, "invalid JSON: ${err.message}") }
+    }
+    email = doc.str("email") ?? ""
+    role = doc.str("role") ?? "developer"
+    switch cdb.add_project_member_by_email(pid, email, role) {
+      case err: ControlError { return err_resp(400, err.message()) }
+      else { }
+    }
+    _ = cdb.record_audit(sess.user_id, "project.member_add", "${pid}:${email}:${role}")
+    ok_json("{\"ok\":true}")
+  }
+
+  // --- Managed DNS Zones & Records ---
+
+  fn handle_list_dns_zones(cdb: ControlDb, sess: SessionRow): http.Response {
+    zones = switch cdb.list_dns_zones() {
+      case xs: Array(DnsZoneRow) { xs }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    parts: Array(String) = []
+    for z in zones {
+      if !self.can_access_project(cdb, sess, z.project_id) { continue }
+      b = json.Json.object()
+      b.set("id", z.id)
+      b.set("project_id", z.project_id)
+      b.set("domain", z.domain)
+      b.set("provider", z.provider)
+      b.set("serial", z.serial)
+      parts.push(b.end().to_s())
+    }
+    ok_json("[${parts.join(",")}]")
+  }
+
+  fn handle_create_dns_zone(cdb: ControlDb, sess: SessionRow, body: String): http.Response {
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return err_resp(400, "invalid JSON: ${err.message}") }
+    }
+    pid = (doc.str("project_id") ?? "").strip()
+    if pid.size == 0 {
+      projs = switch cdb.list_projects_for_user(sess.user_id) {
+        case ps: Array(ProjectRow) { ps }
+        case err: ControlError { return err_resp(500, err.message()) }
+      }
+      if projs.size > 0 { pid = projs[0].id }
+    }
+    if !self.can_write_project(cdb, sess, pid) {
+      return err_resp(403, "access denied to project")
+    }
+    domain = (doc.str("domain") ?? "").strip().to_lower()
+    if !is_valid_cert_domain(domain) || domain.starts_with("*.") {
+      return err_resp(400, "invalid DNS zone domain '${domain}'")
+    }
+    provider = (doc.str("provider") ?? "nsd").strip()
+    z = switch cdb.create_dns_zone(pid, domain, provider) {
+      case row: DnsZoneRow { row }
+      case err: ControlError { return err_resp(400, err.message()) }
+    }
+    _ = cdb.record_audit(sess.user_id, "dns.zone_create", "${z.id}:${z.domain}")
+    b = json.Json.object()
+    b.set("id", z.id)
+    b.set("project_id", z.project_id)
+    b.set("domain", z.domain)
+    b.set("provider", z.provider)
+    b.set("serial", z.serial)
+    http.Response.json(b.end().to_s(), 201).header("Cache-Control", "no-store")
+  }
+
+  fn handle_delete_dns_zone(cdb: ControlDb, sess: SessionRow, zone_id: String): http.Response {
+    z = switch cdb.get_dns_zone(zone_id) {
+      case row: DnsZoneRow { row }
+      case nil { return err_resp(404, "DNS zone not found") }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    if !self.can_write_project(cdb, sess, z.project_id) {
+      return err_resp(403, "access denied to DNS zone")
+    }
+    _ = switch cdb.delete_dns_zone(zone_id) {
+      case ok: Bool { ok }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    _ = cdb.record_audit(sess.user_id, "dns.zone_delete", "${z.id}:${z.domain}")
+    ok_json("{\"deleted\":true}")
+  }
+
+  fn handle_list_dns_records(cdb: ControlDb, sess: SessionRow, zone_id: String): http.Response {
+    z = switch cdb.get_dns_zone(zone_id) {
+      case row: DnsZoneRow { row }
+      case nil { return err_resp(404, "DNS zone not found") }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    if !self.can_access_project(cdb, sess, z.project_id) {
+      return err_resp(403, "access denied to DNS zone")
+    }
+    recs = switch cdb.list_dns_records(zone_id) {
+      case xs: Array(DnsRecordRow) { xs }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    parts: Array(String) = []
+    for r in recs {
+      b = json.Json.object()
+      b.set("id", r.id)
+      b.set("zone_id", r.zone_id)
+      b.set("name", r.name)
+      b.set("rtype", r.rtype)
+      b.set("value", r.value)
+      b.set("ttl", r.ttl)
+      b.set("priority", r.priority)
+      b.set("managed_by_service_id", r.managed_by_service_id)
+      parts.push(b.end().to_s())
+    }
+    ok_json("[${parts.join(",")}]")
+  }
+
+  fn handle_create_dns_record(cdb: ControlDb, sess: SessionRow, zone_id: String, body: String): http.Response {
+    z = switch cdb.get_dns_zone(zone_id) {
+      case row: DnsZoneRow { row }
+      case nil { return err_resp(404, "DNS zone not found") }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    if !self.can_write_project(cdb, sess, z.project_id) {
+      return err_resp(403, "access denied to DNS zone")
+    }
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return err_resp(400, "invalid JSON: ${err.message}") }
+    }
+    name = (doc.str("name") ?? "").strip()
+    rtype = (doc.str("rtype") ?? "").strip()
+    value = (doc.str("value") ?? "").strip()
+    ttl = doc.int("ttl") ?? 300
+    priority = doc.int("priority") ?? 0
+    switch validate_dns_record(rtype, name, value, ttl, priority) {
+      case err: ControlError { return err_resp(400, err.message()) }
+      else { }
+    }
+    r = switch cdb.create_dns_record(zone_id, name, rtype, value, ttl, priority) {
+      case row: DnsRecordRow { row }
+      case err: ControlError { return err_resp(400, err.message()) }
+    }
+    _ = cdb.record_audit(sess.user_id, "dns.record_create", "${z.domain}:${r.name}:${r.rtype}")
+    b = json.Json.object()
+    b.set("id", r.id)
+    b.set("zone_id", r.zone_id)
+    b.set("name", r.name)
+    b.set("rtype", r.rtype)
+    b.set("value", r.value)
+    b.set("ttl", r.ttl)
+    b.set("priority", r.priority)
+    http.Response.json(b.end().to_s(), 201).header("Cache-Control", "no-store")
+  }
+
+  fn handle_delete_dns_record(cdb: ControlDb, sess: SessionRow, zone_id: String, record_id: String, force: Bool): http.Response {
+    z = switch cdb.get_dns_zone(zone_id) {
+      case row: DnsZoneRow { row }
+      case nil { return err_resp(404, "DNS zone not found") }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    if !self.can_write_project(cdb, sess, z.project_id) {
+      return err_resp(403, "access denied to DNS zone")
+    }
+    del = switch cdb.delete_dns_record(zone_id, record_id, force) {
+      case ok: Bool { ok }
+      case err: ControlError { return err_resp(409, err.message()) }
+    }
+    if !del { return err_resp(404, "DNS record not found") }
+    _ = cdb.record_audit(sess.user_id, "dns.record_delete", "${z.domain}:${record_id}")
+    ok_json("{\"deleted\":true}")
+  }
+
+  fn handle_dns_zonefile(cdb: ControlDb, sess: SessionRow, zone_id: String): http.Response {
+    z = switch cdb.get_dns_zone(zone_id) {
+      case row: DnsZoneRow { row }
+      case nil { return err_resp(404, "DNS zone not found") }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    if !self.can_access_project(cdb, sess, z.project_id) {
+      return err_resp(403, "access denied to DNS zone")
+    }
+    recs = switch cdb.list_dns_records(zone_id) {
+      case xs: Array(DnsRecordRow) { xs }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    zf = switch render_nsd_zonefile(z, recs) {
+      case s: String { s }
+      case err: ControlError { return err_resp(400, err.message()) }
+    }
+    http.Response.text(zf, 200).header("Content-Type", "text/plain; charset=utf-8").header("Cache-Control", "no-store")
+  }
+
+  // --- PaaS Recipe Engine & Managed Services ---
+
+  fn handle_plan_recipe(cdb: ControlDb, body: String): http.Response {
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return err_resp(400, "invalid JSON: ${err.message}") }
+    }
+    toml_src = doc.str("toml") ?? ""
+    nodes = switch cdb.list_nodes() {
+      case xs: Array(NodeRow) { xs }
+      case ControlError {
+        empty: Array(NodeRow) = []
+        empty
+      }
+    }
+    nc = if nodes.size > 0 { nodes.size } else { 1 }
+    if toml_src.size > 0 {
+      plan = switch parse_custom_recipe_toml(toml_src, nc) {
+        case p: RecipePlan { p }
+        case err: ControlError { return err_resp(400, err.message()) }
+      }
+      return ok_json(render_recipe_plan_json(plan))
+    }
+    rid = (doc.str("recipe") ?? "").strip()
+    sn = (doc.str("name") ?? "").strip()
+    topo = (doc.str("topology") ?? "single").strip()
+    vcpus = doc.int("vcpus") ?? 0
+    ram_mb = doc.int("ram_mb") ?? 0
+    disk_gb = doc.int("disk_gb") ?? 0
+    plan = switch plan_builtin_recipe(rid, sn, topo, nc, vcpus, ram_mb, disk_gb) {
+      case p: RecipePlan { p }
+      case err: ControlError { return err_resp(400, err.message()) }
+    }
+    ok_json(render_recipe_plan_json(plan))
+  }
+
+  fn handle_list_services(cdb: ControlDb, sess: SessionRow): http.Response {
+    svcs = switch cdb.list_services() {
+      case xs: Array(ServiceRow) { xs }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    parts: Array(String) = []
+    for s in svcs {
+      if !self.can_access_project(cdb, sess, s.project_id) { continue }
+      b = json.Json.object()
+      b.set("id", s.id)
+      b.set("project_id", s.project_id)
+      b.set("category", s.category)
+      b.set("recipe", s.recipe)
+      b.set("name", s.name)
+      b.set("topology", s.topology)
+      b.set("status", s.status)
+      b.set("config_json", s.config_json)
+      b.set("created_at", s.created_at)
+      parts.push(b.end().to_s())
+    }
+    ok_json("[${parts.join(",")}]")
+  }
+
+  fn handle_create_service(cdb: ControlDb, sess: SessionRow, body: String): http.Response {
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return err_resp(400, "invalid JSON: ${err.message}") }
+    }
+    pid = (doc.str("project_id") ?? "").strip()
+    if pid.size == 0 {
+      projs = switch cdb.list_projects_for_user(sess.user_id) {
+        case ps: Array(ProjectRow) { ps }
+        case err: ControlError { return err_resp(500, err.message()) }
+      }
+      if projs.size > 0 { pid = projs[0].id }
+    }
+    if !self.can_write_project(cdb, sess, pid) {
+      return err_resp(403, "access denied to project")
+    }
+    toml_src = doc.str("toml") ?? ""
+    nodes = switch cdb.list_nodes() {
+      case xs: Array(NodeRow) { xs }
+      case ControlError {
+        empty: Array(NodeRow) = []
+        empty
+      }
+    }
+    nc = if nodes.size > 0 { nodes.size } else { 1 }
+    plan = if toml_src.size > 0 {
+      switch parse_custom_recipe_toml(toml_src, nc) {
+        case p: RecipePlan { p }
+        case err: ControlError { return err_resp(400, err.message()) }
+      }
+    } else {
+      rid = (doc.str("recipe") ?? "").strip()
+      sn = (doc.str("name") ?? "").strip()
+      topo = (doc.str("topology") ?? "single").strip()
+      vcpus = doc.int("vcpus") ?? 0
+      ram_mb = doc.int("ram_mb") ?? 0
+      disk_gb = doc.int("disk_gb") ?? 0
+      switch plan_builtin_recipe(rid, sn, topo, nc, vcpus, ram_mb, disk_gb) {
+        case p: RecipePlan { p }
+        case err: ControlError { return err_resp(400, err.message()) }
+      }
+    }
+    if is_reserved_identifier(plan.service_name) {
+      return err_resp(400, "reserved service name '${plan.service_name}' is not allowed")
+    }
+    plan_json = render_recipe_plan_json(plan)
+    svc = switch cdb.create_service(pid, plan.category, plan.recipe_id, plan.service_name, plan.topology, plan_json, "PLANNED") {
+      case row: ServiceRow { row }
+      case err: ControlError { return err_resp(400, err.message()) }
+    }
+    _ = cdb.record_audit(sess.user_id, "service.create", "${svc.id}:${svc.recipe}:${svc.topology}:${svc.name}")
+    b = json.Json.object()
+    b.set("id", svc.id)
+    b.set("project_id", svc.project_id)
+    b.set("category", svc.category)
+    b.set("recipe", svc.recipe)
+    b.set("name", svc.name)
+    b.set("topology", svc.topology)
+    b.set("status", svc.status)
+    b.set("connection_summary", plan.connection_summary)
+    b.set("container_count", plan.containers.size)
+    http.Response.json(b.end().to_s(), 201).header("Cache-Control", "no-store")
+  }
+
+  fn handle_delete_service(cdb: ControlDb, sess: SessionRow, service_id: String): http.Response {
+    svc = switch cdb.get_service(service_id) {
+      case row: ServiceRow { row }
+      case nil { return err_resp(404, "service not found") }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    if !self.can_write_project(cdb, sess, svc.project_id) {
+      return err_resp(403, "access denied to service")
+    }
+    _ = switch cdb.delete_service(service_id) {
+      case ok: Bool { ok }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    _ = cdb.record_audit(sess.user_id, "service.delete", "${svc.id}:${svc.name}")
+    ok_json("{\"deleted\":true}")
+  }
 }
 
 fn is_node_revoked(cdb: ControlDb, node_id: String): Bool {
@@ -1538,6 +2210,17 @@ fn build_proxy_agent_payload(prx: ProxyRow): String {
 
 fn is_admin(sess: SessionRow): Bool {
   sess.role == "super_admin" || sess.role == "admin"
+}
+
+fn query_has_flag(q: String?, key: String): Bool {
+  raw = q ?? ""
+  if raw.size == 0 { return false }
+  for part in raw.split("&") {
+    if part == "${key}=1" || part == "${key}=true" {
+      return true
+    }
+  }
+  false
 }
 
 fn extract_bearer(req: http.Request): String {

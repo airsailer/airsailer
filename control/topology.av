@@ -1,0 +1,152 @@
+// Hybrid cluster network topology planner (pure-LAN, pure-WireGuard, and hybrid multi-rack/multi-DC).
+//
+// Connectivity rule between any pair of cluster nodes (A, B):
+//   1. Same non-empty `lan_group` (e.g. "rack-1") and both have a valid `lan_ip`:
+//      -> Direct physical LAN route (`ip route replace <B.subnet> via <B.lan_ip>`), ZERO WireGuard overhead.
+//   2. Different or empty `lan_group` and B has a WireGuard public key:
+//      -> WireGuard mesh peer over `wg-airsailer` (`AllowedIPs: B.private_ip/32, B.container_subnet`).
+//
+// Also derives per-project `inet airsailer_isolation` policies from active containers.
+
+import std.json
+import agent.firewall { ProjectNetPolicy }
+import control.db { ContainerRow }
+
+pub struct NodeTopologyInfo {
+  pub node_id: String
+  pub node_name: String
+  pub private_ip: String
+  pub public_ip: String
+  pub container_subnet: String
+  pub lan_group: String
+  pub lan_ip: String
+  pub wg_public_key: String
+  pub wg_endpoint_port: Int
+}
+
+pub struct PeerLanRoute {
+  pub node_id: String
+  pub node_name: String
+  pub destination_cidr: String
+  pub via_ip: String
+}
+
+pub struct PeerWgLink {
+  pub node_id: String
+  pub node_name: String
+  pub public_key: String
+  pub endpoint_ip: String
+  pub endpoint_port: Int
+  pub allowed_ips: Array(String)
+}
+
+pub struct NodePeerPlan {
+  pub node_id: String
+  pub lan_group: String
+  pub needs_wireguard: Bool
+  pub lan_routes: Array(PeerLanRoute)
+  pub wg_peers: Array(PeerWgLink)
+}
+
+pub fn compute_node_peer_plan(local: NodeTopologyInfo, all_nodes: Array(NodeTopologyInfo)): NodePeerPlan {
+  lan_routes: Array(PeerLanRoute) = []
+  wg_peers: Array(PeerWgLink) = []
+  for peer in all_nodes {
+    if peer.node_id == local.node_id { continue }
+    same_lan = local.lan_group.size > 0 && local.lan_ip.size > 0 && local.lan_group == peer.lan_group && peer.lan_ip.size > 0
+    if same_lan {
+      if peer.container_subnet.size > 0 {
+        lan_routes.push(PeerLanRoute {
+          node_id: peer.node_id,
+          node_name: peer.node_name,
+          destination_cidr: peer.container_subnet,
+          via_ip: peer.lan_ip
+        })
+      }
+    } else if peer.wg_public_key.size > 0 {
+      allowed: Array(String) = []
+      if peer.private_ip.size > 0 {
+        allowed.push(if peer.private_ip.contains(":") { "${peer.private_ip}/128" } else { "${peer.private_ip}/32" })
+      }
+      if peer.container_subnet.size > 0 {
+        allowed.push(peer.container_subnet)
+      }
+      ep = if peer.public_ip.size > 0 { peer.public_ip } else { peer.lan_ip }
+      wg_peers.push(PeerWgLink {
+        node_id: peer.node_id,
+        node_name: peer.node_name,
+        public_key: peer.wg_public_key,
+        endpoint_ip: ep,
+        endpoint_port: if peer.wg_endpoint_port > 0 { peer.wg_endpoint_port } else { 51820 },
+        allowed_ips: allowed
+      })
+    }
+  }
+  NodePeerPlan {
+    node_id: local.node_id,
+    lan_group: local.lan_group,
+    needs_wireguard: wg_peers.size > 0,
+    lan_routes: lan_routes,
+    wg_peers: wg_peers
+  }
+}
+
+pub fn render_node_peer_plan_json(plan: NodePeerPlan): String {
+  b = json.Json.object()
+  b.set("node_id", plan.node_id)
+  b.set("lan_group", plan.lan_group)
+  b.set("needs_wireguard", plan.needs_wireguard)
+  _ = b.key("lan_routes").arr()
+  for r in plan.lan_routes {
+    _ = b.obj()
+    b.set("node_id", r.node_id)
+    b.set("node_name", r.node_name)
+    b.set("destination_cidr", r.destination_cidr)
+    b.set("via_ip", r.via_ip)
+    _ = b.end()
+  }
+  _ = b.end()
+  _ = b.key("wg_peers").arr()
+  for p in plan.wg_peers {
+    _ = b.obj()
+    b.set("node_id", p.node_id)
+    b.set("node_name", p.node_name)
+    b.set("public_key", p.public_key)
+    b.set("endpoint_ip", p.endpoint_ip)
+    b.set("endpoint_port", p.endpoint_port)
+    _ = b.key("allowed_ips").arr()
+    for cidr in p.allowed_ips {
+      _ = b.add(cidr)
+    }
+    _ = b.end()
+    _ = b.end()
+  }
+  _ = b.end()
+  b.end().to_s()
+}
+
+// Groups active containers by project_id into per-project nftables isolation policies.
+pub fn compute_project_isolation_policies(containers: Array(ContainerRow)): Array(ProjectNetPolicy) {
+  by_proj = Hash(String, Array(String)).new()
+  order: Array(String) = []
+  for ct in containers {
+    if ct.primary_ip.size == 0 || ct.state == "DELETING" { continue }
+    if existing = by_proj.get(ct.project_id) {
+      existing.push(ct.primary_ip)
+    } else {
+      order.push(ct.project_id)
+      by_proj[ct.project_id] = [ct.primary_ip]
+    }
+  }
+  out: Array(ProjectNetPolicy) = []
+  for pid in order {
+    if ips = by_proj.get(pid) {
+      out.push(ProjectNetPolicy {
+        project_id: pid,
+        container_ips: ips,
+        linked_ips: []
+      })
+    }
+  }
+  out
+}

@@ -1,0 +1,361 @@
+// Optional Airsailer-Managed Authoritative DNS Service (NSD backend, BSD-3-Clause).
+// Generates strict RFC 1035 zonefiles, validates with `nsd-checkzone` before atomic
+// reload via `nsd-control`, provides zero-config local ACME DNS-01 (`DnsProvider`),
+// and syncs auto-managed PaaS A/AAAA records when services are deployed or scaled.
+
+import std.fs
+import std.process
+import control.acme { DnsProvider }
+import control.agent_client { is_valid_canonical_ip, parse_ipv4_u32, parse_ipv6_bytes }
+import control.cluster_ca { write_public_file_0644 }
+import control.crypto { ControlError }
+import control.db { ControlDb, DnsRecordRow, DnsZoneRow }
+import control.tls_engine { is_valid_cert_domain }
+
+pub struct DnsExecResult {
+  pub status: Int
+  pub stderr: String
+}
+
+fn has_zone_unsafe_chars(s: String): Bool {
+  bs = s.bytes
+  for i in 0..bs.size {
+    b = bs[i]
+    if b < 32 || b == 127 || b == 59 || b == 40 || b == 41 || b == 34 || b == 92 {
+      return true
+    }
+  }
+  false
+}
+
+// Quoted RFC 1035 character-strings (TXT / CAA value) allow ';' and parentheses safely
+// inside double quotes (required for DKIM/DMARC/SPF), while rejecting control chars,
+// double quotes, and backslashes to prevent breaking out of the quoted literal.
+fn has_quoted_txt_unsafe_chars(s: String): Bool {
+  bs = s.bytes
+  for i in 0..bs.size {
+    b = bs[i]
+    if b < 32 || b == 127 || b == 34 || b == 92 {
+      return true
+    }
+  }
+  false
+}
+
+pub fn is_valid_dns_record_name(name: String): Bool {
+  n = name.strip()
+  if n == "@" || n == "*" { return true }
+  if n.size == 0 || n.size > 253 { return false }
+  if has_zone_unsafe_chars(n) || n.contains(" ") { return false }
+  if n.starts_with(".") || n.ends_with(".") || n.contains("..") { return false }
+  bs = n.bytes
+  for i in 0..bs.size {
+    b = bs[i]
+    ok = (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 45 || b == 95 || b == 46 || b == 42
+    if !ok { return false }
+  }
+  true
+}
+
+pub fn validate_dns_record(rtype: String, name: String, value: String, ttl: Int, priority: Int): Void | ControlError {
+  if !is_valid_dns_record_name(name) {
+    return ControlError.new_err("invalid DNS record name '${name}'")
+  }
+  if ttl < 30 || ttl > 86400 {
+    return ControlError.new_err("DNS TTL must be between 30 and 86400 seconds")
+  }
+  v = value.strip()
+  if v.size == 0 || v.size > 1024 {
+    return ControlError.new_err("DNS record value must be 1..1024 characters")
+  }
+  if rtype == "A" {
+    if _ = parse_ipv4_u32(v) {
+      return
+    }
+    return ControlError.new_err("A record value '${v}' must be a valid IPv4 address")
+  }
+  if rtype == "AAAA" {
+    if _ = parse_ipv6_bytes(v) {
+      return
+    }
+    return ControlError.new_err("AAAA record value '${v}' must be a valid IPv6 address")
+  }
+  if rtype == "CNAME" || rtype == "MX" {
+    if priority < 0 || priority > 65535 {
+      return ControlError.new_err("MX priority must be 0..65535")
+    }
+    d = if v.ends_with(".") { v.slice(0, v.size - 1) } else { v }
+    if !is_valid_cert_domain(d) {
+      return ControlError.new_err("${rtype} target '${v}' must be a valid hostname")
+    }
+    return
+  }
+  if rtype == "TXT" {
+    if has_quoted_txt_unsafe_chars(v) {
+      return ControlError.new_err("TXT record contains unsafe characters")
+    }
+    return
+  }
+  if rtype == "SRV" {
+    if priority < 0 || priority > 65535 {
+      return ControlError.new_err("SRV priority must be 0..65535")
+    }
+    if has_zone_unsafe_chars(v) {
+      return ControlError.new_err("SRV record contains unsafe characters")
+    }
+    parts = v.split(" ")
+    if parts.size != 3 {
+      return ControlError.new_err("SRV value must be '<weight> <port> <target>'")
+    }
+    wt = switch parts[0].to_i() {
+      case n: Int { n }
+      case nil { return ControlError.new_err("SRV weight must be 0..65535") }
+    }
+    pt = switch parts[1].to_i() {
+      case n: Int { n }
+      case nil { return ControlError.new_err("SRV port must be 0..65535") }
+    }
+    if wt < 0 || wt > 65535 || pt < 0 || pt > 65535 {
+      return ControlError.new_err("SRV weight and port must be 0..65535")
+    }
+    td = if parts[2].ends_with(".") { parts[2].slice(0, parts[2].size - 1) } else { parts[2] }
+    if td != "" && !is_valid_cert_domain(td) {
+      return ControlError.new_err("SRV target '${parts[2]}' must be a valid hostname")
+    }
+    return
+  }
+  if rtype == "CAA" {
+    parts = v.split(" ")
+    if parts.size != 3 {
+      return ControlError.new_err("CAA value must be '<flags> <tag> \"<value>\"'")
+    }
+    fl = switch parts[0].to_i() {
+      case n: Int { n }
+      case nil { return ControlError.new_err("CAA flags must be 0..255") }
+    }
+    if fl < 0 || fl > 255 {
+      return ControlError.new_err("CAA flags must be 0..255")
+    }
+    tag = parts[1]
+    if tag != "issue" && tag != "issuewild" && tag != "iodef" {
+      return ControlError.new_err("CAA tag must be issue, issuewild, or iodef")
+    }
+    qval = parts[2]
+    inner = if qval.size >= 2 && qval.starts_with("\"") && qval.ends_with("\"") {
+      qval.slice(1, qval.size - 1)
+    } else {
+      qval
+    }
+    if has_quoted_txt_unsafe_chars(inner) {
+      return ControlError.new_err("CAA value contains unsafe characters")
+    }
+    return
+  }
+  ControlError.new_err("unsupported DNS record type '${rtype}'")
+}
+
+fn format_txt_rdata(val: String): String {
+  if val.size <= 255 {
+    return "\"${val}\""
+  }
+  chunks: Array(String) = []
+  pos = 0
+  while pos < val.size {
+    end = if pos + 255 < val.size { pos + 255 } else { val.size }
+    chunks.push("\"${val.slice(pos, end)}\"")
+    pos = end
+  }
+  chunks.join(" ")
+}
+
+fn format_caa_rdata(val: String): String {
+  parts = val.strip().split(" ")
+  if parts.size != 3 { return val }
+  qval = parts[2]
+  quoted = if qval.size >= 2 && qval.starts_with("\"") && qval.ends_with("\"") {
+    qval
+  } else {
+    "\"${qval}\""
+  }
+  "${parts[0]} ${parts[1]} ${quoted}"
+}
+
+fn format_srv_rdata(priority: Int, val: String): String {
+  parts = val.strip().split(" ")
+  if parts.size != 3 { return "${priority} ${val}" }
+  target = if parts[2] == "." { "." } else { fqdn_dot(parts[2]) }
+  "${priority} ${parts[0]} ${parts[1]} ${target}"
+}
+
+fn fqdn_dot(host: String): String {
+  h = host.strip()
+  if h.ends_with(".") { h } else { "${h}." }
+}
+
+// Renders a canonical RFC 1035 zonefile suitable for NSD (`nsd-checkzone` clean).
+pub fn render_nsd_zonefile(
+  zone: DnsZoneRow,
+  records: Array(DnsRecordRow),
+  primary_ns: String = "ns1.airsailer.local",
+  secondary_ns: String = "ns2.airsailer.local",
+  admin_rname: String = "hostmaster.airsailer.local"
+): String | ControlError {
+  if !is_valid_cert_domain(zone.domain) {
+    return ControlError.new_err("invalid zone domain '${zone.domain}'")
+  }
+  if !is_valid_cert_domain(primary_ns) || !is_valid_cert_domain(secondary_ns) {
+    return ControlError.new_err("invalid NS hostname")
+  }
+  b = Buf.new()
+  b.push_str("; Managed by Airsailer DNS (do not edit manually)\n")
+  b.push_str("$ORIGIN ${zone.domain}.\n")
+  b.push_str("$TTL 300\n\n")
+  b.push_str("@ IN SOA ${fqdn_dot(primary_ns)} ${fqdn_dot(admin_rname)} (\n")
+  b.push_str("  ${zone.serial} ; serial\n")
+  b.push_str("  3600 ; refresh\n")
+  b.push_str("  600 ; retry\n")
+  b.push_str("  604800 ; expire\n")
+  b.push_str("  300 ; minimum\n")
+  b.push_str(")\n\n")
+  b.push_str("@ IN NS ${fqdn_dot(primary_ns)}\n")
+  b.push_str("@ IN NS ${fqdn_dot(secondary_ns)}\n\n")
+
+  for r in records {
+    validate_dns_record(r.rtype, r.name, r.value, r.ttl, r.priority)?
+    if r.rtype == "TXT" {
+      b.push_str("${r.name} ${r.ttl} IN TXT ${format_txt_rdata(r.value)}\n")
+    } else if r.rtype == "MX" {
+      b.push_str("${r.name} ${r.ttl} IN MX ${r.priority} ${fqdn_dot(r.value)}\n")
+    } else if r.rtype == "CNAME" {
+      b.push_str("${r.name} ${r.ttl} IN CNAME ${fqdn_dot(r.value)}\n")
+    } else if r.rtype == "SRV" {
+      b.push_str("${r.name} ${r.ttl} IN SRV ${format_srv_rdata(r.priority, r.value)}\n")
+    } else if r.rtype == "CAA" {
+      b.push_str("${r.name} ${r.ttl} IN CAA ${format_caa_rdata(r.value)}\n")
+    } else {
+      b.push_str("${r.name} ${r.ttl} IN ${r.rtype} ${r.value}\n")
+    }
+  }
+  b.to_s()
+}
+
+pub class NsdZoneManager {
+  pub zones_dir: String
+  pub conf_dir: String
+  runner: fn(String, Array(String)): DnsExecResult
+
+  pub fn self.system(zones_dir: String = "/etc/nsd/zones", conf_dir: String = "/etc/nsd/nsd.conf.d"): NsdZoneManager {
+    NsdZoneManager.new(zones_dir, conf_dir, (cmd: String, args: Array(String)): DnsExecResult {
+      switch process.output(cmd, args) {
+        case o: process.Output { DnsExecResult { status: o.status, stderr: o.stderr } }
+        case err: ProcessError { DnsExecResult { status: 1, stderr: err.message() } }
+      }
+    })
+  }
+
+  fn initialize(self.zones_dir, self.conf_dir, self.runner) {
+  }
+
+  pub fn sync_zone(zone: DnsZoneRow, records: Array(DnsRecordRow)): Void | ControlError {
+    dom = zone.domain.strip().to_lower()
+    norm_zone = DnsZoneRow {
+      id: zone.id,
+      project_id: zone.project_id,
+      domain: dom,
+      provider: zone.provider,
+      serial: zone.serial,
+      created_at: zone.created_at
+    }
+    zone_txt = render_nsd_zonefile(norm_zone, records)?
+    zpath = "${self.zones_dir}/${dom}.zone"
+    cpath = "${self.conf_dir}/airsailer-${dom}.conf"
+    write_public_file_0644(self.zones_dir, zpath, zone_txt)?
+    conf_txt = "zone:\n  name: \"${dom}\"\n  zonefile: \"${zpath}\"\n"
+    write_public_file_0644(self.conf_dir, cpath, conf_txt)?
+
+    chk = (self.runner)("nsd-checkzone", [dom, zpath])
+    if chk.status != 0 {
+      return ControlError.new_err("nsd-checkzone failed for '${dom}': ${chk.stderr.strip()}")
+    }
+    rel = (self.runner)("nsd-control", ["reload", dom])
+    if rel.status != 0 {
+      return ControlError.new_err("nsd-control reload failed for '${dom}': ${rel.stderr.strip()}")
+    }
+  }
+
+  pub fn remove_zone(domain: String): Void | ControlError {
+    dom = domain.strip().to_lower()
+    if !is_valid_cert_domain(dom) {
+      return ControlError.new_err("invalid zone domain '${dom}'")
+    }
+    _ = fs.delete("${self.zones_dir}/${dom}.zone")
+    _ = fs.delete("${self.conf_dir}/airsailer-${dom}.conf")
+    _ = (self.runner)("nsd-control", ["reconfig"])
+  }
+}
+
+// Builds a DnsProvider backed by Airsailer's own managed NSD zone for zero-config ACME DNS-01.
+pub fn local_nsd_dns_provider(cdb: ControlDb, nsd: NsdZoneManager, zone_id: String): DnsProvider {
+  DnsProvider {
+    create_txt: (domain: String, value: String): String | ControlError {
+      z = switch cdb.get_dns_zone(zone_id)? {
+        case row: DnsZoneRow { row }
+        case nil { return ControlError.new_err("DNS zone '${zone_id}' not found") }
+      }
+      clean = if domain.starts_with("*.") { domain.slice(2, domain.size) } else { domain }
+      rel = if clean == z.domain {
+        "_acme-challenge"
+      } else if clean.ends_with(".${z.domain}") {
+        sub = clean.slice(0, clean.size - z.domain.size - 1)
+        "_acme-challenge.${sub}"
+      } else {
+        return ControlError.new_err("domain '${domain}' does not belong to zone '${z.domain}'")
+      }
+      rec = cdb.create_dns_record(zone_id, rel, "TXT", value, 60, 0, "acme-dns01")?
+      all = cdb.list_dns_records(zone_id)?
+      updated_z = switch cdb.get_dns_zone(zone_id)? {
+        case row: DnsZoneRow { row }
+        case nil { z }
+      }
+      nsd.sync_zone(updated_z, all)?
+      rec.id
+    },
+    delete_txt: (record_id: String): Void | ControlError {
+      _ = cdb.delete_dns_record(zone_id, record_id, true)?
+      if z = cdb.get_dns_zone(zone_id)? {
+        all = cdb.list_dns_records(zone_id)?
+        nsd.sync_zone(z, all)?
+      }
+    }
+  }
+}
+
+// Reconciles auto-managed A/AAAA records for a PaaS service across its hosting nodes' public IPs.
+pub fn sync_service_dns_records(
+  cdb: ControlDb,
+  nsd: NsdZoneManager?,
+  zone_id: String,
+  record_name: String,
+  node_public_ips: Array(String),
+  service_id: String
+): Int | ControlError {
+  if !is_valid_dns_record_name(record_name) {
+    return ControlError.new_err("invalid DNS record name '${record_name}'")
+  }
+  cdb.delete_dns_records_for_service(service_id)?
+  added = 0
+  for ip in node_public_ips {
+    t = ip.strip()
+    if !is_valid_canonical_ip(t) { continue }
+    rtype = if t.contains(":") { "AAAA" } else { "A" }
+    _ = cdb.create_dns_record(zone_id, record_name, rtype, t, 60, 0, service_id)?
+    added = added + 1
+  }
+  if mgr = nsd {
+    if z = cdb.get_dns_zone(zone_id)? {
+      all = cdb.list_dns_records(zone_id)?
+      mgr.sync_zone(z, all)?
+    }
+  }
+  added
+}

@@ -1,0 +1,114 @@
+// Shared identifier, reserved-name, and cluster topology validators.
+
+// Normalizes an identifier to lowercase ASCII and strips separators (-, _, .)
+// so lookalike forms such as "super-admin" or "r.o.o.t" match the reserved list.
+pub fn normalize_identifier(s: String): String {
+  buf = Buf.new()
+  bs = s.strip().bytes
+  for i in 0..bs.size {
+    b = bs[i]
+    if b >= 65 && b <= 90 {
+      buf.push_byte(b + 32)
+    } else if b == 45 || b == 95 || b == 46 || b == 32 {
+      continue
+    } else {
+      buf.push_byte(b)
+    }
+  }
+  buf.to_s()
+}
+
+// Returns true if the name collides with reserved platform, system, or security roles.
+pub fn is_reserved_identifier(name: String): Bool {
+  n = normalize_identifier(name)
+  if n.size == 0 { return true }
+  reserved = [
+    "admin",
+    "administrator",
+    "superadmin",
+    "root",
+    "system",
+    "sysadmin",
+    "airsailer",
+    "support",
+    "security",
+    "abuse",
+    "postmaster",
+    "hostmaster",
+    "webmaster",
+    "noreply",
+    "null",
+    "undefined",
+    "default",
+    "internal",
+    "api",
+    "www",
+    "mail",
+    "localhost",
+    "operator",
+    "billing",
+    "moderator",
+    "staff",
+    "owner",
+    "ns1",
+    "ns2",
+    "ns3",
+    "ns4"
+  ]
+  for r in reserved {
+    if n == r { return true }
+  }
+  false
+}
+
+// Checks whether the local-part of an email address (before '@') is a reserved identifier.
+pub fn is_reserved_email_local_part(email: String): Bool {
+  e = email.strip()
+  local = switch e.index_of("@") {
+    case idx: Int { e.slice(0, idx) }
+    case nil { e }
+  }
+  // Strip Gmail-style "+tag" suffix before checking reserved base name.
+  base = switch local.index_of("+") {
+    case idx: Int { local.slice(0, idx) }
+    case nil { local }
+  }
+  is_reserved_identifier(base)
+}
+
+// Validates an optional physical LAN group / rack identifier (empty, or 1..32 chars [a-z0-9_-]).
+pub fn is_valid_lan_group(s: String): Bool {
+  t = s.strip()
+  if t.size == 0 { return true }
+  if t.size > 32 { return false }
+  bs = t.bytes
+  first = bs[0]
+  first_ok = (first >= 97 && first <= 122) || (first >= 48 && first <= 57)
+  if !first_ok { return false }
+  for i in 0..bs.size {
+    b = bs[i]
+    ok = (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 95
+    if !ok { return false }
+  }
+  true
+}
+
+// Validates a human-readable identifier (organizations, projects): 1..64 ASCII characters,
+// starting and ending with alphanumeric, allowing letters, digits, '-', '_', '.', and space.
+// Prevents control chars, punctuation tricks, or Unicode homoglyphs from bypassing reserved-name checks.
+pub fn is_valid_display_identifier(s: String): Bool {
+  t = s.strip()
+  if t.size == 0 || t.size > 64 { return false }
+  bs = t.bytes
+  first = bs[0]
+  last = bs[bs.size - 1]
+  first_alnum = (first >= 97 && first <= 122) || (first >= 65 && first <= 90) || (first >= 48 && first <= 57)
+  last_alnum = (last >= 97 && last <= 122) || (last >= 65 && last <= 90) || (last >= 48 && last <= 57)
+  if !first_alnum || !last_alnum { return false }
+  for i in 0..bs.size {
+    b = bs[i]
+    ok = (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 45 || b == 95 || b == 46 || b == 32
+    if !ok { return false }
+  }
+  true
+}

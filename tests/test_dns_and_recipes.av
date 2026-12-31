@@ -1,0 +1,280 @@
+// Unit & integration tests for Optional Managed DNS (NSD zonefiles, ACME DNS-01,
+// auto-managed PaaS records), pure-Avant TOML parser, and the PaaS Recipe Engine
+// (MongoDB single & 3-node PSS cluster, Valkey single & cluster, Microsoft Garnet
+// single & cluster, Garage S3, PostgreSQL, and custom TOML recipes).
+
+import std.fs
+import std.http
+import std.json
+import control.acme { orchestrate_dns01_challenge }
+import control.agent_client { AgentClient, AgentHttpReply }
+import control.api { ControlApi }
+import control.crypto { ControlError, derive_master_key, random_token_hex }
+import control.db { ControlDb, DnsRecordRow, DnsZoneRow, UserRow }
+import control.dns_nsd {
+  DnsExecResult,
+  NsdZoneManager,
+  local_nsd_dns_provider,
+  render_nsd_zonefile,
+  sync_service_dns_records,
+  validate_dns_record
+}
+import control.join_firewall { JoinFirewall, NftExecResult }
+import control.join_service { JoinService }
+import control.recipes {
+  RecipePlan,
+  parse_custom_recipe_toml,
+  plan_builtin_recipe
+}
+import control.toml { TomlDoc, parse_toml }
+
+fn assert_true(cond: Bool, label: String) {
+  if cond {
+    puts("PASS ${label}")
+  } else {
+    puts("FAIL ${label}")
+    exit(1)
+  }
+}
+
+fn test_toml_and_recipes {
+  // 1. Pure-Avant TOML parser
+  toml_sample = "# Airsailer custom recipe\n[recipe]\nid = \"custom-api\"\nname = \"orders\"\ncategory = \"application\"\nport = 8080\n\n[resources]\nvcpus = 2\nram_mb = 1024\nreplicas = 2\ntags = [\"web\", \"prod\"]\n\n[[rule]]\nkind = \"apt_install\"\ntarget = \"all\"\ncommand = \"apt-get install -y curl\"\n"
+  doc = switch parse_toml(toml_sample) {
+    case d: TomlDoc { d }
+    case err: ControlError {
+      puts("FAIL parse_toml: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  assert_true((doc.str("recipe", "id") ?? "") == "custom-api" && (doc.int("resources", "vcpus") ?? 0) == 2 && doc.str_array("resources", "tags").size == 2 && doc.tables("rule").size == 1, "parse_toml parses sections, arrays, comments, and [[tables]]")
+
+  // 2. MongoDB single & 3-node PSS Replica Set cluster
+  m_single = switch plan_builtin_recipe("mongodb", "appdb", "single", 3) {
+    case p: RecipePlan { p }
+    case err: ControlError {
+      puts("FAIL mongo single: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  assert_true(m_single.containers.size == 1 && m_single.containers[0].port == 27017, "MongoDB single recipe plans 1 container on 27017")
+
+  m_cluster = switch plan_builtin_recipe("mongodb", "appdb", "cluster", 3) {
+    case p: RecipePlan { p }
+    case err: ControlError {
+      puts("FAIL mongo cluster: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  assert_true(
+    m_cluster.containers.size == 3 && m_cluster.containers[0].role == "primary" && m_cluster.containers[1].role == "secondary" && m_cluster.containers[2].role == "secondary" && m_cluster.connection_summary.contains("replicaSet=rs_appdb") && m_cluster.connection_summary.contains("w=majority"),
+    "MongoDB cluster recipe plans canonical 3-node PSS Replica Set with majority write concern"
+  )
+
+  // 3. Valkey single & 6-node 3P/3R cluster
+  vk_single = switch plan_builtin_recipe("valkey", "sess", "single", 3) {
+    case p: RecipePlan { p }
+    case ControlError { return }
+  }
+  vk_cluster = switch plan_builtin_recipe("valkey", "sess", "cluster", 3) {
+    case p: RecipePlan { p }
+    case ControlError { return }
+  }
+  assert_true(vk_single.containers.size == 1 && vk_cluster.containers.size == 6 && vk_cluster.containers[0].role == "primary" && vk_cluster.containers[3].role == "replica", "Valkey plans 1-node standalone and 6-node (3P/3R) cluster")
+
+  // 4. Microsoft Garnet single & 6-node 3P/3R cluster
+  gn_single = switch plan_builtin_recipe("garnet", "fastcache", "single", 3) {
+    case p: RecipePlan { p }
+    case ControlError { return }
+  }
+  gn_cluster = switch plan_builtin_recipe("garnet", "fastcache", "cluster", 3) {
+    case p: RecipePlan { p }
+    case ControlError { return }
+  }
+  assert_true(gn_single.containers.size == 1 && gn_cluster.containers.size == 6 && gn_cluster.connection_summary.contains("Garnet cluster 3P/3R"), "Microsoft Garnet plans 1-node standalone and 6-node (3P/3R) cluster")
+
+  // 5. Garage S3 cluster + custom TOML recipe
+  gr_cluster = switch plan_builtin_recipe("garage", "media", "cluster", 3) {
+    case p: RecipePlan { p }
+    case ControlError { return }
+  }
+  assert_true(gr_cluster.containers.size == 3 && gr_cluster.proxies[0].target_port == 3900, "Garage S3 cluster plans 3 nodes with S3 proxy on 3900")
+
+  custom = switch parse_custom_recipe_toml(toml_sample) {
+    case p: RecipePlan { p }
+    case err: ControlError {
+      puts("FAIL custom toml: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  assert_true(custom.recipe_id == "custom-api" && custom.containers.size == 2 && custom.rules.size == 1, "parse_custom_recipe_toml compiles custom TOML recipe")
+}
+
+fn test_dns_nsd_and_services_api {
+  tmp_db = "/tmp/airsailer-test-dns-${random_token_hex(6)}.db"
+  tmp_nsd = "/tmp/airsailer-test-nsd-${random_token_hex(6)}"
+  defer {
+    _ = fs.delete(tmp_db)
+    _ = fs.delete("${tmp_db}-wal")
+    _ = fs.delete("${tmp_db}-shm")
+    _ = fs.remove_dir_all(tmp_nsd)
+  }
+
+  // DNS record validation & injection guards
+  assert_true(switch validate_dns_record("A", "@", "147.135.39.208", 300, 0) {
+    case ControlError { false }
+    else { true }
+  }, "valid A record accepted")
+  assert_true(switch validate_dns_record("A", "@", "not-an-ip", 300, 0) {
+    case ControlError { true }
+    else { false }
+  }, "invalid A record rejected")
+  assert_true(switch validate_dns_record("TXT", "_acme-challenge", "bad\"\n$INCLUDE /etc/passwd", 60, 0) {
+    case ControlError { true }
+    else { false }
+  }, "TXT record with quote/newline zonefile injection rejected")
+
+  key32 = switch derive_master_key("test-dns-master-key-0123456789abcdef") {
+    case k: Bytes { k }
+    case ControlError { return }
+  }
+  cdb = switch ControlDb.open(tmp_db, true) {
+    case d: ControlDb { d }
+    case ControlError { return }
+  }
+  defer cdb.close()
+
+  admin = switch cdb.reset_superadmin("admin@airsailer.io", "SuperPass123!") {
+    case u: UserRow { u }
+    case ControlError { return }
+  }
+  tok = switch cdb.create_session(admin.id, true) {
+    case t: String { t }
+    case ControlError { "" }
+  }
+  fake_fw = JoinFirewall.new((_c: String, _a: Array(String)): NftExecResult { NftExecResult { status: 0, stderr: "" } })
+  jsvc = JoinService.create(key32, fake_fw, 9444, "127.0.0.1", false)
+  ag = AgentClient.new((_m, _u, _b, _t) { AgentHttpReply { status: 200, body: "{\"ok\":true}" } })
+  api = ControlApi.new(tmp_db, key32, "tok", ag, jsvc)
+
+  // Create DNS zone + A record + render RFC 1035 zonefile via API
+  r_zn = api.handle(http.Request.build("POST", "/api/v1/dns/zones", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"domain\":\"airsailer.example\",\"provider\":\"nsd\"}".bytes))
+  assert_true(r_zn.status == 201, "POST /api/v1/dns/zones creates zone")
+  zid = switch json.Json.parse(r_zn.body_text() ?? "") {
+    case v: json.Json { v.str("id") ?? "" }
+    case json.JsonError { "" }
+  }
+  r_rec = api.handle(http.Request.build("POST", "/api/v1/dns/zones/${zid}/records", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"name\":\"api\",\"rtype\":\"A\",\"value\":\"147.135.39.208\",\"ttl\":300}".bytes))
+  assert_true(r_rec.status == 201, "POST /api/v1/dns/zones/:id/records creates A record")
+
+  r_zf = api.handle(http.Request.build("GET", "/api/v1/dns/zones/${zid}/zonefile", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ]))
+  zf_body = r_zf.body_text() ?? ""
+  assert_true(r_zf.status == 200 && zf_body.contains("$ORIGIN airsailer.example.") && zf_body.contains("api 300 IN A 147.135.39.208"), "GET /api/v1/dns/zones/:id/zonefile renders valid RFC 1035 zonefile")
+
+  // Local NSD DnsProvider powers zero-config wildcard ACME DNS-01!
+  nsd_cmds: Array(String) = []
+  nsd = NsdZoneManager.new("${tmp_nsd}/zones", "${tmp_nsd}/conf.d", (cmd: String, args: Array(String)): DnsExecResult {
+    nsd_cmds.push("${cmd} ${args.join(" ")}")
+    DnsExecResult { status: 0, stderr: "" }
+  })
+  prov = local_nsd_dns_provider(cdb, nsd, zid)
+  switch orchestrate_dns01_challenge(prov, "*.airsailer.example", "acme-txt-token-123", () { }) {
+    case err: ControlError {
+      puts("FAIL local NSD DNS-01: ${err.message()}")
+      exit(1)
+    }
+    else { }
+  }
+  assert_true(nsd_cmds.size == 4 && nsd_cmds[0].starts_with("nsd-checkzone") && nsd_cmds[1].starts_with("nsd-control reload"), "local NSD DnsProvider runs checkzone + reload on create and cleanup")
+
+  // Auto-managed PaaS DNS records are protected from manual deletion (409)
+  synced = switch sync_service_dns_records(cdb, nsd, zid, "app", ["147.135.39.208", "147.135.39.204"], "svc_demo1") {
+    case n: Int { n }
+    case ControlError { 0 }
+  }
+  assert_true(synced == 2, "sync_service_dns_records created 2 auto-managed A records")
+  recs = switch cdb.list_dns_records(zid) {
+    case xs: Array(DnsRecordRow) { xs }
+    case ControlError {
+      empty: Array(DnsRecordRow) = []
+      empty
+    }
+  }
+  managed_id = ""
+  for r in recs {
+    if r.managed_by_service_id == "svc_demo1" { managed_id = r.id }
+  }
+  assert_true(api.handle(http.Request.build("DELETE", "/api/v1/dns/zones/${zid}/records/${managed_id}", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ])).status == 409, "DELETE auto-managed DNS record blocked with 409 protection")
+  assert_true(api.handle(http.Request.build("DELETE", "/api/v1/dns/zones/${zid}/records/${managed_id}?force=1", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ])).status == 200, "DELETE auto-managed DNS record with ?force=1 succeeds")
+
+  // Case-insensitive DNS zone uniqueness
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/dns/zones", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"domain\":\"AIRSAILER.EXAMPLE\"}".bytes)).status == 400, "POST /api/v1/dns/zones rejects mixed-case duplicate zone")
+
+  // Long (>255 byte) TXT chunking, SRV priority, and standard quoted CAA
+  long_txt = "v=DKIM1; k=rsa; p="
+  for _i in 0..30 {
+    _ = _i
+    long_txt = "${long_txt}ABCDEFGHIJ"
+  }
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/dns/zones/${zid}/records", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"name\":\"dkim._domainkey\",\"rtype\":\"TXT\",\"value\":\"${long_txt}\",\"ttl\":300}".bytes)).status == 201, "POST long >255-byte TXT record accepted")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/dns/zones/${zid}/records", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"name\":\"_sip._tcp\",\"rtype\":\"SRV\",\"value\":\"5 5060 sip.airsailer.example\",\"ttl\":300,\"priority\":10}".bytes)).status == 201, "POST valid SRV record accepted")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/dns/zones/${zid}/records", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"name\":\"@\",\"rtype\":\"CAA\",\"value\":\"0 issue \\\"letsencrypt.org\\\"\",\"ttl\":300}".bytes)).status == 201, "POST valid CAA record accepted")
+  r_zf2 = api.handle(http.Request.build("GET", "/api/v1/dns/zones/${zid}/zonefile", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ]))
+  zf2 = r_zf2.body_text() ?? ""
+  assert_true(r_zf2.status == 200 && zf2.contains("\" \"") && zf2.contains("IN SRV 10 5 5060 sip.airsailer.example.") && zf2.contains("IN CAA 0 issue \"letsencrypt.org\""), "zonefile chunks >255-byte TXT and renders canonical SRV/CAA")
+
+  // Custom TOML bounds validation
+  bad_toml = "[recipe]\nid = \"bad\"\nname = \"bad\"\nport = 99999\n"
+  assert_true(switch parse_custom_recipe_toml(bad_toml) {
+    case RecipePlan { false }
+    case ControlError { true }
+  }, "parse_custom_recipe_toml rejects out-of-range port")
+
+  // PaaS Recipe Catalog + Plan + Services API (MongoDB cluster + Valkey + Garnet)
+  r_cat = api.handle(http.Request.build("GET", "/api/v1/recipes", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ]))
+  cat_body = r_cat.body_text() ?? ""
+  assert_true(r_cat.status == 200 && cat_body.contains("\"mongodb\"") && cat_body.contains("\"valkey\"") && cat_body.contains("\"garnet\"") && cat_body.contains("\"garage\""), "GET /api/v1/recipes includes MongoDB, Valkey, Garnet, and Garage S3")
+
+  r_svc = api.handle(http.Request.build("POST", "/api/v1/services", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"recipe\":\"mongodb\",\"name\":\"prod-mongo\",\"topology\":\"cluster\"}".bytes))
+  assert_true(r_svc.status == 201 && (r_svc.body_text() ?? "").contains("\"container_count\":3"), "POST /api/v1/services creates 3-node MongoDB Replica Set service")
+  sid = switch json.Json.parse(r_svc.body_text() ?? "") {
+    case v: json.Json { v.str("id") ?? "" }
+    case json.JsonError { "" }
+  }
+  assert_true(api.handle(http.Request.build("DELETE", "/api/v1/services/${sid}", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ])).status == 200, "DELETE /api/v1/services/:id deletes managed service")
+}
+
+fn main {
+  test_toml_and_recipes()
+  test_dns_nsd_and_services_api()
+}

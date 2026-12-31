@@ -16,10 +16,20 @@ const state = {
     tickets: [],
     ca: null,
     computing: [],
+    dns: [],
+    dnsRecords: [],
+    activeZoneId: '',
     applications: [],
+    databases: [],
+    cache: [],
+    storage: [],
+    recipes: [],
     certificates: [],
     expiring: [],
     tether: [],
+    orgs: [],
+    orgMembers: [],
+    activeOrgId: '',
     users: [],
     audit: []
   },
@@ -77,9 +87,14 @@ const ICONS = {
   brand: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M2 20h20"/><path d="M5 17 12 4l7 13H5Z"/></svg>',
   nodes: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="2" y="3" width="20" height="7" rx="1"/><rect x="2" y="14" width="20" height="7" rx="1"/><line x1="6" x2="6.01" y1="6.5" y2="6.5"/><line x1="6" x2="6.01" y1="17.5" y2="17.5"/></svg>',
   computing: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg>',
-  applications: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>',
+  dns: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><path d="M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>',
+  applications: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18"/></svg>',
+  databases: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4.03 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4.03 3 9 3s9-1.34 9-3"/></svg>',
+  cache: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>',
+  storage: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>',
   certificates: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>',
   tether: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>',
+  orgs: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>',
   users: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="8" r="3"/><path d="M5 20c1.5-4 4.5-6 7-6s5.5 2 7 6"/></svg>',
   audit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" x2="8" y1="13" y2="13"/><line x1="16" x2="8" y1="17" y2="17"/></svg>',
   fold: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg>',
@@ -200,7 +215,14 @@ async function doLogout() {
   state.projects = [];
   state.activeProject = '';
   state.tab = 'nodes';
-  state.data = { nodes: [], telemetry: [], tickets: [], ca: null, computing: [], applications: [], certificates: [], expiring: [], tether: [], users: [], audit: [] };
+  state.data = {
+    nodes: [], telemetry: [], tickets: [], ca: null, computing: [],
+    dns: [], dnsRecords: [], activeZoneId: '',
+    applications: [], databases: [], cache: [], storage: [], recipes: [],
+    certificates: [], expiring: [], tether: [],
+    orgs: [], orgMembers: [], activeOrgId: '',
+    users: [], audit: []
+  };
   state.modal = null;
   state.toast = null;
   sessionStorage.removeItem('as_token');
@@ -215,14 +237,31 @@ async function loadTab(tab) {
   const ep = {
     nodes: '/api/v1/nodes',
     computing: '/api/v1/containers',
+    dns: '/api/v1/dns/zones',
     applications: '/api/v1/proxies',
+    databases: '/api/v1/services',
+    cache: '/api/v1/services',
+    storage: '/api/v1/services',
     certificates: '/api/v1/certificates',
     tether: '/api/v1/tether/devices',
+    orgs: '/api/v1/orgs',
     users: '/api/v1/users',
     audit: '/api/v1/audit'
   }[tab];
   try {
-    state.data[tab] = await api('GET', ep);
+    const raw = await api('GET', ep);
+    if (tab === 'databases') {
+      state.data.databases = (raw || []).filter(s => s.category === 'database');
+      state.data.recipes = await api('GET', '/api/v1/recipes').catch(() => []);
+    } else if (tab === 'cache') {
+      state.data.cache = (raw || []).filter(s => s.category === 'cache_events');
+      state.data.recipes = await api('GET', '/api/v1/recipes').catch(() => []);
+    } else if (tab === 'storage') {
+      state.data.storage = (raw || []).filter(s => s.category === 'object_storage');
+      state.data.recipes = await api('GET', '/api/v1/recipes').catch(() => []);
+    } else {
+      state.data[tab] = raw;
+    }
     if (tab === 'nodes') {
       const [tel, ct, ca, tkts] = await Promise.all([
         isAdmin ? api('GET', '/api/v1/nodes/telemetry').catch(() => []) : Promise.resolve([]),
@@ -239,6 +278,22 @@ async function loadTab(tab) {
       if (tab === 'applications') {
         state.data.certificates = await api('GET', '/api/v1/certificates').catch(() => []);
       }
+    } else if (tab === 'dns') {
+      const zones = state.data.dns || [];
+      if (!zones.some(z => z.id === state.data.activeZoneId)) {
+        state.data.activeZoneId = zones.length ? zones[0].id : '';
+      }
+      state.data.dnsRecords = state.data.activeZoneId
+        ? await api('GET', '/api/v1/dns/zones/' + encodeURIComponent(state.data.activeZoneId) + '/records').catch(() => [])
+        : [];
+    } else if (tab === 'orgs') {
+      const orgs = state.data.orgs || [];
+      if (!orgs.some(o => o.id === state.data.activeOrgId)) {
+        state.data.activeOrgId = orgs.length ? orgs[0].id : '';
+      }
+      state.data.orgMembers = state.data.activeOrgId
+        ? await api('GET', '/api/v1/orgs/' + encodeURIComponent(state.data.activeOrgId) + '/members').catch(() => [])
+        : [];
     } else if (tab === 'certificates' && isAdmin) {
       state.data.expiring = await api('GET', '/api/v1/certificates/expiring').catch(() => []);
     } else if (tab === 'tether' && isAdmin) {
@@ -506,12 +561,152 @@ async function submitProject() {
   } catch (e) { showModalError(e.message); }
 }
 
+async function submitDnsZone() {
+  try {
+    const z = await api('POST', '/api/v1/dns/zones', {
+      project_id: state.activeProject,
+      domain: document.getElementById('dz_domain').value,
+      provider: document.getElementById('dz_provider').value
+    });
+    state.data.activeZoneId = z.id;
+    closeModal();
+    await loadTab('dns');
+    notify('DNS zone created.');
+  } catch (e) { showModalError(e.message); }
+}
+
+async function deleteDnsZone(id) {
+  if (!confirm('Delete this DNS zone and all of its records?')) return;
+  try {
+    await api('DELETE', '/api/v1/dns/zones/' + encodeURIComponent(id));
+    if (state.data.activeZoneId === id) state.data.activeZoneId = '';
+    await loadTab('dns');
+    notify('DNS zone deleted.');
+  } catch (e) { notify(e.message, true); }
+}
+
+async function selectDnsZone(id) {
+  state.data.activeZoneId = id;
+  state.data.dnsRecords = await api('GET', '/api/v1/dns/zones/' + encodeURIComponent(id) + '/records').catch(() => []);
+  renderShell();
+}
+
+async function submitDnsRecord() {
+  try {
+    const zid = state.data.activeZoneId;
+    await api('POST', '/api/v1/dns/zones/' + encodeURIComponent(zid) + '/records', {
+      name: document.getElementById('dr_name').value,
+      rtype: document.getElementById('dr_type').value,
+      value: document.getElementById('dr_value').value,
+      ttl: Number(document.getElementById('dr_ttl').value) || 300,
+      priority: Number(document.getElementById('dr_prio').value) || 0
+    });
+    closeModal();
+    await loadTab('dns');
+    notify('DNS record added.');
+  } catch (e) { showModalError(e.message); }
+}
+
+async function deleteDnsRecord(zoneId, recId, managed) {
+  let url = '/api/v1/dns/zones/' + encodeURIComponent(zoneId) + '/records/' + encodeURIComponent(recId);
+  if (managed) {
+    if (!confirm('This record is auto-managed by a PaaS service. Force delete anyway?')) return;
+    url += '?force=1';
+  } else if (!confirm('Delete this DNS record?')) {
+    return;
+  }
+  try {
+    await api('DELETE', url);
+    await loadTab('dns');
+    notify('DNS record deleted.');
+  } catch (e) { notify(e.message, true); }
+}
+
+async function previewZonefile(zoneId, domain) {
+  try {
+    const headers = {};
+    if (state.token) headers['Authorization'] = 'Bearer ' + state.token;
+    const res = await fetch('/api/v1/dns/zones/' + encodeURIComponent(zoneId) + '/zonefile', { headers });
+    const text = await res.text();
+    if (!res.ok) throw new Error(text || ('HTTP ' + res.status));
+    openModal('dns_zonefile', { domain, zonefile: text });
+  } catch (e) { notify(e.message, true); }
+}
+
+async function submitService(tab) {
+  try {
+    await api('POST', '/api/v1/services', {
+      project_id: state.activeProject,
+      recipe: document.getElementById('sv_recipe').value,
+      name: document.getElementById('sv_name').value,
+      topology: document.getElementById('sv_topo').value,
+      vcpus: Number(document.getElementById('sv_cpu').value) || 0,
+      ram_mb: Number(document.getElementById('sv_ram').value) || 0,
+      disk_gb: Number(document.getElementById('sv_disk').value) || 0
+    });
+    closeModal();
+    await loadTab(tab);
+    notify('Managed service planned and registered.');
+  } catch (e) { showModalError(e.message); }
+}
+
+async function deleteService(id, tab) {
+  if (!confirm('Delete this managed service?')) return;
+  try {
+    await api('DELETE', '/api/v1/services/' + encodeURIComponent(id));
+    await loadTab(tab);
+    notify('Managed service deleted.');
+  } catch (e) { notify(e.message, true); }
+}
+
+async function submitOrg() {
+  try {
+    const o = await api('POST', '/api/v1/orgs', { name: document.getElementById('og_name').value });
+    state.data.activeOrgId = o.id;
+    closeModal();
+    await loadTab('orgs');
+    notify('Organization created.');
+  } catch (e) { showModalError(e.message); }
+}
+
+async function selectOrg(id) {
+  state.data.activeOrgId = id;
+  state.data.orgMembers = await api('GET', '/api/v1/orgs/' + encodeURIComponent(id) + '/members').catch(() => []);
+  renderShell();
+}
+
+async function submitOrgMember() {
+  try {
+    await api('POST', '/api/v1/orgs/' + encodeURIComponent(state.data.activeOrgId) + '/members', {
+      email: document.getElementById('om_email').value,
+      role: document.getElementById('om_role').value
+    });
+    closeModal();
+    await loadTab('orgs');
+    notify('Organization member added.');
+  } catch (e) { showModalError(e.message); }
+}
+
+async function removeOrgMember(orgId, userId) {
+  if (!confirm('Remove this member from the organization?')) return;
+  try {
+    await api('DELETE', '/api/v1/orgs/' + encodeURIComponent(orgId) + '/members/' + encodeURIComponent(userId));
+    await loadTab('orgs');
+    notify('Organization member removed.');
+  } catch (e) { notify(e.message, true); }
+}
+
 const TAB_LABELS = {
   nodes: ['Cluster', 'Nodes & Telemetry'],
   computing: ['Infrastructure', 'Computing (LXC)'],
+  dns: ['Infrastructure', 'Managed DNS (NSD)'],
   applications: ['Platform', 'Applications (Proxies)'],
+  databases: ['Platform', 'Databases'],
+  cache: ['Platform', 'Cache & Events'],
+  storage: ['Platform', 'Object Storage'],
   certificates: ['Platform', 'Certificates'],
   tether: ['Access', 'Tether Devices'],
+  orgs: ['Access', 'Organizations'],
   users: ['System', 'Users'],
   audit: ['System', 'Audit Log']
 };
@@ -520,9 +715,9 @@ function renderShell() {
   const isAdmin = state.me && (state.me.role === 'super_admin' || state.me.role === 'admin');
   const nav = [
     ['Cluster', [['nodes', 'Nodes']]],
-    ['Infrastructure', [['computing', 'Computing']]],
-    ['Platform', [['applications', 'Applications'], ['certificates', 'Certificates']]],
-    ...(isAdmin ? [['Access & System', [['tether', 'Tether'], ['users', 'Users'], ['audit', 'Audit Log']]]] : [])
+    ['Infrastructure', [['computing', 'Computing'], ['dns', 'DNS']]],
+    ['Platform', [['applications', 'Applications'], ['databases', 'Databases'], ['cache', 'Cache & Events'], ['storage', 'Object Storage'], ['certificates', 'Certificates']]],
+    ['Access & System', [...(isAdmin ? [['tether', 'Tether']] : []), ['orgs', 'Organizations'], ...(isAdmin ? [['users', 'Users'], ['audit', 'Audit Log']] : [])]]
   ];
 
   const sidebarGroups = nav.map(([group, items]) => `
@@ -778,6 +973,134 @@ function renderTabBody() {
         </div>
       </div>
     </div>`;
+  }
+
+  if (state.tab === 'dns') {
+    const zones = state.data.dns || [];
+    const activeZone = zones.find(z => z.id === state.data.activeZoneId) || null;
+    const records = state.data.dnsRecords || [];
+    return `<div class="card">
+      <div class="card-header">
+        <div class="card-title">Managed DNS Zones (NSD)</div>
+        <div class="card-description">Authoritative RFC 1035 zones with automatic ACME DNS-01 and PaaS record synchronization</div>
+        <div class="card-action"><button class="button button-sm" type="button" data-action="open-modal" data-modal="dns_zone">+ New Zone</button></div>
+      </div>
+      <div class="card-content">
+        <div class="table-wrap">
+          <table class="table">
+            <thead><tr><th>Domain</th><th>Provider</th><th>SOA Serial</th><th>Actions</th></tr></thead>
+            <tbody>${zones.map(z => `<tr>
+              <td><strong>${esc(z.domain)}</strong> ${z.id === state.data.activeZoneId ? '<span class="badge badge-secondary">Selected</span>' : ''}</td>
+              <td><span class="badge badge-outline">${esc(z.provider)}</span></td>
+              <td class="as-mono">${esc(z.serial)}</td>
+              <td><div class="cluster" style="--cluster-gap: 0.25rem">
+                <button class="button button-outline button-sm" type="button" data-action="select-dns-zone" data-id="${esc(z.id)}">Records</button>
+                <button class="button button-ghost button-sm" type="button" data-action="preview-zonefile" data-id="${esc(z.id)}" data-domain="${esc(z.domain)}">Zonefile</button>
+                <button class="button button-destructive button-sm" type="button" data-action="delete-dns-zone" data-id="${esc(z.id)}">Delete</button>
+              </div></td>
+            </tr>`).join('') || '<tr><td colspan="4" style="text-align: center; color: var(--muted-foreground)">No DNS zones configured yet</td></tr>'}</tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+    ${activeZone ? `<div class="card">
+      <div class="card-header">
+        <div class="card-title">Records — ${esc(activeZone.domain)}</div>
+        <div class="card-description">Auto-managed PaaS records are protected against accidental deletion</div>
+        <div class="card-action"><button class="button button-sm" type="button" data-action="open-modal" data-modal="dns_record">+ Add Record</button></div>
+      </div>
+      <div class="card-content">
+        <div class="table-wrap">
+          <table class="table">
+            <thead><tr><th>Name</th><th>Type</th><th>Value</th><th>TTL</th><th>Origin</th><th>Actions</th></tr></thead>
+            <tbody>${records.map(r => `<tr>
+              <td class="as-mono">${esc(r.name)}</td>
+              <td><span class="badge badge-outline">${esc(r.rtype)}</span></td>
+              <td class="as-mono">${esc(r.value)}</td>
+              <td class="as-mono">${esc(r.ttl)}s</td>
+              <td>${r.managed_by_service_id ? '<span class="badge badge-secondary">Auto-managed</span>' : '<span class="badge badge-outline">Manual</span>'}</td>
+              <td><button class="button button-destructive button-sm" type="button" data-action="delete-dns-record" data-zone="${esc(activeZone.id)}" data-id="${esc(r.id)}" data-managed="${r.managed_by_service_id ? '1' : '0'}">Delete</button></td>
+            </tr>`).join('') || '<tr><td colspan="6" style="text-align: center; color: var(--muted-foreground)">No records in this zone</td></tr>'}</tbody>
+          </table>
+        </div>
+      </div>
+    </div>` : ''}`;
+  }
+
+  if (state.tab === 'databases' || state.tab === 'cache' || state.tab === 'storage') {
+    const meta = {
+      databases: { title: 'Managed Databases', desc: 'MongoDB (single & 3-node PSS Replica Set), PostgreSQL, and MariaDB provisioned as isolated LXC services', cat: 'database', btn: '+ Deploy Database' },
+      cache: { title: 'Cache & Events', desc: 'Valkey (single & 6-node cluster), Microsoft Garnet (single & 6-node cluster), NATS.io, and LavinMQ', cat: 'cache_events', btn: '+ Deploy Cache / Broker' },
+      storage: { title: 'Object Storage', desc: 'Garage S3-compatible object storage (single-node and 3-node HA cluster)', cat: 'object_storage', btn: '+ Deploy Object Storage' }
+    }[state.tab];
+    return `<div class="card">
+      <div class="card-header">
+        <div class="card-title">${esc(meta.title)}</div>
+        <div class="card-description">${esc(meta.desc)}</div>
+        <div class="card-action"><button class="button button-sm" type="button" data-action="open-service-modal" data-category="${esc(meta.cat)}" data-tab="${esc(state.tab)}">${esc(meta.btn)}</button></div>
+      </div>
+      <div class="card-content">
+        <div class="table-wrap">
+          <table class="table">
+            <thead><tr><th>Name</th><th>Recipe</th><th>Topology</th><th>Status</th><th>Actions</th></tr></thead>
+            <tbody>${rows.map(s => `<tr>
+              <td><strong>${esc(s.name)}</strong></td>
+              <td><span class="badge badge-outline">${esc(s.recipe)}</span></td>
+              <td><span class="badge badge-secondary">${esc(s.topology)}</span></td>
+              <td><span class="as-dot ${s.status === 'RUNNING' ? 'as-dot-ok' : 'as-dot-warn'}"></span>${esc(s.status)}</td>
+              <td><div class="cluster" style="--cluster-gap: 0.25rem">
+                <button class="button button-ghost button-sm" type="button" data-action="inspect-service" data-name="${esc(s.name)}" data-config="${esc(s.config_json)}">Inspect Plan</button>
+                <button class="button button-destructive button-sm" type="button" data-action="delete-service" data-id="${esc(s.id)}" data-tab="${esc(state.tab)}">Delete</button>
+              </div></td>
+            </tr>`).join('') || '<tr><td colspan="5" style="text-align: center; color: var(--muted-foreground)">No managed services deployed yet</td></tr>'}</tbody>
+          </table>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  if (state.tab === 'orgs') {
+    const orgs = state.data.orgs || [];
+    const activeOrg = orgs.find(o => o.id === state.data.activeOrgId) || null;
+    const members = state.data.orgMembers || [];
+    return `<div class="card">
+      <div class="card-header">
+        <div class="card-title">Organizations</div>
+        <div class="card-description">Multi-tenant teams sharing projects and infrastructure permissions</div>
+        <div class="card-action"><button class="button button-sm" type="button" data-action="open-modal" data-modal="org">+ New Organization</button></div>
+      </div>
+      <div class="card-content">
+        <div class="table-wrap">
+          <table class="table">
+            <thead><tr><th>Name</th><th>ID</th><th>Actions</th></tr></thead>
+            <tbody>${orgs.map(o => `<tr>
+              <td><strong>${esc(o.name)}</strong> ${o.id === state.data.activeOrgId ? '<span class="badge badge-secondary">Selected</span>' : ''}</td>
+              <td class="as-mono">${esc(o.id)}</td>
+              <td><button class="button button-outline button-sm" type="button" data-action="select-org" data-id="${esc(o.id)}">Members</button></td>
+            </tr>`).join('') || '<tr><td colspan="3" style="text-align: center; color: var(--muted-foreground)">No organizations yet</td></tr>'}</tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+    ${activeOrg ? `<div class="card">
+      <div class="card-header">
+        <div class="card-title">Members — ${esc(activeOrg.name)}</div>
+        <div class="card-description">Invite existing platform users as org admins or members</div>
+        <div class="card-action"><button class="button button-sm" type="button" data-action="open-modal" data-modal="org_member">+ Add Member</button></div>
+      </div>
+      <div class="card-content">
+        <div class="table-wrap">
+          <table class="table">
+            <thead><tr><th>Email</th><th>Role</th><th>Actions</th></tr></thead>
+            <tbody>${members.map(m => `<tr>
+              <td>${esc(m.email)}</td>
+              <td><span class="badge badge-outline">${esc(m.role)}</span></td>
+              <td><button class="button button-destructive button-sm" type="button" data-action="remove-org-member" data-org="${esc(activeOrg.id)}" data-uid="${esc(m.user_id)}">Remove</button></td>
+            </tr>`).join('') || '<tr><td colspan="3" style="text-align: center; color: var(--muted-foreground)">No members listed</td></tr>'}</tbody>
+          </table>
+        </div>
+      </div>
+    </div>` : ''}`;
   }
 
   if (state.tab === 'applications') {
@@ -1097,6 +1420,97 @@ function renderModal() {
         <button class="button button-outline" type="button" data-action="close-modal">Cancel</button>
       </div>
     </div>`;
+  } else if (m.kind === 'dns_zone') {
+    title = 'Create Managed DNS Zone';
+    desc = 'Registers an authoritative zone managed by NSD or external provider.';
+    body = `<div class="field-group">
+      <div class="as-grid-2">
+        <div class="field"><label class="label" for="dz_domain">Domain</label><input class="input as-mono" id="dz_domain" placeholder="example.com"></div>
+        <div class="field"><label class="label" for="dz_provider">Provider</label><select class="select" id="dz_provider"><option value="nsd">Local NSD</option><option value="cloudflare">Cloudflare</option></select></div>
+      </div>
+      <div class="cluster" style="--cluster-gap: 0.5rem">
+        <button class="button" type="button" data-action="submit-dns-zone">Create Zone</button>
+        <button class="button button-outline" type="button" data-action="close-modal">Cancel</button>
+      </div>
+    </div>`;
+  } else if (m.kind === 'dns_record') {
+    title = 'Add DNS Record';
+    desc = 'Validates record syntax against RFC 1035 and increments the zone SOA serial.';
+    body = `<div class="field-group">
+      <div class="as-grid-2">
+        <div class="field"><label class="label" for="dr_name">Name (@ for apex)</label><input class="input as-mono" id="dr_name" placeholder="api"></div>
+        <div class="field"><label class="label" for="dr_type">Type</label><select class="select" id="dr_type"><option value="A">A</option><option value="AAAA">AAAA</option><option value="CNAME">CNAME</option><option value="TXT">TXT</option><option value="MX">MX</option><option value="SRV">SRV</option><option value="CAA">CAA</option></select></div>
+      </div>
+      <div class="field"><label class="label" for="dr_value">Value</label><input class="input as-mono" id="dr_value" placeholder="203.0.113.10"></div>
+      <div class="as-grid-2">
+        <div class="field"><label class="label" for="dr_ttl">TTL (seconds)</label><input class="input" id="dr_ttl" type="number" value="300"></div>
+        <div class="field"><label class="label" for="dr_prio">Priority (MX/SRV)</label><input class="input" id="dr_prio" type="number" value="0"></div>
+      </div>
+      <div class="cluster" style="--cluster-gap: 0.5rem">
+        <button class="button" type="button" data-action="submit-dns-record">Add Record</button>
+        <button class="button button-outline" type="button" data-action="close-modal">Cancel</button>
+      </div>
+    </div>`;
+  } else if (m.kind === 'dns_zonefile') {
+    title = `RFC 1035 Zonefile — ${m.domain}`;
+    desc = 'Rendered deterministically for NSD (nsd-checkzone validated).';
+    body = `<div class="field-group">
+      <code class="as-code-block">${esc(m.zonefile)}</code>
+      <div class="cluster"><button class="button" type="button" data-action="close-modal">Close</button></div>
+    </div>`;
+  } else if (m.kind === 'service_create') {
+    const recs = (state.data.recipes || []).filter(r => r.category === m.category);
+    const recOpts = recs.map(r => `<option value="${esc(r.id)}">${esc(r.name)} (${esc(r.default_port)})</option>`).join('');
+    title = 'Deploy Managed Service';
+    desc = 'Compiles a declarative TOML recipe into isolated LXC containers and private HA proxy definitions.';
+    body = `<div class="field-group">
+      <div class="as-grid-2">
+        <div class="field"><label class="label" for="sv_recipe">Engine / Recipe</label><select class="select" id="sv_recipe">${recOpts}</select></div>
+        <div class="field"><label class="label" for="sv_topo">Topology</label><select class="select" id="sv_topo"><option value="single">Single Node</option><option value="cluster">HA Cluster</option></select></div>
+      </div>
+      <div class="field"><label class="label" for="sv_name">Service Name</label><input class="input" id="sv_name" placeholder="orders-db"></div>
+      <div class="as-grid-3">
+        <div class="field"><label class="label" for="sv_cpu">vCPUs / node</label><input class="input" id="sv_cpu" type="number" value="2"></div>
+        <div class="field"><label class="label" for="sv_ram">RAM (MiB)</label><input class="input" id="sv_ram" type="number" value="2048"></div>
+        <div class="field"><label class="label" for="sv_disk">Disk (GiB)</label><input class="input" id="sv_disk" type="number" value="20"></div>
+      </div>
+      <div class="cluster" style="--cluster-gap: 0.5rem">
+        <button class="button" type="button" data-action="submit-service" data-tab="${esc(m.tab)}">Plan &amp; Register</button>
+        <button class="button button-outline" type="button" data-action="close-modal">Cancel</button>
+      </div>
+    </div>`;
+  } else if (m.kind === 'service_inspect') {
+    let pretty = m.config || '{}';
+    try { pretty = JSON.stringify(JSON.parse(pretty), null, 2); } catch (_) {}
+    title = `Service Plan — ${m.name}`;
+    desc = 'Compiled container specs, bootstrap scripts, and connection topology.';
+    body = `<div class="field-group">
+      <code class="as-code-block">${esc(pretty)}</code>
+      <div class="cluster"><button class="button" type="button" data-action="close-modal">Close</button></div>
+    </div>`;
+  } else if (m.kind === 'org') {
+    title = 'Create Organization';
+    desc = 'Create a team organization to share projects and invite collaborators.';
+    body = `<div class="field-group">
+      <div class="field"><label class="label" for="og_name">Organization Name</label><input class="input" id="og_name" placeholder="acme-cloud"></div>
+      <div class="cluster" style="--cluster-gap: 0.5rem">
+        <button class="button" type="button" data-action="submit-org">Create</button>
+        <button class="button button-outline" type="button" data-action="close-modal">Cancel</button>
+      </div>
+    </div>`;
+  } else if (m.kind === 'org_member') {
+    title = 'Add Organization Member';
+    desc = 'Grant an existing user access to this organization\'s projects.';
+    body = `<div class="field-group">
+      <div class="as-grid-2">
+        <div class="field"><label class="label" for="om_email">User Email</label><input class="input" id="om_email" type="email" placeholder="dev@example.com"></div>
+        <div class="field"><label class="label" for="om_role">Role</label><select class="select" id="om_role"><option value="member">member</option><option value="admin">admin</option></select></div>
+      </div>
+      <div class="cluster" style="--cluster-gap: 0.5rem">
+        <button class="button" type="button" data-action="submit-org-member">Add Member</button>
+        <button class="button button-outline" type="button" data-action="close-modal">Cancel</button>
+      </div>
+    </div>`;
   }
 
   return `<div class="as-modal-backdrop" data-modal-bg="1">
@@ -1162,6 +1576,20 @@ document.addEventListener('click', (e) => {
   else if (act === 'submit-user') submitUser();
   else if (act === 'delete-user') deleteUser(btn.dataset.id);
   else if (act === 'submit-project') submitProject();
+  else if (act === 'submit-dns-zone') submitDnsZone();
+  else if (act === 'delete-dns-zone') deleteDnsZone(btn.dataset.id);
+  else if (act === 'select-dns-zone') selectDnsZone(btn.dataset.id);
+  else if (act === 'submit-dns-record') submitDnsRecord();
+  else if (act === 'delete-dns-record') deleteDnsRecord(btn.dataset.zone, btn.dataset.id, btn.dataset.managed === '1');
+  else if (act === 'preview-zonefile') previewZonefile(btn.dataset.id, btn.dataset.domain);
+  else if (act === 'open-service-modal') openModal('service_create', { category: btn.dataset.category, tab: btn.dataset.tab });
+  else if (act === 'submit-service') submitService(btn.dataset.tab);
+  else if (act === 'inspect-service') openModal('service_inspect', { name: btn.dataset.name, config: btn.dataset.config });
+  else if (act === 'delete-service') deleteService(btn.dataset.id, btn.dataset.tab);
+  else if (act === 'submit-org') submitOrg();
+  else if (act === 'select-org') selectOrg(btn.dataset.id);
+  else if (act === 'submit-org-member') submitOrgMember();
+  else if (act === 'remove-org-member') removeOrgMember(btn.dataset.org, btn.dataset.uid);
 });
 
 document.addEventListener('change', (e) => {

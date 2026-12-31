@@ -1,0 +1,555 @@
+// Unified 3-tier PaaS Recipe Engine (`AtomicRule -> CompositeRule -> Recipe`) and
+// curated built-in catalog for Databases (MongoDB single & 3-node PSS replica set,
+// PostgreSQL, MariaDB), Cache & Events (Valkey single & cluster, Microsoft Garnet
+// single & cluster, NATS, LavinMQ), Object Storage (Garage S3 single & 3-node cluster),
+// and Managed Applications (Avant, Node.js, PHP/Laravel).
+
+import std.json
+import control.agent_client { is_valid_agent_segment }
+import control.crypto { ControlError, random_token_hex }
+import control.toml { TomlDoc, parse_toml }
+
+pub struct AtomicRule {
+  pub kind: String
+  pub target: String
+  pub detail: String
+  pub command: String
+}
+
+pub struct CompositeRule {
+  pub name: String
+  pub rules: Array(AtomicRule)
+}
+
+pub struct PlannedContainer {
+  pub name: String
+  pub role: String
+  pub node_index: Int
+  pub vcpus: Int
+  pub ram_mb: Int
+  pub disk_gb: Int
+  pub port: Int
+}
+
+pub struct PlannedProxy {
+  pub name: String
+  pub kind: String
+  pub visibility: String
+  pub listen_port: Int
+  pub target_port: Int
+}
+
+pub struct RecipePlan {
+  pub recipe_id: String
+  pub category: String
+  pub service_name: String
+  pub topology: String
+  pub containers: Array(PlannedContainer)
+  pub rules: Array(AtomicRule)
+  pub proxies: Array(PlannedProxy)
+  pub connection_summary: String
+}
+
+pub struct RecipeCatalogEntry {
+  pub id: String
+  pub name: String
+  pub category: String
+  pub topologies: Array(String)
+  pub default_vcpus: Int
+  pub default_ram_mb: Int
+  pub default_disk_gb: Int
+  pub default_port: Int
+  pub summary: String
+}
+
+pub fn builtin_recipes: Array(RecipeCatalogEntry) {
+  [
+    RecipeCatalogEntry {
+      id: "mongodb",
+      name: "MongoDB",
+      category: "database",
+      topologies: ["single", "cluster"],
+      default_vcpus: 2,
+      default_ram_mb: 2048,
+      default_disk_gb: 20,
+      default_port: 27017,
+      summary: "Document database (single-node SCRAM-SHA-256 or 3-node PSS Replica Set cluster with keyfile auth and automatic failover)"
+    },
+    RecipeCatalogEntry {
+      id: "postgresql",
+      name: "PostgreSQL",
+      category: "database",
+      topologies: ["single", "cluster"],
+      default_vcpus: 2,
+      default_ram_mb: 2048,
+      default_disk_gb: 20,
+      default_port: 5432,
+      summary: "Relational SQL database (single-node or primary + streaming replica)"
+    },
+    RecipeCatalogEntry {
+      id: "mariadb",
+      name: "MariaDB",
+      category: "database",
+      topologies: ["single"],
+      default_vcpus: 2,
+      default_ram_mb: 2048,
+      default_disk_gb: 20,
+      default_port: 3306,
+      summary: "MySQL-compatible relational database with InnoDB tuning"
+    },
+    RecipeCatalogEntry {
+      id: "valkey",
+      name: "Valkey",
+      category: "cache_events",
+      topologies: ["single", "cluster"],
+      default_vcpus: 1,
+      default_ram_mb: 1024,
+      default_disk_gb: 10,
+      default_port: 6379,
+      summary: "BSD-3-Clause Redis-compatible in-memory cache (single-node AOF or 6-node 3-primary/3-replica cluster)"
+    },
+    RecipeCatalogEntry {
+      id: "garnet",
+      name: "Microsoft Garnet",
+      category: "cache_events",
+      topologies: ["single", "cluster"],
+      default_vcpus: 2,
+      default_ram_mb: 2048,
+      default_disk_gb: 10,
+      default_port: 6379,
+      summary: "MIT-licensed high-throughput RESP cache-store by Microsoft Research (single-node or 6-node 3-primary/3-replica cluster)"
+    },
+    RecipeCatalogEntry {
+      id: "nats",
+      name: "NATS.io",
+      category: "cache_events",
+      topologies: ["single", "cluster"],
+      default_vcpus: 1,
+      default_ram_mb: 512,
+      default_disk_gb: 10,
+      default_port: 4222,
+      summary: "Lightweight messaging & JetStream event streaming (single-node or 3-node cluster)"
+    },
+    RecipeCatalogEntry {
+      id: "lavinmq",
+      name: "LavinMQ",
+      category: "cache_events",
+      topologies: ["single"],
+      default_vcpus: 1,
+      default_ram_mb: 512,
+      default_disk_gb: 10,
+      default_port: 5672,
+      summary: "High-throughput AMQP 0-9-1 / MQTT message broker"
+    },
+    RecipeCatalogEntry {
+      id: "garage",
+      name: "Garage S3",
+      category: "object_storage",
+      topologies: ["single", "cluster"],
+      default_vcpus: 1,
+      default_ram_mb: 1024,
+      default_disk_gb: 50,
+      default_port: 3900,
+      summary: "Lightweight geo-distributed S3-compatible object storage (single-node or 3-node replicated cluster)"
+    },
+    RecipeCatalogEntry {
+      id: "app-avant",
+      name: "Avant Web App",
+      category: "application",
+      topologies: ["single", "cluster"],
+      default_vcpus: 1,
+      default_ram_mb: 512,
+      default_disk_gb: 10,
+      default_port: 8080,
+      summary: "Native compiled Avant HTTP service with systemd supervision, HA Nginx proxy, and TLS"
+    },
+    RecipeCatalogEntry {
+      id: "app-nodejs",
+      name: "Node.js App",
+      category: "application",
+      topologies: ["single", "cluster"],
+      default_vcpus: 1,
+      default_ram_mb: 1024,
+      default_disk_gb: 10,
+      default_port: 3000,
+      summary: "Node.js LTS web application with systemd supervision, HA Nginx proxy, and TLS"
+    },
+    RecipeCatalogEntry {
+      id: "app-laravel",
+      name: "PHP / Laravel App",
+      category: "application",
+      topologies: ["single", "cluster"],
+      default_vcpus: 1,
+      default_ram_mb: 1024,
+      default_disk_gb: 15,
+      default_port: 8000,
+      summary: "PHP 8.4-FPM + Nginx + Composer managed Laravel stack with queue worker"
+    }
+  ]
+}
+
+pub fn find_builtin_recipe(id: String): RecipeCatalogEntry? {
+  for r in builtin_recipes() {
+    if r.id == id { return r }
+  }
+  nil
+}
+
+pub fn render_catalog_json: String {
+  parts: Array(String) = []
+  for r in builtin_recipes() {
+    b = json.Json.object()
+    b.set("id", r.id)
+    b.set("name", r.name)
+    b.set("category", r.category)
+    _ = b.key("topologies").arr()
+    for t in r.topologies { _ = b.add(t) }
+    _ = b.end()
+    b.set("default_vcpus", r.default_vcpus)
+    b.set("default_ram_mb", r.default_ram_mb)
+    b.set("default_disk_gb", r.default_disk_gb)
+    b.set("default_port", r.default_port)
+    b.set("summary", r.summary)
+    parts.push(b.end().to_s())
+  }
+  "[${parts.join(",")}]"
+}
+
+fn composite_base_apt(pkgs: String): CompositeRule {
+  CompositeRule {
+    name: "apt_base",
+    rules: [
+      AtomicRule { kind: "apt_install", target: "all", detail: "install ${pkgs}", command: "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ${pkgs}" }
+    ]
+  }
+}
+
+fn append_composite(dst: Array(AtomicRule), comp: CompositeRule) {
+  for r in comp.rules {
+    dst.push(r)
+  }
+}
+
+// Compiles a built-in recipe + topology + resource sizing into a concrete, deterministic
+// deployment plan (containers, atomic rules, private/public proxies, and connection info).
+pub fn plan_builtin_recipe(
+  recipe_id: String,
+  service_name: String,
+  topology: String = "single",
+  node_count: Int = 1,
+  vcpus: Int = 0,
+  ram_mb: Int = 0,
+  disk_gb: Int = 0
+): RecipePlan | ControlError {
+  sn = service_name.strip()
+  if !is_valid_agent_segment(sn) {
+    return ControlError.new_err("invalid service name '${sn}'")
+  }
+  entry = switch find_builtin_recipe(recipe_id) {
+    case e: RecipeCatalogEntry { e }
+    case nil { return ControlError.new_err("unknown recipe '${recipe_id}'") }
+  }
+  topo = if topology.strip().size > 0 { topology.strip() } else { "single" }
+  if !entry.topologies.has(topo) {
+    return ControlError.new_err("recipe '${recipe_id}' does not support topology '${topo}'")
+  }
+  nc = if node_count > 0 { node_count } else { 1 }
+  eff_cpu = if vcpus > 0 { vcpus } else { entry.default_vcpus }
+  eff_ram = if ram_mb > 0 { ram_mb } else { entry.default_ram_mb }
+  eff_disk = if disk_gb > 0 { disk_gb } else { entry.default_disk_gb }
+  if eff_cpu < 1 || eff_cpu > 256 {
+    return ControlError.new_err("vcpus must be between 1 and 256")
+  }
+  if eff_ram < 64 || eff_ram > 1048576 {
+    return ControlError.new_err("ram_mb must be between 64 and 1048576")
+  }
+  if eff_disk < 1 || eff_disk > 1048576 {
+    return ControlError.new_err("disk_gb must be between 1 and 1048576")
+  }
+
+  cts: Array(PlannedContainer) = []
+  rules: Array(AtomicRule) = []
+  proxies: Array(PlannedProxy) = []
+  conn = ""
+
+  if recipe_id == "mongodb" {
+    if topo == "cluster" {
+      // Canonical MongoDB production topology: 3-node PSS Replica Set (Primary + Secondary + Secondary)
+      // with 1024-bit shared keyfile (0400), SCRAM-SHA-256 auth, and majority write concern.
+      rs_name = "rs_${sn}"
+      for i in 0..3 {
+        role = if i == 0 { "primary" } else { "secondary" }
+        cts.push(PlannedContainer {
+          name: "${sn}-mongo-${i + 1}",
+          role: role,
+          node_index: i % nc,
+          vcpus: eff_cpu,
+          ram_mb: eff_ram,
+          disk_gb: eff_disk,
+          port: 27017
+        })
+      }
+      append_composite(rules, composite_base_apt("mongodb-org"))
+      rules.push(AtomicRule { kind: "write_file", target: "all", detail: "write 0400 replica set keyfile", command: "/etc/mongod-keyfile" })
+      rules.push(AtomicRule { kind: "write_file", target: "all", detail: "configure mongod.conf (replSetName=${rs_name}, bindIp=0.0.0.0, authorization=enabled)", command: "/etc/mongod.conf" })
+      rules.push(AtomicRule { kind: "systemd_enable", target: "all", detail: "enable and start mongod", command: "systemctl enable --now mongod" })
+      rules.push(AtomicRule { kind: "exec_cmd", target: "primary", detail: "initiate 3-node PSS replica set ${rs_name} with majority write concern", command: "mongosh --eval 'rs.initiate({_id:\"${rs_name}\",members:[{_id:0,host:\"${sn}-mongo-1:27017\"},{_id:1,host:\"${sn}-mongo-2:27017\"},{_id:2,host:\"${sn}-mongo-3:27017\"}]})'" })
+      proxies.push(PlannedProxy { name: "${sn}-mongo", kind: "tcp", visibility: "private", listen_port: 27017, target_port: 27017 })
+      conn = "mongodb://${sn}-mongo-1:27017,${sn}-mongo-2:27017,${sn}-mongo-3:27017/?replicaSet=${rs_name}&w=majority"
+    } else {
+      cts.push(PlannedContainer { name: "${sn}-mongo-1", role: "primary", node_index: 0, vcpus: eff_cpu, ram_mb: eff_ram, disk_gb: eff_disk, port: 27017 })
+      append_composite(rules, composite_base_apt("mongodb-org"))
+      rules.push(AtomicRule { kind: "write_file", target: "primary", detail: "configure standalone mongod.conf with SCRAM-SHA-256 auth", command: "/etc/mongod.conf" })
+      rules.push(AtomicRule { kind: "systemd_enable", target: "primary", detail: "enable and start mongod", command: "systemctl enable --now mongod" })
+      proxies.push(PlannedProxy { name: "${sn}-mongo", kind: "tcp", visibility: "private", listen_port: 27017, target_port: 27017 })
+      conn = "mongodb://${sn}-mongo-1:27017/"
+    }
+  } else if recipe_id == "valkey" {
+    if topo == "cluster" {
+      // Standard Valkey Cluster: 3 primaries + 3 replicas (6 nodes) with cluster bus 16379.
+      for i in 0..6 {
+        role = if i < 3 { "primary" } else { "replica" }
+        cts.push(PlannedContainer {
+          name: "${sn}-valkey-${i + 1}",
+          role: role,
+          node_index: i % nc,
+          vcpus: eff_cpu,
+          ram_mb: eff_ram,
+          disk_gb: eff_disk,
+          port: 6379
+        })
+      }
+      append_composite(rules, composite_base_apt("valkey"))
+      rules.push(AtomicRule { kind: "write_file", target: "all", detail: "configure valkey.conf (cluster-enabled yes, appendonly yes, requirepass)", command: "/etc/valkey/valkey.conf" })
+      rules.push(AtomicRule { kind: "systemd_enable", target: "all", detail: "enable and start valkey-server", command: "systemctl enable --now valkey-server" })
+      rules.push(AtomicRule { kind: "exec_cmd", target: "primary", detail: "bootstrap 3-primary / 3-replica Valkey cluster", command: "valkey-cli --cluster create --cluster-replicas 1 --cluster-yes" })
+      proxies.push(PlannedProxy { name: "${sn}-valkey", kind: "tcp", visibility: "private", listen_port: 6379, target_port: 6379 })
+      conn = "valkey://${sn}-valkey-1:6379,${sn}-valkey-2:6379,${sn}-valkey-3:6379 (cluster 3P/3R)"
+    } else {
+      cts.push(PlannedContainer { name: "${sn}-valkey-1", role: "primary", node_index: 0, vcpus: eff_cpu, ram_mb: eff_ram, disk_gb: eff_disk, port: 6379 })
+      append_composite(rules, composite_base_apt("valkey"))
+      rules.push(AtomicRule { kind: "write_file", target: "primary", detail: "configure valkey.conf (appendonly yes, requirepass)", command: "/etc/valkey/valkey.conf" })
+      rules.push(AtomicRule { kind: "systemd_enable", target: "primary", detail: "enable and start valkey-server", command: "systemctl enable --now valkey-server" })
+      proxies.push(PlannedProxy { name: "${sn}-valkey", kind: "tcp", visibility: "private", listen_port: 6379, target_port: 6379 })
+      conn = "valkey://${sn}-valkey-1:6379"
+    }
+  } else if recipe_id == "garnet" {
+    if topo == "cluster" {
+      // Microsoft Garnet Cluster: 3 primaries + 3 replicas (6 nodes) with --cluster and slot sharding.
+      for i in 0..6 {
+        role = if i < 3 { "primary" } else { "replica" }
+        cts.push(PlannedContainer {
+          name: "${sn}-garnet-${i + 1}",
+          role: role,
+          node_index: i % nc,
+          vcpus: eff_cpu,
+          ram_mb: eff_ram,
+          disk_gb: eff_disk,
+          port: 6379
+        })
+      }
+      append_composite(rules, composite_base_apt("ca-certificates curl libicu-dev"))
+      rules.push(AtomicRule { kind: "write_file", target: "all", detail: "configure garnet.conf (--cluster, --auth Password, --checkpointdir /var/lib/garnet)", command: "/etc/garnet/garnet.conf" })
+      rules.push(AtomicRule { kind: "systemd_enable", target: "all", detail: "enable and start garnet.service", command: "systemctl enable --now garnet" })
+      rules.push(AtomicRule { kind: "exec_cmd", target: "primary", detail: "assign 16384 hash slots across 3 Garnet primaries and attach 3 replicas", command: "garnet-cluster-init --primaries 3 --replicas 1" })
+      proxies.push(PlannedProxy { name: "${sn}-garnet", kind: "tcp", visibility: "private", listen_port: 6379, target_port: 6379 })
+      conn = "redis://${sn}-garnet-1:6379,${sn}-garnet-2:6379,${sn}-garnet-3:6379 (Garnet cluster 3P/3R)"
+    } else {
+      cts.push(PlannedContainer { name: "${sn}-garnet-1", role: "primary", node_index: 0, vcpus: eff_cpu, ram_mb: eff_ram, disk_gb: eff_disk, port: 6379 })
+      append_composite(rules, composite_base_apt("ca-certificates curl libicu-dev"))
+      rules.push(AtomicRule { kind: "write_file", target: "primary", detail: "configure garnet.conf (--auth Password, --aof)", command: "/etc/garnet/garnet.conf" })
+      rules.push(AtomicRule { kind: "systemd_enable", target: "primary", detail: "enable and start garnet.service", command: "systemctl enable --now garnet" })
+      proxies.push(PlannedProxy { name: "${sn}-garnet", kind: "tcp", visibility: "private", listen_port: 6379, target_port: 6379 })
+      conn = "redis://${sn}-garnet-1:6379 (Garnet standalone)"
+    }
+  } else if recipe_id == "garage" {
+    n_inst = if topo == "cluster" { 3 } else { 1 }
+    for i in 0..n_inst {
+      cts.push(PlannedContainer {
+        name: "${sn}-garage-${i + 1}",
+        role: if i == 0 { "primary" } else { "peer" },
+        node_index: i % nc,
+        vcpus: eff_cpu,
+        ram_mb: eff_ram,
+        disk_gb: eff_disk,
+        port: 3900
+      })
+    }
+    rules.push(AtomicRule { kind: "write_file", target: "all", detail: "configure garage.toml (rpc_secret, replication_factor=${if n_inst == 3 { 3 } else { 1 }})", command: "/etc/garage.toml" })
+    rules.push(AtomicRule { kind: "systemd_enable", target: "all", detail: "enable and start garage", command: "systemctl enable --now garage" })
+    rules.push(AtomicRule { kind: "exec_cmd", target: "primary", detail: "assign and apply Garage S3 cluster layout", command: "garage layout apply --version 1" })
+    proxies.push(PlannedProxy { name: "${sn}-s3", kind: "http", visibility: "public", listen_port: 80, target_port: 3900 })
+    conn = "s3://${sn}-garage-1:3900 (Garage ${topo})"
+  } else if recipe_id == "postgresql" {
+    n_inst = if topo == "cluster" { 2 } else { 1 }
+    for i in 0..n_inst {
+      cts.push(PlannedContainer {
+        name: "${sn}-pg-${i + 1}",
+        role: if i == 0 { "primary" } else { "replica" },
+        node_index: i % nc,
+        vcpus: eff_cpu,
+        ram_mb: eff_ram,
+        disk_gb: eff_disk,
+        port: 5432
+      })
+    }
+    append_composite(rules, composite_base_apt("postgresql"))
+    rules.push(AtomicRule { kind: "systemd_enable", target: "all", detail: "enable and start postgresql", command: "systemctl enable --now postgresql" })
+    proxies.push(PlannedProxy { name: "${sn}-pg", kind: "tcp", visibility: "private", listen_port: 5432, target_port: 5432 })
+    conn = "postgresql://${sn}-pg-1:5432/${sn}"
+  } else {
+    // Generic single/cluster service plan (mariadb, nats, lavinmq, app-avant, app-nodejs, app-laravel)
+    n_inst = if topo == "cluster" { if recipe_id == "nats" { 3 } else { 2 } } else { 1 }
+    for i in 0..n_inst {
+      cts.push(PlannedContainer {
+        name: "${sn}-${i + 1}",
+        role: if i == 0 { "primary" } else { "peer" },
+        node_index: i % nc,
+        vcpus: eff_cpu,
+        ram_mb: eff_ram,
+        disk_gb: eff_disk,
+        port: entry.default_port
+      })
+    }
+    rules.push(AtomicRule { kind: "systemd_enable", target: "all", detail: "provision and start ${entry.name}", command: "systemctl enable --now ${recipe_id}" })
+    pkind = if entry.category == "application" { "http" } else { "tcp" }
+    pvis = if entry.category == "application" { "public" } else { "private" }
+    pport = if entry.category == "application" { 80 } else { entry.default_port }
+    proxies.push(PlannedProxy { name: sn, kind: pkind, visibility: pvis, listen_port: pport, target_port: entry.default_port })
+    conn = "${recipe_id}://${sn}-1:${entry.default_port}"
+  }
+
+  RecipePlan {
+    recipe_id: recipe_id,
+    category: entry.category,
+    service_name: sn,
+    topology: topo,
+    containers: cts,
+    rules: rules,
+    proxies: proxies,
+    connection_summary: conn
+  }
+}
+
+// Parses a custom declarative TOML recipe manifest into a RecipePlan.
+pub fn parse_custom_recipe_toml(toml_src: String, node_count: Int = 1): RecipePlan | ControlError {
+  doc = parse_toml(toml_src)?
+  rid = (doc.str("recipe", "id") ?? "").strip()
+  cat = (doc.str("recipe", "category") ?? "application").strip()
+  sn = (doc.str("recipe", "name") ?? "").strip()
+  topo = (doc.str("recipe", "topology") ?? "single").strip()
+  if !is_valid_agent_segment(rid) || !is_valid_agent_segment(sn) {
+    return ControlError.new_err("TOML [recipe] requires valid id and name")
+  }
+  if cat != "application" && cat != "database" && cat != "cache_events" && cat != "object_storage" {
+    return ControlError.new_err("invalid recipe category '${cat}'")
+  }
+  if topo != "single" && topo != "cluster" {
+    return ControlError.new_err("invalid recipe topology '${topo}' (must be 'single' or 'cluster')")
+  }
+  port = doc.int("recipe", "port") ?? 8080
+  if port < 1 || port > 65535 {
+    return ControlError.new_err("recipe.port must be between 1 and 65535")
+  }
+  vcpus = doc.int("resources", "vcpus") ?? 1
+  ram_mb = doc.int("resources", "ram_mb") ?? 512
+  disk_gb = doc.int("resources", "disk_gb") ?? 10
+  replicas = doc.int("resources", "replicas") ?? 1
+  if vcpus < 1 || vcpus > 256 {
+    return ControlError.new_err("resources.vcpus must be between 1 and 256")
+  }
+  if ram_mb < 64 || ram_mb > 1048576 {
+    return ControlError.new_err("resources.ram_mb must be between 64 and 1048576")
+  }
+  if disk_gb < 1 || disk_gb > 1048576 {
+    return ControlError.new_err("resources.disk_gb must be between 1 and 1048576")
+  }
+  if replicas < 1 || replicas > 16 {
+    return ControlError.new_err("resources.replicas must be between 1 and 16")
+  }
+  nc = if node_count > 0 { node_count } else { 1 }
+
+  cts: Array(PlannedContainer) = []
+  for i in 0..replicas {
+    cts.push(PlannedContainer {
+      name: "${sn}-${i + 1}",
+      role: if i == 0 { "primary" } else { "replica" },
+      node_index: i % nc,
+      vcpus: vcpus,
+      ram_mb: ram_mb,
+      disk_gb: disk_gb,
+      port: port
+    })
+  }
+  rules: Array(AtomicRule) = []
+  for rt in doc.tables("rule") {
+    rk = (rt.get("kind") ?? "").strip()
+    if rk != "apt_install" && rk != "write_file" && rk != "systemd_enable" && rk != "exec_cmd" {
+      return ControlError.new_err("invalid [[rule]] kind '${rk}' (must be apt_install, write_file, systemd_enable, or exec_cmd)")
+    }
+    rules.push(AtomicRule {
+      kind: rk,
+      target: (rt.get("target") ?? "all").strip(),
+      detail: (rt.get("detail") ?? rk).strip(),
+      command: (rt.get("command") ?? "").strip()
+    })
+  }
+  proxies: Array(PlannedProxy) = []
+  pkind = if cat == "application" { "http" } else { "tcp" }
+  pvis = if cat == "application" { "public" } else { "private" }
+  proxies.push(PlannedProxy { name: sn, kind: pkind, visibility: pvis, listen_port: if pkind == "http" { 80 } else { port }, target_port: port })
+  RecipePlan {
+    recipe_id: rid,
+    category: cat,
+    service_name: sn,
+    topology: topo,
+    containers: cts,
+    rules: rules,
+    proxies: proxies,
+    connection_summary: "${rid}://${sn}-1:${port}"
+  }
+}
+
+pub fn render_recipe_plan_json(plan: RecipePlan): String {
+  b = json.Json.object()
+  b.set("recipe_id", plan.recipe_id)
+  b.set("category", plan.category)
+  b.set("service_name", plan.service_name)
+  b.set("topology", plan.topology)
+  b.set("connection_summary", plan.connection_summary)
+  _ = b.key("containers").arr()
+  for c in plan.containers {
+    _ = b.obj()
+    b.set("name", c.name)
+    b.set("role", c.role)
+    b.set("node_index", c.node_index)
+    b.set("vcpus", c.vcpus)
+    b.set("ram_mb", c.ram_mb)
+    b.set("disk_gb", c.disk_gb)
+    b.set("port", c.port)
+    _ = b.end()
+  }
+  _ = b.end()
+  _ = b.key("rules").arr()
+  for r in plan.rules {
+    _ = b.obj()
+    b.set("kind", r.kind)
+    b.set("target", r.target)
+    b.set("detail", r.detail)
+    b.set("command", r.command)
+    _ = b.end()
+  }
+  _ = b.end()
+  _ = b.key("proxies").arr()
+  for p in plan.proxies {
+    _ = b.obj()
+    b.set("name", p.name)
+    b.set("kind", p.kind)
+    b.set("visibility", p.visibility)
+    b.set("listen_port", p.listen_port)
+    b.set("target_port", p.target_port)
+    _ = b.end()
+  }
+  _ = b.end()
+  b.end().to_s()
+}
