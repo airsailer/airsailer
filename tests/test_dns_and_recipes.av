@@ -310,6 +310,31 @@ fn test_dns_nsd_and_services_api {
   assert_true(api.handle(http.Request.build("POST", "/api/v1/dns/zones/${zid}/verify", [
     http.Header { name: "Authorization", value: "Bearer ${tok}" }
   ], "{\"force\":true}".bytes)).status == 200, "admin can verify DNS zone")
+
+  // Cross-tenant DNS takeover protection: a second user claiming an already-active domain
+  // with only 2 configured nameservers is rejected (409), and when a 3rd NS exists receives
+  // a strictly distinct NS pair; update_dns_zone_status also blocks same-NS superseding.
+  eve = switch cdb.create_user("eve@example.com", "EvePass123!", "user") {
+    case u: UserRow { u }
+    case ControlError { return }
+  }
+  eve_tok = switch cdb.create_session(eve.id, true) {
+    case t: String { t }
+    case ControlError { "" }
+  }
+  // With only 2 nameservers (mountain, flowers), no alternate NS pair exists -> 409
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/dns/zones", [
+    http.Header { name: "Authorization", value: "Bearer ${eve_tok}" }
+  ], "{\"domain\":\"airsailer.example\",\"provider\":\"nsd\"}".bytes)).status == 409, "cross-tenant DNS claim rejected 409 when no alternate NS pair exists")
+  // Add a 3rd nameserver (river) -> Eve gets a strictly distinct NS pair, never the active owner's pair
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/admin/dns-service/nameservers", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"label\":\"river\",\"public_ip\":\"147.135.39.205\"}".bytes)).status == 201, "admin adds 3rd nameserver river")
+  r_eve_z = api.handle(http.Request.build("POST", "/api/v1/dns/zones", [
+    http.Header { name: "Authorization", value: "Bearer ${eve_tok}" }
+  ], "{\"domain\":\"airsailer.example\",\"provider\":\"nsd\"}".bytes))
+  eve_body = r_eve_z.body_text() ?? ""
+  assert_true(r_eve_z.status == 201 && eve_body.contains("pending_verification") && eve_body.contains("river.ns.airsailer.io"), "cross-tenant DNS claim receives strictly distinct NS pair in pending_verification")
 }
 
 fn main {

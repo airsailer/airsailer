@@ -507,7 +507,9 @@ pub class ControlDb {
     self.exec_sql("CREATE TABLE IF NOT EXISTS dns_zones (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, domain TEXT NOT NULL, provider TEXT NOT NULL DEFAULT 'nsd' CHECK(provider IN ('nsd', 'cloudflare')), serial INTEGER NOT NULL DEFAULT 1, status TEXT NOT NULL DEFAULT 'active', assigned_ns_json TEXT NOT NULL DEFAULT '[]', created_at INTEGER NOT NULL, UNIQUE(project_id, domain));")?
     _ = self.exec_sql("ALTER TABLE dns_zones ADD COLUMN status TEXT NOT NULL DEFAULT 'active';")
     _ = self.exec_sql("ALTER TABLE dns_zones ADD COLUMN assigned_ns_json TEXT NOT NULL DEFAULT '[]';")
-    _ = self.exec_sql("CREATE UNIQUE INDEX IF NOT EXISTS idx_dns_zones_active_domain ON dns_zones(domain) WHERE status = 'active';")
+    // Deduplicate any pre-existing active rows per domain before enforcing the partial unique index.
+    self.exec_sql("UPDATE dns_zones SET status = 'superseded' WHERE status = 'active' AND rowid NOT IN (SELECT MIN(rowid) FROM dns_zones WHERE status = 'active' GROUP BY domain);")?
+    self.exec_sql("CREATE UNIQUE INDEX IF NOT EXISTS idx_dns_zones_active_domain ON dns_zones(domain) WHERE status = 'active';")?
 
     self.exec_sql("CREATE TABLE IF NOT EXISTS dns_nameservers (id TEXT PRIMARY KEY, node_id TEXT NOT NULL DEFAULT '', label TEXT NOT NULL, fqdn TEXT NOT NULL UNIQUE, public_ip TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL);")?
 
@@ -3178,13 +3180,13 @@ pub class ControlDb {
     DnsZoneRow { id: zid, project_id: project_id, domain: d, provider: provider, serial: 1, status: status, assigned_ns_json: assigned_ns_json, created_at: ts }
   }
 
-  pub fn update_dns_zone_status(zone_id: String, status: String): Bool | ControlError {
+  pub fn update_dns_zone_status(zone_id: String, status: String, allow_same_ns_override: Bool = false): Bool | ControlError {
     self.exec_sql("BEGIN IMMEDIATE;")?
     committed = false
     defer {
       if !committed { _ = self.exec_sql("ROLLBACK;") }
     }
-    st_chk = self.prep("SELECT domain FROM dns_zones WHERE id = ?1")?
+    st_chk = self.prep("SELECT domain, assigned_ns_json FROM dns_zones WHERE id = ?1")?
     defer { _ = st_chk.close() }
     bind_t(st_chk, 1, zone_id)?
     if !step_checked(st_chk)? {
@@ -3193,8 +3195,20 @@ pub class ControlDb {
       return false
     }
     dom = st_chk.col_text(0)
+    my_ns = st_chk.col_text(1)
     if status == "active" {
-      // Demote any previous active owner of this domain before activating the newly verified owner.
+      // Defense in depth: never allow superseding an active zone with an identical
+      // nameserver pair (prevents cross-tenant DNS takeover via shared NS delegation).
+      st_act = self.prep("SELECT id, assigned_ns_json FROM dns_zones WHERE domain = ?1 AND status = 'active' AND id != ?2 LIMIT 1")?
+      defer { _ = st_act.close() }
+      bind_t(st_act, 1, dom)?
+      bind_t(st_act, 2, zone_id)?
+      if step_checked(st_act)? {
+        active_ns = st_act.col_text(1)
+        if !allow_same_ns_override && (active_ns == my_ns || my_ns.size == 0 || my_ns == "[]") {
+          return ControlError.new_err("cannot supersede active zone '${dom}' using identical nameserver assignment")
+        }
+      }
       st_dem = self.prep("UPDATE dns_zones SET status = 'superseded' WHERE domain = ?1 AND status = 'active' AND id != ?2")?
       defer { _ = st_dem.close() }
       bind_t(st_dem, 1, dom)?
@@ -3209,6 +3223,33 @@ pub class ControlDb {
     self.exec_sql("COMMIT;")?
     committed = true
     true
+  }
+
+  pub fn get_active_dns_zone_by_domain(domain: String): DnsZoneRow? | ControlError {
+    st = self.prep("SELECT id, project_id, domain, provider, serial, status, assigned_ns_json, created_at FROM dns_zones WHERE domain = ?1 AND status = 'active' LIMIT 1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, domain.strip().to_lower())?
+    if step_checked(st)? {
+      return DnsZoneRow {
+        id: st.col_text(0),
+        project_id: st.col_text(1),
+        domain: st.col_text(2),
+        provider: st.col_text(3),
+        serial: st.col_int(4),
+        status: st.col_text(5),
+        assigned_ns_json: st.col_text(6),
+        created_at: st.col_int(7)
+      }
+    }
+    nil
+  }
+
+  pub fn is_cluster_enabled(cluster_id: String): Bool | ControlError {
+    st = self.prep("SELECT enabled FROM clusters WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, cluster_id)?
+    if step_checked(st)? { return st.col_int(0) == 1 }
+    false
   }
 
   pub fn create_dns_records_batch(

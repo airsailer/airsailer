@@ -55,7 +55,7 @@ import control.db {
   SupportTicketRow,
   UserRow
 }
-import control.scheduler { SchedulerNode, select_placement_nodes }
+import control.scheduler { SchedulerNode, node_has_storage_tier, select_placement_nodes }
 import control.dns_nsd {
   ParsedBindRecord,
   parse_bind_zonefile_records,
@@ -1084,12 +1084,25 @@ pub class ControlApi {
     if node.status == "revoked" || is_node_revoked(cdb, node.id) {
       return err_resp(403, "node '${node.name}' certificate has been revoked")
     }
+    if node.status != "online" {
+      return err_resp(409, "node '${node.name}' is not online (status='${node.status}')")
+    }
     node_meta = switch cdb.get_node_cluster_and_cordon(node.id) {
       case m: Array(String) { m }
       case err: ControlError { return err_resp(500, err.message()) }
     }
     if node_meta[1] == "1" {
       return err_resp(409, "node '${node.name}' is cordoned for maintenance")
+    }
+    cls_ok = switch cdb.is_cluster_enabled(node_meta[0]) {
+      case b: Bool { b }
+      case ControlError { false }
+    }
+    if !cls_ok {
+      return err_resp(409, "region '${node_meta[0]}' is disabled")
+    }
+    if !node_has_storage_tier(node_meta[2], storage_tier) {
+      return err_resp(409, "node '${node.name}' does not support '${storage_tier}' storage tier")
     }
     if cluster_id.size > 0 && node_meta[0] != cluster_id {
       return err_resp(400, "node '${node.name}' does not belong to region '${cluster_id}'")
@@ -2917,10 +2930,58 @@ pub class ControlApi {
         empty
       }
     }
-    ns_a = if ns_list.size >= 1 { ns_list[0].fqdn } else { "mountain.${base_ns}" }
-    ns_b = if ns_list.size >= 2 { ns_list[1].fqdn } else { "flowers.${base_ns}" }
-    assigned_json = "[\"${ns_a}\",\"${ns_b}\"]"
-    init_status = if is_admin(sess) && (doc.bool("skip_verification") ?? false) { "active" } else { "pending_verification" }
+    pool: Array(String) = []
+    for nsr in ns_list { pool.push(nsr.fqdn) }
+    if pool.size == 0 {
+      pool.push("mountain.${base_ns}")
+      pool.push("flowers.${base_ns}")
+      pool.push("river.${base_ns}")
+      pool.push("cedar.${base_ns}")
+    }
+    active_existing = switch cdb.get_active_dns_zone_by_domain(domain) {
+      case az: DnsZoneRow { az }
+      case nil { nil }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    assigned_json = ""
+    if az = active_existing {
+      if az.project_id == pid {
+        return err_resp(400, "DNS zone '${domain}' already exists in this project")
+      }
+      // Select a strictly distinct NS pair from the active owner's pair (order-independent)
+      // so the claimant must prove real registrar control before taking over the domain.
+      active_set: Array(String) = []
+      if adoc = json.Json.parse(az.assigned_ns_json) {
+        if aarr = adoc.arr() {
+          for it in aarr {
+            if s = it.str() { active_set.push(s.strip().to_lower()) }
+          }
+        }
+      }
+      found = ""
+      for i in 0..pool.size {
+        for j in (i + 1)..pool.size {
+          pa = pool[i].strip().to_lower()
+          pb = pool[j].strip().to_lower()
+          same_as_active = active_set.has(pa) && active_set.has(pb)
+          if !same_as_active {
+            found = "[\"${pa}\",\"${pb}\"]"
+            break
+          }
+        }
+        if found.size > 0 { break }
+      }
+      if found.size == 0 {
+        return err_resp(409, "domain '${domain}' is already active in another account and no alternate nameserver pair is available")
+      }
+      assigned_json = found
+    } else {
+      ns_a = if pool.size >= 1 { pool[0] } else { "mountain.${base_ns}" }
+      ns_b = if pool.size >= 2 { pool[1] } else { "flowers.${base_ns}" }
+      assigned_json = "[\"${ns_a}\",\"${ns_b}\"]"
+    }
+    has_active = if _ = active_existing { true } else { false }
+    init_status = if is_admin(sess) && (doc.bool("skip_verification") ?? false) && !has_active { "active" } else { "pending_verification" }
     z = switch cdb.create_dns_zone(pid, domain, provider, init_status, assigned_json) {
       case row: DnsZoneRow { row }
       case err: ControlError { return err_resp(400, err.message()) }
@@ -3090,9 +3151,9 @@ pub class ControlApi {
         return err_resp(409, "NS records for '${z.domain}' do not yet match assigned nameservers ${z.assigned_ns_json}")
       }
     }
-    _ = switch cdb.update_dns_zone_status(z.id, "active") {
+    _ = switch cdb.update_dns_zone_status(z.id, "active", force_admin) {
       case ok: Bool { ok }
-      case err: ControlError { return err_resp(500, err.message()) }
+      case err: ControlError { return err_resp(409, err.message()) }
     }
     _ = cdb.record_audit(sess.user_id, "dns.zone_verify", "${z.id}:${z.domain}")
     ok_json("{\"verified\":true,\"status\":\"active\"}")
