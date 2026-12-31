@@ -201,6 +201,19 @@ pub class ControlApi {
       _ = cdb.delete_session(raw_token)
       return ok_json("{\"ok\":true}")
     }
+    // Enforce Tether-only privileged access on EVERY authenticated request (not only login)
+    // so pre-existing bootstrap sessions, newly-promoted staff sessions, or replayed Tether
+    // bearer tokens cannot bypass Tether enrollment or device revocation on the public HTTP listener.
+    switch check_tether_transport_policy(cdb, sess.user_id, sess.role, via_tether) {
+      case Bool { }
+      case err: ControlError {
+        msg = err.message()
+        if msg.starts_with("forbidden: ") {
+          return err_resp(403, msg.slice(11, msg.size))
+        }
+        return err_resp(500, msg)
+      }
+    }
     if method == "POST" && path == "/api/v1/auth/totp/verify" {
       return self.handle_totp_verify(cdb, sess, raw_token, body)
     }
@@ -633,25 +646,15 @@ pub class ControlApi {
         return err_resp(401, msg)
       }
     }
-    // Privileged accounts (super_admin, admin, or staff-permissioned users) must log in
-    // via airsailer-tether once at least one Tether device is enrolled. Before any Tether
-    // device exists (bootstrap mode), only super_admin may log in on the direct Web UI.
-    staff_csv = switch cdb.get_staff_permissions(user.id) {
-      case s: String { s.strip() }
-      case ControlError { "" }
-    }
-    is_priv = user.role == "super_admin" || user.role == "admin" || staff_csv.size > 0
-    bootstrap_warning = false
-    if is_priv && !via_tether {
-      active_tethers = switch cdb.count_active_tether_devices() {
-        case c: Int { c }
-        case err: ControlError { return err_resp(500, err.message()) }
-      }
-      if active_tethers == 0 && user.role == "super_admin" {
-        bootstrap_warning = true
-      } else {
-        _ = cdb.record_audit(user.id, "auth.login_blocked_public", user.email)
-        return err_resp(403, "privileged login requires airsailer-tether")
+    bootstrap_warning = switch check_tether_transport_policy(cdb, user.id, user.role, via_tether) {
+      case bw: Bool { bw }
+      case err: ControlError {
+        msg = err.message()
+        if msg.starts_with("forbidden: ") {
+          _ = cdb.record_audit(user.id, "auth.login_blocked_public", user.email)
+          return err_resp(403, msg.slice(11, msg.size))
+        }
+        return err_resp(500, msg)
       }
     }
     // 12 hours by default; 30 days when remember_me is explicitly enabled.
@@ -1543,7 +1546,10 @@ pub class ControlApi {
       ct.ram_mb,
       ct.disk_gb,
       "",
-      init_state
+      init_state,
+      "ssd",
+      "",
+      false
     ) {
       case cid: String { cid }
       case err: ControlError {
@@ -3745,6 +3751,22 @@ fn percent_encode(s: String): String {
 
 fn is_disallowed_tenant_backend_ip(ip: String): Bool {
   is_disallowed_tenant_ip(ip)
+}
+
+// Fail-closed Tether transport policy shared by login and every authenticated request.
+// Returns `true` when super_admin is operating in zero-Tether bootstrap mode on !via_tether,
+// `false` when permitted normally, or a `forbidden:` / internal ControlError.
+fn check_tether_transport_policy(cdb: ControlDb, user_id: String, role: String, via_tether: Bool): Bool | ControlError {
+  if via_tether { return false }
+  raw_staff = cdb.get_staff_permissions(user_id)?
+  staff_csv = raw_staff.strip()
+  is_priv = role == "super_admin" || role == "admin" || staff_csv.size > 0
+  if !is_priv { return false }
+  active_tethers = cdb.count_active_tether_devices()?
+  if active_tethers == 0 && role == "super_admin" {
+    return true
+  }
+  ControlError.new_err("forbidden: privileged access requires airsailer-tether")
 }
 
 fn ok_json(body: String): http.Response {

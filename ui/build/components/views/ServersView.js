@@ -179,7 +179,7 @@ export default function ServersView($$anchor, $$props) {
 		e.preventDefault();
 
 		try {
-			await api('POST', `/api/v1/containers/${encodeURIComponent($.get(cloneTarget).id)}/clone`, { new_name: $.get(cloneName).trim() });
+			await api('POST', `/api/v1/containers/${encodeURIComponent($.get(cloneTarget).id)}/clone`, { target_name: $.get(cloneName).trim() });
 			notify(`Cloned '${$.get(cloneTarget).name}' to '${$.get(cloneName)}'`);
 			$.set(cloneTarget, null);
 			await loadTab('computing');

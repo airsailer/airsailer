@@ -327,17 +327,17 @@ fn main {
       defer db3.close()
       if u_adm = db3.create_user("adm2@example.com", "AdminPass123!", "admin") {
         if adm_tok = db3.create_session(u_adm.id, true) {
-          t.check_eq(api.handle(make_req("POST", "/api/v1/containers", "{\"node_id\":\"${nid}\",\"name\":\"bad-tpl\",\"template\":\"../../etc\"}", adm_tok)).status, 400, "control rejects traversal template 400")
-          t.check_eq(api.handle(make_req("POST", "/api/v1/containers", "{\"node_id\":\"${nid}\",\"name\":\"bad-rel\",\"template\":\"debian\",\"distro_release\":\"-flag\"}", adm_tok)).status, 400, "control rejects flag distro_release 400")
+          t.check_eq(api.handle(make_req("POST", "/api/v1/containers", "{\"node_id\":\"${nid}\",\"name\":\"bad-tpl\",\"template\":\"../../etc\"}", adm_tok), true).status, 400, "control rejects traversal template 400")
+          t.check_eq(api.handle(make_req("POST", "/api/v1/containers", "{\"node_id\":\"${nid}\",\"name\":\"bad-rel\",\"template\":\"debian\",\"distro_release\":\"-flag\"}", adm_tok), true).status, 400, "control rejects flag distro_release 400")
           // Proxy input validation: empty backends, empty HTTP domains, bad HTTP domain, out-of-range TCP port
-          t.check_eq(api.handle(make_req("POST", "/api/v1/proxies", "{\"name\":\"p-nob\",\"kind\":\"http\",\"domains_json\":\"[\\\"ok.example.com\\\"]\",\"backends_json\":\"[]\"}", adm_tok)).status, 400, "proxy with empty backends rejected 400")
-          t.check_eq(api.handle(make_req("POST", "/api/v1/proxies", "{\"name\":\"p-nod\",\"kind\":\"http\",\"domains_json\":\"[]\",\"backends_json\":\"[{\\\"node_id\\\":\\\"n1\\\",\\\"ip\\\":\\\"10.0.0.10\\\",\\\"port\\\":80}]\"}", adm_tok)).status, 400, "HTTP proxy with empty domains rejected 400")
-          t.check_eq(api.handle(make_req("POST", "/api/v1/proxies", "{\"name\":\"p-badd\",\"kind\":\"http\",\"domains_json\":\"[\\\"bad domain!\\\"]\",\"backends_json\":\"[{\\\"node_id\\\":\\\"n1\\\",\\\"ip\\\":\\\"10.0.0.10\\\",\\\"port\\\":80}]\"}", adm_tok)).status, 400, "HTTP proxy with invalid domain rejected 400")
-          t.check_eq(api.handle(make_req("POST", "/api/v1/proxies", "{\"name\":\"p-badp\",\"kind\":\"tcp\",\"listen_port\":70000,\"backends_json\":\"[{\\\"node_id\\\":\\\"n1\\\",\\\"ip\\\":\\\"10.0.0.10\\\",\\\"port\\\":80}]\"}", adm_tok)).status, 400, "TCP proxy with port > 65535 rejected 400")
+          t.check_eq(api.handle(make_req("POST", "/api/v1/proxies", "{\"name\":\"p-nob\",\"kind\":\"http\",\"domains_json\":\"[\\\"ok.example.com\\\"]\",\"backends_json\":\"[]\"}", adm_tok), true).status, 400, "proxy with empty backends rejected 400")
+          t.check_eq(api.handle(make_req("POST", "/api/v1/proxies", "{\"name\":\"p-nod\",\"kind\":\"http\",\"domains_json\":\"[]\",\"backends_json\":\"[{\\\"node_id\\\":\\\"n1\\\",\\\"ip\\\":\\\"10.0.0.10\\\",\\\"port\\\":80}]\"}", adm_tok), true).status, 400, "HTTP proxy with empty domains rejected 400")
+          t.check_eq(api.handle(make_req("POST", "/api/v1/proxies", "{\"name\":\"p-badd\",\"kind\":\"http\",\"domains_json\":\"[\\\"bad domain!\\\"]\",\"backends_json\":\"[{\\\"node_id\\\":\\\"n1\\\",\\\"ip\\\":\\\"10.0.0.10\\\",\\\"port\\\":80}]\"}", adm_tok), true).status, 400, "HTTP proxy with invalid domain rejected 400")
+          t.check_eq(api.handle(make_req("POST", "/api/v1/proxies", "{\"name\":\"p-badp\",\"kind\":\"tcp\",\"listen_port\":70000,\"backends_json\":\"[{\\\"node_id\\\":\\\"n1\\\",\\\"ip\\\":\\\"10.0.0.10\\\",\\\"port\\\":80}]\"}", adm_tok), true).status, 400, "TCP proxy with port > 65535 rejected 400")
           // Node registration validation
-          t.check_eq(api.handle(make_req("POST", "/api/v1/nodes", "{\"name\":\"\",\"private_ip\":\"10.10.0.2\"}", adm_tok)).status, 400, "empty node name rejected 400")
-          t.check_eq(api.handle(make_req("POST", "/api/v1/nodes", "{\"name\":\"n-badip\",\"private_ip\":\"not-an-ip\"}", adm_tok)).status, 400, "invalid node private_ip rejected 400")
-          t.check_eq(api.handle(make_req("POST", "/api/v1/nodes", "{\"name\":\"n-badcidr\",\"private_ip\":\"10.10.0.2\",\"container_subnet\":\"bad-cidr\"}", adm_tok)).status, 400, "invalid node container_subnet rejected 400")
+          t.check_eq(api.handle(make_req("POST", "/api/v1/nodes", "{\"name\":\"\",\"private_ip\":\"10.10.0.2\"}", adm_tok), true).status, 400, "empty node name rejected 400")
+          t.check_eq(api.handle(make_req("POST", "/api/v1/nodes", "{\"name\":\"n-badip\",\"private_ip\":\"not-an-ip\"}", adm_tok), true).status, 400, "invalid node private_ip rejected 400")
+          t.check_eq(api.handle(make_req("POST", "/api/v1/nodes", "{\"name\":\"n-badcidr\",\"private_ip\":\"10.10.0.2\",\"container_subnet\":\"bad-cidr\"}", adm_tok), true).status, 400, "invalid node container_subnet rejected 400")
           // Atomic consume_totp_and_rotate_session aborts cleanly on revoked session without enabling TOTP
           switch db3.consume_totp_and_rotate_session("nonexistent-session-token-1234567890", u_adm.id, 999999) {
             case ControlError { t.check(true, "atomic TOTP consume rejects revoked session") }
@@ -363,7 +363,7 @@ fn main {
                   case ControlError { true }
                 }
                 t.check(!owns_cr, "CREATING container IP is not eligible for proxy binding")
-                t.check_eq(api.handle(make_req("POST", "/api/v1/containers/${cr_id}/start", "", adm_tok)).status, 409, "lifecycle action on CREATING container returns 409")
+                t.check_eq(api.handle(make_req("POST", "/api/v1/containers/${cr_id}/start", "", adm_tok), true).status, 409, "lifecycle action on CREATING container returns 409")
                 switch db3.begin_delete_container(cr_id) {
                   case ControlError { t.check(true, "begin_delete_container rejects CREATING container") }
                   case String { t.fail("must reject deleting CREATING container") }

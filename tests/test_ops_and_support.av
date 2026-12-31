@@ -8,7 +8,7 @@ import std.time
 import control.agent_client { AgentClient, AgentHttpReply }
 import control.api { ControlApi }
 import control.crypto { ControlError, derive_master_key, random_token_hex }
-import control.db { ControlDb, NodeRow, ProjectRow, ServerMonitorRow, UserRow }
+import control.db { ControlDb, NodeRow, ProjectRow, ServerMonitorRow, SessionRow, UserRow }
 import control.join_firewall { JoinFirewall, NftExecResult }
 import control.join_service { JoinService }
 import control.ops_engine {
@@ -138,14 +138,14 @@ fn test_smtp_reset_support_notifications_and_monitor_api {
   tid = switch json.Json.parse(r_tk.body_text() ?? "") { case v: json.Json { v.str("id") ?? "" } case json.JsonError { "" } }
   r_q = api.handle(http.Request.build("GET", "/api/v1/support/tickets?view=unassigned", [
     http.Header { name: "Authorization", value: "Bearer ${staff_tok}" }
-  ]))
+  ]), true)
   assert_true(r_q.status == 200 && (r_q.body_text() ?? "").contains(tid), "staff sees ticket in unassigned queue")
   assert_true(api.handle(http.Request.build("POST", "/api/v1/support/tickets/${tid}/action", [
     http.Header { name: "Authorization", value: "Bearer ${staff_tok}" }
-  ], "{\"action\":\"take\"}".bytes)).status == 200, "staff takes support ticket")
+  ], "{\"action\":\"take\"}".bytes), true).status == 200, "staff takes support ticket")
   assert_true(api.handle(http.Request.build("POST", "/api/v1/support/tickets/${tid}/messages", [
     http.Header { name: "Authorization", value: "Bearer ${staff_tok}" }
-  ], "{\"message\":\"Looking into it now!\"}".bytes)).status == 201, "staff replies to support ticket")
+  ], "{\"message\":\"Looking into it now!\"}".bytes), true).status == 201, "staff replies to support ticket")
   r_ntf = api.handle(http.Request.build("GET", "/api/v1/notifications", [
     http.Header { name: "Authorization", value: "Bearer ${alice_tok}" }
   ]))
@@ -155,7 +155,7 @@ fn test_smtp_reset_support_notifications_and_monitor_api {
   ])).status == 200, "customer marks notifications read")
   assert_true(api.handle(http.Request.build("POST", "/api/v1/support/tickets/${tid}/action", [
     http.Header { name: "Authorization", value: "Bearer ${staff_tok}" }
-  ], "{\"action\":\"close\"}".bytes)).status == 200, "staff closes support ticket")
+  ], "{\"action\":\"close\"}".bytes), true).status == 200, "staff closes support ticket")
 
   // Server monitor lifecycle coupling (manual stop pauses, manual start resumes with grace)
   n1 = switch cdb.register_node("mon-node", "10.99.0.10", "198.51.100.10", "https://10.99.0.10:9443", "10.100.10.0/24") {
@@ -255,11 +255,46 @@ fn test_smtp_reset_support_notifications_and_monitor_api {
   // With 0 active tether devices, staff is still blocked on public Web UI (only super_admin gets bootstrap).
   assert_true(api.handle(http.Request.build("POST", "/api/v1/auth/login", [], "{\"email\":\"helper@example.com\",\"password\":\"HelperPass123!\"}".bytes), false).status == 403, "staff login blocked on public Web UI even in bootstrap mode")
   assert_true(api.handle(http.Request.build("POST", "/api/v1/auth/login", [], "{\"email\":\"helper@example.com\",\"password\":\"HelperPass123!\"}".bytes), true).status == 200, "staff login allowed via airsailer-tether")
-  // Once a Tether device is enrolled, super_admin is also blocked on public Web UI and allowed via Tether.
+  // Once a Tether device is enrolled, super_admin is also blocked on public Web UI and allowed via Tether,
+  // AND pre-existing / replayed privileged sessions are immediately rejected on !via_tether (while logout still works).
   _ = cdb.create_tether_device("tdv_test1", "ws-1", "deadbeef", "CERT", "secret-123", "cli-root", time.now().unix_ms() + 86400000)
   assert_true(api.handle(http.Request.build("POST", "/api/v1/auth/login", [], "{\"email\":\"admin@airsailer.io\",\"password\":\"BossPass123!\"}".bytes), false).status == 403, "super_admin login blocked on public Web UI once a Tether device is enrolled")
-  assert_true(api.handle(http.Request.build("POST", "/api/v1/auth/login", [], "{\"email\":\"admin@airsailer.io\",\"password\":\"BossPass123!\"}".bytes), true).status == 200, "super_admin login succeeds via airsailer-tether")
+  r_teth_login = api.handle(http.Request.build("POST", "/api/v1/auth/login", [], "{\"email\":\"admin@airsailer.io\",\"password\":\"BossPass123!\"}".bytes), true)
+  assert_true(r_teth_login.status == 200, "super_admin login succeeds via airsailer-tether")
+  teth_tok = switch json.Json.parse(r_teth_login.body_text() ?? "") { case v: json.Json { v.str("token") ?? "" } case json.JsonError { "" } }
+  assert_true(api.handle(http.Request.build("GET", "/api/v1/auth/me", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ]), false).status == 403, "pre-existing super_admin bootstrap session is rejected on public HTTP once Tether is enrolled")
+  assert_true(api.handle(http.Request.build("GET", "/api/v1/auth/me", [
+    http.Header { name: "Authorization", value: "Bearer ${teth_tok}" }
+  ]), false).status == 403, "Tether-issued super_admin token cannot be replayed on public HTTP")
+  assert_true(api.handle(http.Request.build("GET", "/api/v1/auth/me", [
+    http.Header { name: "Authorization", value: "Bearer ${teth_tok}" }
+  ]), true).status == 200, "Tether-issued super_admin token works over airsailer-tether")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/auth/logout", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ]), false).status == 200, "blocked bootstrap session can still cleanly log out")
   assert_true(api.handle(http.Request.build("POST", "/api/v1/auth/login", [], "{\"email\":\"alice@example.com\",\"password\":\"AlicePass789!\"}".bytes), false).status == 200, "regular customer user still logs in on public Web UI after Tether enrollment")
+
+  // Cloning a container does not burn an unused auto-IP in SQLite
+  r_cln = api.handle(http.Request.build("POST", "/api/v1/containers/${cid}/clone", [
+    http.Header { name: "Authorization", value: "Bearer ${teth_tok}" }
+  ], "{\"target_name\":\"mon-app-clone\"}".bytes), true)
+  assert_true(r_cln.status == 200, "clone container succeeds with target_name")
+  r_ct3 = api.handle(http.Request.build("POST", "/api/v1/containers", [
+    http.Header { name: "Authorization", value: "Bearer ${teth_tok}" }
+  ], "{\"node_id\":\"${n1.id}\",\"name\":\"mon-app-3\",\"ram_mb\":512,\"disk_gb\":10}".bytes), true)
+  ct_ip3 = switch json.Json.parse(r_ct3.body_text() ?? "") { case v: json.Json { v.str("primary_ip") ?? "" } case json.JsonError { "" } }
+  assert_true(r_ct3.status == 200 && ct_ip3 == "10.100.10.4", "clone did not consume .4 so next auto-IP container receives .4")
+
+  // remember_me 30-day session TTL is preserved across TOTP 2FA session rotation
+  rem_pre = switch cdb.create_session(alice.id, false, 2592000000) { case t: String { t } case ControlError { "" } }
+  rem_rot = switch cdb.rotate_session_totp_verified(rem_pre, alice.id, false) { case t: String { t } case ControlError { "" } }
+  rem_sess_ok = switch cdb.get_session(rem_rot) {
+    case s: SessionRow { (s.expires_at - time.now().unix_ms()) > 1000000000 }
+    else { false }
+  }
+  assert_true(rem_sess_ok, "rotate_session_totp_verified preserves 30-day remember_me TTL")
 }
 
 fn main {

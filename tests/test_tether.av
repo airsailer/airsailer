@@ -275,10 +275,10 @@ fn test_tether_enrollment_and_live_mtls_ui {
   })
   assert_true(replay_rep.status == 401, "tether enrollment token replay rejected 401")
 
-  // GET /api/v1/tether/devices lists enrolled device
+  // GET /api/v1/tether/devices lists enrolled device (via Tether transport now that a device is enrolled)
   r_devs = api.handle(http.Request.build("GET", "/api/v1/tether/devices", [
     http.Header { name: "Authorization", value: "Bearer ${admin_tok}" }
-  ]))
+  ]), true)
   assert_true(r_devs.status == 200 && (r_devs.body_text() ?? "").contains("paulo-laptop"), "GET /api/v1/tether/devices lists enrolled device")
 
   // Live native mTLS tether server + forward_tether_ui_request E2E!
@@ -391,10 +391,10 @@ fn test_tether_enrollment_and_live_mtls_ui {
   }
   assert_true(no_cert_rej, "tether mTLS listener rejects client without Cluster CA client cert")
 
-  // Revoke tether device and verify immediate 401 rejection on live mTLS port
+  // Revoke tether device (over Tether) and verify immediate 401 rejection on live mTLS port
   r_rev = api.handle(http.Request.build("DELETE", "/api/v1/tether/devices/${enrolled.device_id}", [
     http.Header { name: "Authorization", value: "Bearer ${admin_tok}" }
-  ]))
+  ]), true)
   assert_true(r_rev.status == 200 && (r_rev.body_text() ?? "").contains("\"revoked\":true"), "DELETE /api/v1/tether/devices/:id revokes device")
   r_after_rev = fwd(http.Request.build("GET", "/api/v1/health"))
   assert_true(r_after_rev.status == 401, "revoked tether device is immediately blocked (401) on next mTLS request")

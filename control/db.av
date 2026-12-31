@@ -1034,7 +1034,7 @@ pub class ControlDb {
   ): String | ControlError {
     thash = hash_session_token(old_raw_token)
     now = time.now().unix_ms()
-    st = self.prep("SELECT 1 FROM sessions WHERE token_hash = ?1 AND user_id = ?2 AND expires_at >= ?3 LIMIT 1")?
+    st = self.prep("SELECT expires_at FROM sessions WHERE token_hash = ?1 AND user_id = ?2 AND expires_at >= ?3 LIMIT 1")?
     defer { _ = st.close() }
     bind_t(st, 1, thash)?
     bind_t(st, 2, user_id)?
@@ -1042,6 +1042,9 @@ pub class ControlDb {
     if !step_checked(st)? {
       return ControlError.new_err("unauthorized: session expired or revoked")
     }
+    old_exp = st.col_int(0)
+    rem_ttl = old_exp - now
+    eff_ttl = if rem_ttl > 0 { rem_ttl } else { ttl_ms }
     if revoke_all_user_sessions {
       st_del = self.prep("DELETE FROM sessions WHERE user_id = ?1")?
       defer { _ = st_del.close() }
@@ -1050,7 +1053,7 @@ pub class ControlDb {
     } else {
       self.delete_session(old_raw_token)?
     }
-    self.create_session(user_id, true, ttl_ms)
+    self.create_session(user_id, true, eff_ttl)
   }
 
   // Atomically records a failed TOTP verification attempt on both the session and user;
@@ -1409,12 +1412,13 @@ pub class ControlDb {
     primary_ip: String,
     initial_state: String = "STOPPED",
     storage_tier: String = "ssd",
-    plan_id: String = ""
+    plan_id: String = "",
+    auto_allocate_ip: Bool = true
   ): String | ControlError {
     self.exec_sql("BEGIN IMMEDIATE;")?
     res = self.record_container_tx(
       project_id, node_id, name, template, distro_release,
-      vcpus, millicores, shared_cpu, ram_mb, disk_gb, primary_ip, initial_state, storage_tier, plan_id
+      vcpus, millicores, shared_cpu, ram_mb, disk_gb, primary_ip, initial_state, storage_tier, plan_id, auto_allocate_ip
     )
     switch res {
       case cid: String {
@@ -1442,11 +1446,14 @@ pub class ControlDb {
     primary_ip: String,
     initial_state: String,
     storage_tier: String,
-    plan_id: String
+    plan_id: String,
+    auto_allocate_ip: Bool
   ): String | ControlError {
     eff_ip = primary_ip.strip()
     if eff_ip.size == 0 {
-      eff_ip = self.allocate_node_container_ip_tx(node_id)?
+      if auto_allocate_ip {
+        eff_ip = self.allocate_node_container_ip_tx(node_id)?
+      }
     } else {
       self.check_ip_available(eff_ip)?
     }
@@ -1501,13 +1508,15 @@ pub class ControlDb {
       ip = st_c.col_text(0).strip()
       if ip.size > 0 { used[ip] = true }
     }
-    st_nd = self.prep("SELECT private_ip, public_ip FROM nodes")?
+    st_nd = self.prep("SELECT private_ip, public_ip, lan_ip FROM nodes")?
     defer { _ = st_nd.close() }
     while step_checked(st_nd)? {
       p1 = st_nd.col_text(0).strip()
       p2 = st_nd.col_text(1).strip()
+      p3 = st_nd.col_text(2).strip()
       if p1.size > 0 { used[p1] = true }
       if p2.size > 0 { used[p2] = true }
+      if p3.size > 0 { used[p3] = true }
     }
     switch db_first_free_ipv4_in_cidr(subnet, used) {
       case ip: String { ip }

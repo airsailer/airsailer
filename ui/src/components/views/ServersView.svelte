@@ -149,7 +149,7 @@
     e.preventDefault();
     try {
       await api('POST', `/api/v1/containers/${encodeURIComponent(cloneTarget.id)}/clone`, {
-        new_name: cloneName.trim()
+        target_name: cloneName.trim()
       });
       notify(`Cloned '${cloneTarget.name}' to '${cloneName}'`);
       cloneTarget = null;
