@@ -12,7 +12,7 @@ import agent.nginx_reconciler {
   render_proxy_config,
   upstream_name
 }
-import agent.server { AgentService }
+import agent.server { AgentService, extract_lxc_config_ips, strip_ip_cidr }
 import agent.setup { SetupRunner, StepStatus }
 import sail_containers {
   Client,
@@ -663,6 +663,15 @@ fn main {
 
     sr_loc = SetupRunner.create(AgentConfig.local_defaults(), "${dir}/loc-sys.conf", ok_runner, unhealthy)
     t.check(sr_loc.step_lxcfs().status == StepStatus.skipped, "local mode skips unhealthy LXCFS")
+
+    t.check_eq(strip_ip_cidr("10.100.1.2/32"), "10.100.1.2", "strip_ip_cidr strips /32 prefix")
+    t.check_eq(strip_ip_cidr(" 10.100.2.5 "), "10.100.2.5", "strip_ip_cidr preserves plain IPv4")
+    t.check_eq(strip_ip_cidr("--all"), "", "strip_ip_cidr rejects flag-like strings")
+    t.check_eq(strip_ip_cidr("10.100.1"), "", "strip_ip_cidr rejects malformed IPv4")
+    cfg_ips = extract_lxc_config_ips("lxc.net.0.type = ipvlan\nlxc.net.0.ipv4.address = 10.100.1.2/32 0.0.0.0\nlxc.net.1.ipv4.address = 10.200.0.9/24\n")
+    t.check_eq(cfg_ips.size, 2, "extract_lxc_config_ips extracts all NIC IPv4s")
+    t.check_eq(cfg_ips[0], "10.100.1.2", "extract_lxc_config_ips strips CIDR and broadcast")
+    t.check_eq(cfg_ips[1], "10.200.0.9", "extract_lxc_config_ips handles second NIC")
 
     _ = fs.remove_dir_all(dir)
     nil

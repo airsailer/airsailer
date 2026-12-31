@@ -425,7 +425,7 @@ fn test_legacy_dns_zones_unique_migration {
 
 fn test_service_provisioner_scripts {
   ms = render_service_bootstrap_script("mariadb", "single", "db1", 0, "10.100.1.2", ["10.100.1.2"], "sec123")
-  assert_true(ms.contains("mariadb-server") && ms.contains("bind-address = 0.0.0.0"), "mariadb bootstrap installs server and binds 0.0.0.0")
+  assert_true(ms.contains("rm -f /etc/resolv.conf") && ms.contains("mariadb-server") && ms.contains("bind-address = 0.0.0.0"), "mariadb bootstrap unlinks dangling resolv.conf, installs server, and binds 0.0.0.0")
   ps = render_service_bootstrap_script("postgresql", "single", "pg1", 0, "10.100.1.3", ["10.100.1.3"], "sec123")
   assert_true(ps.contains("postgresql") && ps.contains("scram-sha-256"), "postgresql bootstrap configures scram-sha-256")
   vs = render_service_bootstrap_script("valkey", "cluster", "vk1", 0, "10.100.1.4", ["10.100.1.4", "10.100.2.2", "10.100.3.2", "10.100.4.2", "10.100.1.5", "10.100.2.3"], "sec123")

@@ -3,6 +3,7 @@
 // sync, targeted ACME HTTP-01 challenge management, and container fstrim.
 
 import std.crypto
+import std.fs
 import std.http
 import std.json
 import std.process
@@ -307,6 +308,12 @@ pub class AgentService {
       autostart: autostart
     }
 
+    for net_cfg in nets {
+      if net_cfg.ip.size > 0 {
+        cleanup_stale_loopback_route(net_cfg.ip)
+      }
+    }
+
     switch self.sail.create(spec) {
       case ci: ContainerInfo {
         b = json.Json.object()
@@ -356,7 +363,24 @@ pub class AgentService {
   }
 
   fn handle_container_destroy(name: String): http.Response {
-    void_result(self.sail.destroy(name, true))
+    if !is_valid_agent_segment(name) {
+      return json_err(400, "invalid container name '${name}'")
+    }
+    cfg_path = "${self.config.lxc_base_path}/${name}/config"
+    ips: Array(String) = switch fs.read(cfg_path) {
+      case text: String { extract_lxc_config_ips(text) }
+      case IoError { [] }
+    }
+    res = self.sail.destroy(name, true)
+    switch res {
+      case err: SailError { json_err(400, err.message()) }
+      else {
+        for ip in ips {
+          cleanup_stale_loopback_route(ip)
+        }
+        json_ok("{\"ok\":true}")
+      }
+    }
   }
 
   fn handle_container_resize(name: String, body: String): http.Response {
@@ -700,5 +724,57 @@ fn void_result(res: Void | SailError): http.Response {
   switch res {
     case err: SailError { json_err(400, err.message()) }
     else { json_ok("{\"ok\":true}") }
+  }
+}
+
+pub fn strip_ip_cidr(addr: String): String {
+  s = addr.strip()
+  raw = if slash = s.index_of("/") {
+    s.slice(0, slash).strip()
+  } else {
+    s
+  }
+  bs = raw.bytes
+  if bs.size < 7 || bs.size > 15 {
+    return ""
+  }
+  dots = 0
+  for i in 0..bs.size {
+    b = bs[i]
+    if b == 46 {
+      dots += 1
+    } else if b < 48 || b > 57 {
+      return ""
+    }
+  }
+  if dots != 3 || bs[0] == 46 || bs[bs.size - 1] == 46 {
+    return ""
+  }
+  raw
+}
+
+pub fn extract_lxc_config_ips(cfg_text: String): Array(String) {
+  out: Array(String) = []
+  for line in cfg_text.split("\n") {
+    s = line.strip()
+    if s.starts_with("lxc.net.") && s.contains(".ipv4.address") {
+      if eq = s.index_of("=") {
+        val = s.slice(eq + 1, s.size).strip()
+        // LXC ipv4.address may have an optional trailing broadcast address after whitespace.
+        tok = if sp = val.index_of(" ") { val.slice(0, sp) } else { val }
+        clean = strip_ip_cidr(tok)
+        if clean.size > 0 {
+          out.push(clean)
+        }
+      }
+    }
+  }
+  out
+}
+
+fn cleanup_stale_loopback_route(ip: String) {
+  clean = strip_ip_cidr(ip)
+  if clean.size > 0 {
+    _ = process.output("ip", ["route", "del", clean, "dev", "lo"])
   }
 }
