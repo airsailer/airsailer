@@ -55,7 +55,7 @@ import control.db {
   SupportTicketRow,
   UserRow
 }
-import control.scheduler { SchedulerNode, node_has_storage_tier, select_placement_nodes }
+import control.scheduler { SchedulerNode, node_has_ram_and_storage_headroom, node_has_storage_tier, select_placement_nodes }
 import control.dns_nsd {
   ParsedBindRecord,
   parse_bind_zonefile_records,
@@ -1106,6 +1106,40 @@ pub class ControlApi {
     }
     if cluster_id.size > 0 && node_meta[0] != cluster_id {
       return err_resp(400, "node '${node.name}' does not belong to region '${cluster_id}'")
+    }
+    // Enforce the same RAM and storage-tier headroom checks for explicit node_id as automatic placement.
+    tels = switch cdb.list_node_telemetry() {
+      case xs: Array(NodeTelemetryRow) { xs }
+      case ControlError {
+        empty_tels: Array(NodeTelemetryRow) = []
+        empty_tels
+      }
+    }
+    for t in tels {
+      if t.node_id == node.id {
+        if !t.lxcfs_healthy {
+          return err_resp(409, "node '${node.name}' LXCFS service is unhealthy")
+        }
+        if t.thinpool_alert == "critical" {
+          return err_resp(409, "node '${node.name}' thin-pool storage is in critical alert state")
+        }
+        hdd_tot = node_meta[3].to_i() ?? 0
+        hdd_use = node_meta[4].to_i() ?? 0
+        if !node_has_ram_and_storage_headroom(
+          t.total_ram_mb,
+          t.used_ram_mb,
+          t.total_storage_gb,
+          t.used_storage_gb,
+          hdd_tot,
+          hdd_use,
+          ram_mb,
+          disk_gb,
+          storage_tier
+        ) {
+          return err_resp(409, "node '${node.name}' has insufficient RAM or '${storage_tier}' storage headroom")
+        }
+        break
+      }
     }
     ip = (doc.str("primary_ip") ?? "").strip()
     if ip.size > 0 {

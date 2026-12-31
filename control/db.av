@@ -531,6 +531,7 @@ pub class ControlDb {
     self.exec_sql("CREATE TABLE IF NOT EXISTS dns_zones (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, domain TEXT NOT NULL, provider TEXT NOT NULL DEFAULT 'nsd' CHECK(provider IN ('nsd', 'cloudflare')), serial INTEGER NOT NULL DEFAULT 1, status TEXT NOT NULL DEFAULT 'active', assigned_ns_json TEXT NOT NULL DEFAULT '[]', created_at INTEGER NOT NULL, UNIQUE(project_id, domain));")?
     _ = self.exec_sql("ALTER TABLE dns_zones ADD COLUMN status TEXT NOT NULL DEFAULT 'active';")
     _ = self.exec_sql("ALTER TABLE dns_zones ADD COLUMN assigned_ns_json TEXT NOT NULL DEFAULT '[]';")
+    self.migrate_dns_zones_unique_constraint()?
     // Deduplicate any pre-existing active rows per domain before enforcing the partial unique index.
     self.exec_sql("UPDATE dns_zones SET status = 'superseded' WHERE status = 'active' AND rowid NOT IN (SELECT MIN(rowid) FROM dns_zones WHERE status = 'active' GROUP BY domain);")?
     self.exec_sql("CREATE UNIQUE INDEX IF NOT EXISTS idx_dns_zones_active_domain ON dns_zones(domain) WHERE status = 'active';")?
@@ -566,6 +567,31 @@ pub class ControlDb {
     self.exec_sql("CREATE TABLE IF NOT EXISTS support_tickets (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, subject TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'unread' CHECK(status IN ('unread', 'open', 'closed')), holder_user_id TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);")?
     self.exec_sql("CREATE TABLE IF NOT EXISTS support_messages (id TEXT PRIMARY KEY, ticket_id TEXT NOT NULL REFERENCES support_tickets(id) ON DELETE CASCADE, sender_user_id TEXT NOT NULL, sender_kind TEXT NOT NULL CHECK(sender_kind IN ('customer', 'staff', 'system')), body TEXT NOT NULL, created_at INTEGER NOT NULL);")?
     self.exec_sql("CREATE TABLE IF NOT EXISTS server_monitors (container_id TEXT PRIMARY KEY REFERENCES containers(id) ON DELETE CASCADE, enabled INTEGER NOT NULL DEFAULT 0, check_port INTEGER NOT NULL DEFAULT 80, check_path TEXT NOT NULL DEFAULT '/', interval_sec INTEGER NOT NULL DEFAULT 30, fail_threshold INTEGER NOT NULL DEFAULT 3, max_reboots INTEGER NOT NULL DEFAULT 3, window_minutes INTEGER NOT NULL DEFAULT 60, cooldown_sec INTEGER NOT NULL DEFAULT 60, paused_reason TEXT NOT NULL DEFAULT '', grace_until_ms INTEGER NOT NULL DEFAULT 0, consecutive_failures INTEGER NOT NULL DEFAULT 0, auto_reboots INTEGER NOT NULL DEFAULT 0, window_start_ms INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT 'ACTIVE', updated_at INTEGER NOT NULL);")?
+  }
+
+  // Rebuilds legacy dns_zones tables that still carry a column-level UNIQUE(domain)
+  // constraint into the multi-tenant UNIQUE(project_id, domain) schema while preserving
+  // all existing zones and dns_records foreign-key references.
+  fn migrate_dns_zones_unique_constraint: Void | ControlError {
+    st = self.prep("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'dns_zones'")?
+    has_row = step_checked(st)?
+    ddl = if has_row { st.col_text(0) } else { "" }
+    _ = st.close()
+    if !has_row || !ddl.contains("domain TEXT NOT NULL UNIQUE") { return }
+
+    self.exec_sql("PRAGMA foreign_keys = OFF;")?
+    self.exec_sql("BEGIN IMMEDIATE;")?
+    ok = false
+    defer {
+      if !ok { _ = self.exec_sql("ROLLBACK;") }
+      _ = self.exec_sql("PRAGMA foreign_keys = ON;")
+    }
+    self.exec_sql("CREATE TABLE dns_zones_v2 (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, domain TEXT NOT NULL, provider TEXT NOT NULL DEFAULT 'nsd' CHECK(provider IN ('nsd', 'cloudflare')), serial INTEGER NOT NULL DEFAULT 1, status TEXT NOT NULL DEFAULT 'active', assigned_ns_json TEXT NOT NULL DEFAULT '[]', created_at INTEGER NOT NULL, UNIQUE(project_id, domain));")?
+    self.exec_sql("INSERT INTO dns_zones_v2 (id, project_id, domain, provider, serial, status, assigned_ns_json, created_at) SELECT id, project_id, domain, provider, serial, status, assigned_ns_json, created_at FROM dns_zones;")?
+    self.exec_sql("DROP TABLE dns_zones;")?
+    self.exec_sql("ALTER TABLE dns_zones_v2 RENAME TO dns_zones;")?
+    self.exec_sql("COMMIT;")?
+    ok = true
   }
 
   fn seed_default_cluster: Void | ControlError {

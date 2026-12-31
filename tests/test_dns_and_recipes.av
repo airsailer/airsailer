@@ -6,6 +6,7 @@
 import std.fs
 import std.http
 import std.json
+import std.sqlite
 import control.acme { orchestrate_dns01_challenge }
 import control.agent_client { AgentClient, AgentHttpReply }
 import control.api { ControlApi }
@@ -359,7 +360,55 @@ fn test_dns_nsd_and_services_api {
   assert_true(rev_blocked, "update_dns_zone_status blocks superseding active zone with reordered identical NS pair")
 }
 
+fn test_legacy_dns_zones_unique_migration {
+  db_path = "/tmp/airsailer-test-legacy-dns-${random_token_hex(6)}.db"
+  defer {
+    _ = fs.delete(db_path)
+    _ = fs.delete("${db_path}-wal")
+    _ = fs.delete("${db_path}-shm")
+  }
+  raw = switch sqlite.open(db_path) {
+    case d: sqlite.Db { d }
+    case sqlite.SqliteError {
+      assert_true(false, "raw sqlite open")
+      return
+    }
+  }
+  _ = raw.exec("CREATE TABLE projects (id TEXT PRIMARY KEY, account_id TEXT NOT NULL, name TEXT NOT NULL, created_at INTEGER NOT NULL);")
+  _ = raw.exec("INSERT INTO projects VALUES ('prj_a', 'acc_a', 'a', 1), ('prj_b', 'acc_b', 'b', 1);")
+  _ = raw.exec("CREATE TABLE dns_zones (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, domain TEXT NOT NULL UNIQUE, provider TEXT NOT NULL DEFAULT 'nsd' CHECK(provider IN ('nsd', 'cloudflare')), serial INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL);")
+  _ = raw.exec("CREATE TABLE dns_records (id TEXT PRIMARY KEY, zone_id TEXT NOT NULL REFERENCES dns_zones(id) ON DELETE CASCADE, name TEXT NOT NULL, rtype TEXT NOT NULL CHECK(rtype IN ('A', 'AAAA', 'CNAME', 'TXT', 'MX', 'SRV', 'CAA')), value TEXT NOT NULL, ttl INTEGER NOT NULL DEFAULT 300, priority INTEGER NOT NULL DEFAULT 0, managed_by_service_id TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL);")
+  _ = raw.exec("INSERT INTO dns_zones VALUES ('zn_legacy', 'prj_a', 'legacy.example', 'nsd', 7, 100);")
+  _ = raw.exec("INSERT INTO dns_records VALUES ('rec_legacy', 'zn_legacy', '@', 'A', '198.51.100.9', 300, 0, '', 100);")
+  _ = raw.close()
+
+  // Opening via ControlDb.open runs migrate() and must rebuild dns_zones to UNIQUE(project_id, domain)
+  // while preserving existing rows and dns_records.
+  cdb = switch ControlDb.open(db_path) {
+    case d: ControlDb { d }
+    case err: ControlError {
+      assert_true(false, "ControlDb.open migrated legacy db: ${err.message()}")
+      return
+    }
+  }
+  defer { cdb.close() }
+  old_recs = switch cdb.list_dns_records("zn_legacy") {
+    case rs: Array(DnsRecordRow) { rs }
+    case ControlError {
+      empty: Array(DnsRecordRow) = []
+      empty
+    }
+  }
+  assert_true(old_recs.size == 1 && old_recs[0].value == "198.51.100.9", "legacy dns_zones migration preserves existing dns_records")
+  z2_ok = switch cdb.create_dns_zone("prj_b", "legacy.example", "nsd", "pending_verification", "[\"river.ns.airsailer.io\",\"meadow.ns.airsailer.io\"]") {
+    case r: DnsZoneRow { r.status == "pending_verification" }
+    case ControlError { false }
+  }
+  assert_true(z2_ok, "second project can stage pending_verification zone for legacy.example after migration")
+}
+
 fn main {
   test_toml_and_recipes()
   test_dns_nsd_and_services_api()
+  test_legacy_dns_zones_unique_migration()
 }

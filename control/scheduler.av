@@ -40,6 +40,33 @@ pub fn node_has_storage_tier(tiers_csv: String, tier: String): Bool {
   false
 }
 
+pub fn node_has_ram_and_storage_headroom(
+  total_ram_mb: Int,
+  used_ram_mb: Int,
+  total_storage_gb: Int,
+  used_storage_gb: Int,
+  hdd_total_gb: Int,
+  hdd_used_gb: Int,
+  req_ram_mb: Int,
+  req_disk_gb: Int,
+  storage_tier: String = "ssd"
+): Bool {
+  tier = if storage_tier.strip().size > 0 { storage_tier.strip().to_lower() } else { "ssd" }
+  if total_ram_mb > 0 && (total_ram_mb - used_ram_mb) < req_ram_mb {
+    return false
+  }
+  if tier == "hdd" {
+    if hdd_total_gb > 0 && (hdd_total_gb - hdd_used_gb) < req_disk_gb {
+      return false
+    }
+  } else {
+    if total_storage_gb > 0 && (total_storage_gb - used_storage_gb) < req_disk_gb {
+      return false
+    }
+  }
+  true
+}
+
 fn node_utilization_score(n: SchedulerNode, tier: String): Int {
   cpu_pct = if n.total_cores > 0 {
     used_c = n.total_cores - n.available_exclusive_cores
@@ -92,11 +119,18 @@ pub fn select_placement_nodes(
       if !req_shared && req_vcpus > n.available_exclusive_cores { continue }
       if req_shared && req_millicores > n.available_shared_millicores { continue }
     }
-    if n.total_ram_mb > 0 && (n.total_ram_mb - n.used_ram_mb) < req_ram_mb { continue }
-    if tier == "hdd" {
-      if n.hdd_total_gb > 0 && (n.hdd_total_gb - n.hdd_used_gb) < req_disk_gb { continue }
-    } else {
-      if n.total_storage_gb > 0 && (n.total_storage_gb - n.used_storage_gb) < req_disk_gb { continue }
+    if !node_has_ram_and_storage_headroom(
+      n.total_ram_mb,
+      n.used_ram_mb,
+      n.total_storage_gb,
+      n.used_storage_gb,
+      n.hdd_total_gb,
+      n.hdd_used_gb,
+      req_ram_mb,
+      req_disk_gb,
+      tier
+    ) {
+      continue
     }
     eligible.push(n)
     scores.push(node_utilization_score(n, tier))

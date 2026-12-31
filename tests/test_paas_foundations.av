@@ -343,6 +343,16 @@ fn test_orgs_reserved_api_and_lan_subnets {
     http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
   ], "{\"cluster_id\":\"cls_hil1\",\"plan_id\":\"pln_cs_small\",\"name\":\"auto-web\"}".bytes))
   assert_true(r_auto.status == 200, "POST /api/v1/containers auto-places cs.small on uncordoned node n2")
+
+  // Explicit node_id enforces the same RAM and storage headroom checks as automatic placement.
+  r_over_ram = api.handle(http.Request.build("POST", "/api/v1/containers", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"node_id\":\"${n2.id}\",\"name\":\"too-much-ram\",\"vcpus\":1,\"ram_mb\":32768,\"disk_gb\":20}".bytes))
+  assert_true(r_over_ram.status == 409, "explicit node_id rejects container exceeding node RAM headroom with 409")
+  r_over_disk = api.handle(http.Request.build("POST", "/api/v1/containers", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"node_id\":\"${n2.id}\",\"name\":\"too-much-disk\",\"vcpus\":1,\"ram_mb\":512,\"disk_gb\":600}".bytes))
+  assert_true(r_over_disk.status == 409, "explicit node_id rejects container exceeding node SSD storage headroom with 409")
 }
 
 fn main {
