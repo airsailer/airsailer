@@ -92,7 +92,7 @@
             <div class="field-group">
               <div class="field"><label class="label" for="tt_n">Device Name</label><input class="input" id="tt_n" bind:value={devName} placeholder="laptop-main" required /></div>
               <div class="field"><label class="label" for="tt_ip">Workstation Public IP</label><input class="input as-mono" id="tt_ip" bind:value={expIp} placeholder="203.0.113.10" required /></div>
-              <div class="field"><label class="label" for="tt_ttl">TTL (seconds)</label><input class="input" id="tt_ttl" type="number" min="60" max="3600" bind:value={ttl} /></div>
+              <div class="field"><label class="label" for="tt_ttl">TTL (seconds, 60–900)</label><input class="input" id="tt_ttl" type="number" min="60" max="900" bind:value={ttl} /></div>
               <div class="cluster" style="--cluster-gap: 0.5rem; justify-content: flex-end">
                 <button class="button button-outline" type="button" onclick={() => { showEnroll = false; }}>Cancel</button>
                 <button class="button" type="submit">Issue Enrollment Ticket</button>

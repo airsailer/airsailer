@@ -342,7 +342,7 @@
                   </div>
                 </div>
                 <div class="col col-1-2">
-                  <div class="field"><label class="label" for="jn_ttl">TTL (seconds)</label><input class="input" id="jn_ttl" type="number" min="60" max="3600" bind:value={joinTtl} /></div>
+                  <div class="field"><label class="label" for="jn_ttl">TTL (seconds, 60–900)</label><input class="input" id="jn_ttl" type="number" min="60" max="900" bind:value={joinTtl} /></div>
                 </div>
               </div>
               <div class="cluster" style="--cluster-gap: 0.5rem; justify-content: flex-end">

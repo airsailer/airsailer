@@ -145,8 +145,8 @@ fn main {
       puts("error: invalid --name='${dev_name}'")
       exit(1)
     }
-    if ttl < 60 || ttl > 3600 {
-      puts("error: --ttl must be between 60 and 3600 seconds")
+    if ttl < 60 || ttl > 900 {
+      puts("error: --ttl must be between 60 and 900 seconds")
       exit(1)
     }
     cdb = switch ControlDb.open(db_path, false) {
