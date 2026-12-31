@@ -287,7 +287,8 @@ fn test_smtp_reset_support_notifications_and_monitor_api {
   ct_ip3 = switch json.Json.parse(r_ct3.body_text() ?? "") { case v: json.Json { v.str("primary_ip") ?? "" } case json.JsonError { "" } }
   assert_true(r_ct3.status == 200 && ct_ip3 == "10.100.10.4", "clone did not consume .4 so next auto-IP container receives .4")
 
-  // remember_me 30-day session TTL is preserved across TOTP 2FA session rotation
+  // remember_me 30-day and default 12-hour session TTLs are preserved across TOTP 2FA rotation
+  // (both rotate_session_totp_verified and live-path consume_totp_and_rotate_session).
   rem_pre = switch cdb.create_session(alice.id, false, 2592000000) { case t: String { t } case ControlError { "" } }
   rem_rot = switch cdb.rotate_session_totp_verified(rem_pre, alice.id, false) { case t: String { t } case ControlError { "" } }
   rem_sess_ok = switch cdb.get_session(rem_rot) {
@@ -295,6 +296,25 @@ fn test_smtp_reset_support_notifications_and_monitor_api {
     else { false }
   }
   assert_true(rem_sess_ok, "rotate_session_totp_verified preserves 30-day remember_me TTL")
+
+  rem_pre2 = switch cdb.create_session(alice.id, false, 2592000000) { case t: String { t } case ControlError { "" } }
+  rem_rot2 = switch cdb.consume_totp_and_rotate_session(rem_pre2, alice.id, 100001) { case t: String { t } case ControlError { "" } }
+  rem_sess2_ok = switch cdb.get_session(rem_rot2) {
+    case s: SessionRow { (s.expires_at - time.now().unix_ms()) > 1000000000 }
+    else { false }
+  }
+  assert_true(rem_sess2_ok, "consume_totp_and_rotate_session preserves 30-day remember_me TTL")
+
+  short_pre = switch cdb.create_session(alice.id, false, 43200000) { case t: String { t } case ControlError { "" } }
+  short_rot = switch cdb.consume_totp_and_rotate_session(short_pre, alice.id, 100002) { case t: String { t } case ControlError { "" } }
+  short_sess_ok = switch cdb.get_session(short_rot) {
+    case s: SessionRow {
+      rem_ms = s.expires_at - time.now().unix_ms()
+      rem_ms > 0 && rem_ms <= 43200000
+    }
+    else { false }
+  }
+  assert_true(short_sess_ok, "consume_totp_and_rotate_session preserves 12-hour default TTL without extending to 24h")
 }
 
 fn main {

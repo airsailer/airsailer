@@ -894,7 +894,7 @@ pub class ControlDb {
   ): String | ControlError {
     thash = hash_session_token(old_raw_token)
     now = time.now().unix_ms()
-    st_s = self.prep("SELECT 1 FROM sessions WHERE token_hash = ?1 AND user_id = ?2 AND expires_at >= ?3 LIMIT 1")?
+    st_s = self.prep("SELECT expires_at FROM sessions WHERE token_hash = ?1 AND user_id = ?2 AND expires_at >= ?3 LIMIT 1")?
     defer { _ = st_s.close() }
     bind_t(st_s, 1, thash)?
     bind_t(st_s, 2, user_id)?
@@ -902,6 +902,9 @@ pub class ControlDb {
     if !step_checked(st_s)? {
       return ControlError.new_err("unauthorized: session expired or revoked")
     }
+    old_exp = st_s.col_int(0)
+    rem_ttl = old_exp - now
+    eff_ttl = if rem_ttl > 0 { rem_ttl } else { ttl_ms }
 
     st_u = self.prep("SELECT totp_last_step, totp_enabled, totp_locked_until FROM users WHERE id = ?1")?
     defer { _ = st_u.close() }
@@ -933,7 +936,7 @@ pub class ControlDb {
     } else {
       self.delete_session(old_raw_token)?
     }
-    self.create_session(user_id, true, ttl_ms)
+    self.create_session(user_id, true, eff_ttl)
   }
 
   // Atomically checks that `step` is strictly newer than `totp_last_step` (preventing
