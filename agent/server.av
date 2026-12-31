@@ -310,7 +310,8 @@ pub class AgentService {
 
     for net_cfg in nets {
       if net_cfg.ip.size > 0 {
-        cleanup_stale_loopback_route(net_cfg.ip)
+        iface = if net_cfg.link.size > 0 { net_cfg.link } else { self.config.public_iface }
+        cleanup_stale_ipvlan_host_state(net_cfg.ip, iface)
       }
     }
 
@@ -376,7 +377,7 @@ pub class AgentService {
       case err: SailError { json_err(400, err.message()) }
       else {
         for ip in ips {
-          cleanup_stale_loopback_route(ip)
+          cleanup_stale_ipvlan_host_state(ip, self.config.public_iface)
         }
         json_ok("{\"ok\":true}")
       }
@@ -772,9 +773,12 @@ pub fn extract_lxc_config_ips(cfg_text: String): Array(String) {
   out
 }
 
-fn cleanup_stale_loopback_route(ip: String) {
+fn cleanup_stale_ipvlan_host_state(ip: String, iface: String) {
   clean = strip_ip_cidr(ip)
   if clean.size > 0 {
     _ = process.output("ip", ["route", "del", clean, "dev", "lo"])
+    if iface.size > 0 {
+      _ = process.output("ip", ["neigh", "del", "proxy", clean, "dev", iface])
+    }
   }
 }
