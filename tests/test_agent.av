@@ -12,7 +12,7 @@ import agent.nginx_reconciler {
   render_proxy_config,
   upstream_name
 }
-import agent.server { AgentService, extract_lxc_config_ips, strip_ip_cidr }
+import agent.server { AgentService, build_static_network_pin_script, extract_lxc_config_ips, strip_ip_cidr }
 import agent.setup { SetupRunner, StepStatus }
 import sail_containers {
   Client,
@@ -21,6 +21,8 @@ import sail_containers {
   LxcDriver,
   LxcfsChecker,
   LxcfsHealth,
+  Network,
+  NetworkMode,
   SailError,
   StorageDriver,
   StorageMode
@@ -672,6 +674,22 @@ fn main {
     t.check_eq(cfg_ips.size, 2, "extract_lxc_config_ips extracts all NIC IPv4s")
     t.check_eq(cfg_ips[0], "10.100.1.2", "extract_lxc_config_ips strips CIDR and broadcast")
     t.check_eq(cfg_ips[1], "10.200.0.9", "extract_lxc_config_ips handles second NIC")
+
+    pin_cmd = build_static_network_pin_script([
+      Network {
+        mode: NetworkMode.ipvlan_l3s,
+        link: "eno1",
+        ip: "10.100.1.2/32",
+        gateway: "dev",
+        l2proxy: true,
+        mtu: 0,
+        name: "eth0"
+      }
+    ])
+    t.check(pin_cmd.contains("Unmanaged=yes"), "static pin script marks eth* unmanaged in systemd-networkd")
+    t.check(pin_cmd.contains("ip addr replace 10.100.1.2/32 dev eth0"), "static pin script restores container IPv4")
+    t.check(pin_cmd.contains("ip route replace default dev eth0"), "static pin script restores default dev route")
+    t.check(pin_cmd.contains("rm -f /etc/resolv.conf"), "static pin script replaces dangling resolv.conf")
 
     _ = fs.remove_dir_all(dir)
     nil

@@ -317,6 +317,12 @@ pub class AgentService {
 
     switch self.sail.create(spec) {
       case ci: ContainerInfo {
+        if nets.size > 0 && ci.state == "RUNNING" {
+          pin_script = build_static_network_pin_script(nets)
+          if pin_script.size > 0 {
+            _ = self.sail.exec(name, "/bin/sh", ["-c", pin_script])
+          }
+        }
         b = json.Json.object()
         b.set("name", ci.name)
         b.set("state", ci.state)
@@ -781,4 +787,32 @@ fn cleanup_stale_ipvlan_host_state(ip: String, iface: String) {
       _ = process.output("ip", ["neigh", "del", "proxy", clean, "dev", iface])
     }
   }
+}
+
+pub fn build_static_network_pin_script(nets: Array(Network)): String {
+  has_ip = false
+  restore_cmds = ""
+  for n in nets {
+    clean_ip = strip_ip_cidr(n.ip)
+    if clean_ip.size == 0 {
+      continue
+    }
+    ifname = if is_valid_template_token(n.name) { n.name } else { "eth0" }
+    has_ip = true
+    restore_cmds = "${restore_cmds}ip link set dev ${ifname} up 2>/dev/null || true; ip addr replace ${clean_ip}/32 dev ${ifname} 2>/dev/null || true; "
+    if n.gateway == "dev" || n.gateway.size == 0 {
+      restore_cmds = "${restore_cmds}ip route replace default dev ${ifname} 2>/dev/null || true; "
+    } else {
+      gw = strip_ip_cidr(n.gateway)
+      if gw.size > 0 {
+        restore_cmds = "${restore_cmds}ip route replace default via ${gw} dev ${ifname} 2>/dev/null || true; "
+      }
+    }
+  }
+  if !has_ip {
+    return ""
+  }
+  // Prevent systemd-networkd / systemd-resolved inside Debian/Ubuntu LXC images
+  // from flushing liblxc-assigned static IPs or leaving a dangling resolv.conf symlink.
+  "mkdir -p /etc/systemd/network && printf '[Match]\\nName=eth*\\n\\n[Link]\\nUnmanaged=yes\\n' > /etc/systemd/network/00-airsailer-unmanaged.network; systemctl disable --now systemd-networkd.service systemd-networkd.socket 2>/dev/null || true; rm -f /etc/resolv.conf && printf 'nameserver 1.1.1.1\\nnameserver 8.8.8.8\\n' > /etc/resolv.conf; ${restore_cmds}true"
 }
