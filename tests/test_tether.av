@@ -27,7 +27,9 @@ import tether.client {
   TetherListenTarget,
   execute_tether_enroll,
   forward_tether_ui_request,
+  is_cacheable_tether_asset,
   load_tether_config,
+  tether_request_timeout_ms,
   parse_tether_cli_args,
   parse_tether_listen_addr,
   save_tether_config
@@ -402,6 +404,13 @@ fn test_tether_enrollment_and_live_mtls_ui {
   assert_true(api.handle(http.Request.build("DELETE", "/api/v1/tether/devices/tth_missing", [
     http.Header { name: "Authorization", value: "Bearer ${admin_tok}" }
   ])).status == 404, "DELETE unknown tether device returns 404")
+
+  assert_true(is_cacheable_tether_asset("GET", "/components/App.js"), "canonical /components/ asset is cacheable")
+  assert_true(!is_cacheable_tether_asset("GET", "/components/App.js?bust=1"), "query-string asset path is rejected from tether cache")
+  assert_true(!is_cacheable_tether_asset("POST", "/components/App.js"), "non-GET asset path is not cacheable")
+  assert_true(tether_request_timeout_ms("POST", "/api/v1/services") == 300000, "mutating API call gets 300s tether timeout")
+  assert_true(tether_request_timeout_ms("DELETE", "/api/v1/services/svc_1") == 300000, "DELETE API call gets 300s tether timeout")
+  assert_true(tether_request_timeout_ms("GET", "/api/v1/services") == 15000, "GET API call keeps 15s tether timeout")
 }
 
 fn main {

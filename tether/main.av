@@ -14,6 +14,7 @@ import tether.client {
   execute_tether_enroll_live,
   forward_tether_ui_request,
   is_cacheable_tether_asset,
+  tether_request_timeout_ms,
   load_tether_config,
   parse_tether_cli_args,
   parse_tether_listen_addr
@@ -171,9 +172,10 @@ fn main {
                   }
                 }
               }
-              switch ka.request(msg.method, msg.path, msg.body, msg.bearer, 15000, 4194304) {
+              timeout_ms = tether_request_timeout_ms(msg.method, msg.path)
+              switch ka.request(msg.method, msg.path, msg.body, msg.bearer, timeout_ms, 4194304) {
                 case rep: MtlsHttpReply {
-                  if rep.status == 200 && is_cacheable_tether_asset(msg.method, msg.path) {
+                  if rep.status == 200 && is_cacheable_tether_asset(msg.method, msg.path) && asset_cache.size < 128 {
                     asset_cache[msg.path] = CachedStaticAsset { reply: rep, expires_at_ms: now + 300000 }
                   }
                   _ = msg.reply_ch.send(TetherWireReply {

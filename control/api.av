@@ -3765,12 +3765,34 @@ pub class ControlApi {
       }
 
       if prov_err.size > 0 {
-        // Clean rollback: destroy every container created so far and delete the service record.
+        // Clean rollback: destroy every container created so far. Only release DB rows
+        // (and their IPs) when the host agent confirms destruction or 404; otherwise mark
+        // the container ERROR so its IP is never re-allocated while still live on the host.
+        failed_rb: Array(String) = []
         for i in 0..created_cids.size {
-          _ = self.agent.destroy_container(created_nodes[i], created_names[i], self.agent_auth_token)
-          _ = cdb.delete_container(created_cids[i])
+          switch self.agent.destroy_container(created_nodes[i], created_names[i], self.agent_auth_token) {
+            case err: ControlError {
+              if err.message().contains("HTTP 404") {
+                _ = cdb.delete_container(created_cids[i])
+              } else {
+                _ = cdb.update_container_state(created_cids[i], "ERROR")
+                failed_rb.push(created_cids[i])
+              }
+            }
+            else {
+              _ = cdb.delete_container(created_cids[i])
+            }
+          }
         }
-        _ = cdb.delete_service(svc.id)
+        if failed_rb.size == 0 {
+          _ = cdb.delete_service(svc.id)
+        } else {
+          rb_b = json.Json.object()
+          _ = rb_b.key("container_ids").arr()
+          for cid in failed_rb { _ = rb_b.add(cid) }
+          _ = rb_b.end()
+          _ = cdb.update_service_status_and_config(svc.id, "ERROR", rb_b.end().to_s())
+        }
         return err_resp(502, prov_err)
       }
 
@@ -3795,7 +3817,10 @@ pub class ControlApi {
         _ = cfg_b.end()
       }
       _ = cfg_b.end()
-      _ = cdb.update_service_status_and_config(svc.id, eff_status, cfg_b.end().to_s())
+      switch cdb.update_service_status_and_config(svc.id, eff_status, cfg_b.end().to_s()) {
+        case err: ControlError { return err_resp(500, err.message()) }
+        else { }
+      }
     }
 
     _ = cdb.record_audit(sess.user_id, "service.create", "${svc.id}:${svc.recipe}:${svc.topology}:${svc.name}:${eff_status}")
@@ -3824,7 +3849,13 @@ pub class ControlApi {
     if !self.can_write_project(cdb, sess, svc.project_id) {
       return err_resp(403, "access denied to service")
     }
-    // Tear down any live containers owned by this managed service.
+    if svc.status == "PROVISIONING" {
+      return err_resp(409, "service is currently provisioning; wait for completion before deleting")
+    }
+    // Tear down any live containers owned by this managed service. Preserve DB rows
+    // (and IP reservations) for any container whose host agent is revoked or unreachable.
+    failed_cids: Array(String) = []
+    first_err = ""
     switch json.Json.parse(svc.config_json) {
       case cfg_doc: json.Json {
         if cids = cfg_doc.arr("container_ids") {
@@ -3832,15 +3863,36 @@ pub class ControlApi {
             if cid = item.str() {
               switch cdb.get_container(cid) {
                 case ct: ContainerRow {
+                  can_delete_row = true
                   switch cdb.get_node(ct.node_id) {
                     case nd: NodeRow {
-                      if nd.agent_url.size > 0 {
-                        _ = self.agent.destroy_container(nd, ct.name, self.agent_auth_token)
+                      if nd.status == "revoked" || is_node_revoked(cdb, nd.id) {
+                        can_delete_row = false
+                        if first_err.size == 0 {
+                          first_err = "node '${nd.name}' is revoked"
+                        }
+                      } else if nd.agent_url.size > 0 {
+                        switch self.agent.destroy_container(nd, ct.name, self.agent_auth_token) {
+                          case err: ControlError {
+                            if !err.message().contains("HTTP 404") {
+                              can_delete_row = false
+                              if first_err.size == 0 {
+                                first_err = err.message()
+                              }
+                            }
+                          }
+                          else { }
+                        }
                       }
                     }
                     else { }
                   }
-                  _ = cdb.delete_container(cid)
+                  if can_delete_row {
+                    _ = cdb.delete_container(cid)
+                  } else {
+                    _ = cdb.update_container_state(cid, "ERROR")
+                    failed_cids.push(cid)
+                  }
                 }
                 else { }
               }
@@ -3849,6 +3901,14 @@ pub class ControlApi {
         }
       }
       case json.JsonError { }
+    }
+    if failed_cids.size > 0 {
+      rem_b = json.Json.object()
+      _ = rem_b.key("container_ids").arr()
+      for cid in failed_cids { _ = rem_b.add(cid) }
+      _ = rem_b.end()
+      _ = cdb.update_service_status_and_config(service_id, "ERROR", rem_b.end().to_s())
+      return err_resp(502, "failed to destroy ${failed_cids.size} service container(s): ${first_err}")
     }
     _ = switch cdb.delete_service(service_id) {
       case ok: Bool { ok }
