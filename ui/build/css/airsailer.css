@@ -98,7 +98,23 @@
 
 .as-dot-ok { background: oklch(0.696 0.17 162.48); }
 .as-dot-warn { background: oklch(0.769 0.188 70.08); }
-.as-dot-err { background: var(--destructive); }
+.as-dot-err, .as-dot-bad { background: var(--destructive); }
+
+.as-muted { color: var(--muted-foreground); }
+
+.as-pre {
+  margin: 0;
+  padding: 0.75rem;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--muted);
+  color: var(--foreground);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: var(--text-xs);
+  white-space: pre-wrap;
+  word-break: break-all;
+  overflow-x: auto;
+}
 
 .as-grid-2 {
   display: grid;

@@ -29,8 +29,9 @@ airsailer-agent serve --config=/etc/airsailer/agent.json
 # Run safe fstrim across running containers
 airsailer-agent trim --config=/etc/airsailer/agent.json
 
-# Control plane, online SQLite backup, & super-admin contingency recovery
+# Control plane, online SQLite backup, super-admin recovery, & emergency Tether ticket
 airsailer-control reset-superadmin --email=admin@example.com --password=ChangeMe123!
+airsailer-control tether-ticket --ip=<workstation-ip> --join-host=<control-ip> --join-port=9444 --join-firewall --db=/var/lib/airsailer/control.db
 airsailer-control backup --db=/var/lib/airsailer/control.db --out=/var/backups/airsailer-control.db
 airsailer-control serve --host=127.0.0.1 --port=8080 --db=/var/lib/airsailer/control.db --mtls-dir=/var/lib/airsailer/control/pki --join-host=<control-ip> --join-port=9444 --join-firewall --tether-host=<control-ip> --tether-port=9445 --heartbeat-sec=30
 
@@ -165,8 +166,9 @@ Each node maintains an isolated `inet airsailer_isolation` `nftables` table deri
 
 Cloud Servers run as zero-overprovisioning system containers with **LXCFS 7.0** resource isolation (`/proc/cpuinfo`, `/proc/meminfo`, `/proc/uptime`) and support two creation modes across **Fast SSD/NVMe (`ssd`)** and **Budget HDD (`hdd`)** storage tiers:
 
-- **Pre-Configured Plans (`GET /api/v1/plans`):** Fixed resource packages (`cs.small` through `cs.4xlarge`) with optional tier-specific pricing and platform-managed CPU profiles (entry-level plans may use internal fractional cgroup2 `cpu.max` quotas while keeping RAM and disk strictly exclusive; internal CPU sharing parameters are visible only to platform administrators).
-- **Flexible Resources (`GET /api/v1/pricing/flexible`):** Independent CPU, RAM, and disk selection with 100% exclusive CPU cores, exclusive RAM, and exclusive disk priced per resource unit and per storage tier (`ssd` vs. `hdd`).
+- **Pre-Configured Plans (`GET/POST /api/v1/plans`, `PUT/DELETE /api/v1/plans/:id`):** Fixed resource packages (`cs.small` through `cs.4xlarge`) with optional tier-specific pricing (including `0` for private/self-hosted installs, toggleable via `PUT /api/v1/admin/pricing/settings`) and platform-managed CPU profiles (entry-level plans may use internal fractional cgroup2 `cpu.max` quotas while keeping RAM and disk strictly exclusive; internal CPU sharing parameters are visible only to platform administrators).
+- **Flexible Resources (`GET/PUT /api/v1/pricing/flexible`):** Independent CPU, RAM, and disk selection with 100% exclusive CPU cores, exclusive RAM, and exclusive disk priced per resource unit and per storage tier (`ssd` vs. `hdd`).
+- **Automatic Container IPAM:** Private IPv4 addresses inside each node's `container_subnet` are assigned automatically and atomically inside `BEGIN IMMEDIATE` (skipping network, `.1` gateway, host IPs, and broadcast) whenever `primary_ip` is omitted.
 - **Cascading OS Templates (`GET /api/v1/templates`):** Administrators can manage available distributions, releases, and optional display version prefixes (`<version> - <release>`).
 
 ### Online Resize, Thin-Snapshot Cloning, & Live Stats
@@ -270,14 +272,15 @@ Reserved platform, system, and infrastructure names (`admin`, `superadmin`, `roo
 2. Issue a single-use workstation enrollment ticket via `Access & System → Tether → + Enroll Tether Device` or `POST /api/v1/tether/tickets` with your workstation's public IP.
 3. Run the printed `airsailer-tether enroll --control=https://<control-ip>:9444 --token=<token> --ca-sha256=<fp>` command on your workstation. It pins the Cluster CA, mints a client certificate (`0600` key) and a per-device 256-bit `X-Airsailer-Tether-Token`, and saves them under `~/.config/airsailer-tether`.
 4. Run `airsailer-tether ui` and open `http://127.0.0.1:8080` in your browser. All traffic is forwarded over native mTLS to port `9445` with two-factor transport verification (Cluster CA mTLS + SQLite-verified device token for instant revocation and strict isolation from compute-node certificates).
+5. **Tether-Only Privileged Login Ratchet:** Regular customer `user` accounts can log in on the public Web UI at any time. Privileged accounts (`super_admin`, `admin`, and staff-permissioned users) are strictly restricted to `airsailer-tether` once at least one active Tether device is enrolled; before any Tether device exists (fresh-install bootstrap mode), only `super_admin` may log in on the direct Web UI (with a warning banner). If all Tether workstations are lost, `airsailer-control tether-ticket --ip=<workstation-ip>` mints a fresh recovery ticket over SSH.
 
 ---
 
 ## Security Model & Backup Operations
 
-- **Authentication & Lockout:** Passwords hashed with `bcrypt`, mandatory-capable RFC 6238 TOTP 2FA with atomic replay protection and session token rotation upon verification, constant-time secret comparison, timing-equalized login failures, and persistent brute-force lockout (`HTTP 429`).
-- **Encryption at Rest:** TLS private keys, TOTP secrets, and cluster CA keys encrypted with AES-256-GCM using authenticated associated data (AAD).
-- **Web UI Hardening:** Embedded Alumna CSS + Alumna ShadCN SPA served with strict CSP (`default-src 'self'; script-src 'self'; frame-ancestors 'none'`), zero inline event handlers, `sessionStorage` bearer tokens, and `Cache-Control: no-store` on all API responses.
+- **Authentication & Lockout:** Passwords hashed with `bcrypt`, optional 30-day "Remember me" sessions (`12h` default in `sessionStorage`, `30d` in `localStorage` when opted in), mandatory-capable RFC 6238 TOTP 2FA with offline inline SVG QR code + atomic replay protection and session token rotation upon verification, constant-time secret comparison, timing-equalized login failures, and persistent brute-force lockout (`HTTP 429`).
+- **Encryption at Rest:** TLS private keys, TOTP secrets, SMTP passwords, and cluster CA keys encrypted with AES-256-GCM using authenticated associated data (AAD).
+- **Web UI Hardening:** Embedded **Alumna Frontend (Svelte 5)** + Alumna CSS + Alumna ShadCN SPA served with strict CSP (`default-src 'self'`, SHA-256 pinned importmap, zero `'unsafe-inline'` scripts, `frame-ancestors 'none'`), zero inline event handlers, immutable caching on content-hashed vendor chunks, and `Cache-Control: no-store` on all API responses.
 - **Online SQLite Backups:** `airsailer-control backup --db=... --out=...` uses SQLite's online backup API (`VACUUM INTO`) for consistent point-in-time snapshots without stopping the control plane.
 
 ---
@@ -288,10 +291,10 @@ All `/api/v1/*` endpoints (except `/api/v1/health`, `/api/v1/auth/login`, and `/
 
 | Group | Endpoints |
 | --- | --- |
-| **Auth & Account** | `GET /api/v1/health`, `GET /api/v1/features`, `POST /api/v1/auth/login`, `POST /api/v1/auth/logout`, `GET /api/v1/auth/me`, `POST /api/v1/auth/totp/setup`, `POST /api/v1/auth/totp/verify`, `POST /api/v1/auth/password-reset/request`, `POST /api/v1/auth/password-reset/confirm` |
+| **Auth & Account** | `GET /api/v1/health`, `GET /api/v1/features`, `POST /api/v1/auth/login`, `POST /api/v1/auth/logout`, `GET /api/v1/auth/me`, `POST /api/v1/auth/password-change`, `POST /api/v1/auth/totp/setup`, `POST /api/v1/auth/totp/verify`, `POST /api/v1/auth/password-reset/request`, `POST /api/v1/auth/password-reset/confirm` |
 | **Users, Staff, & Audit (Admin)** | `GET/POST /api/v1/users`, `DELETE /api/v1/users/:id`, `GET/PUT /api/v1/admin/staff/:id/permissions`, `GET /api/v1/audit` |
-| **Organizations & Projects** | `GET/POST /api/v1/orgs`, `GET/POST /api/v1/orgs/:id/members`, `DELETE /api/v1/orgs/:id/members/:uid`, `GET/POST /api/v1/projects`, `POST /api/v1/projects/:id/members` |
-| **Regions, Cluster, & Plans (Admin)** | `GET/POST /api/v1/clusters`, `DELETE /api/v1/clusters/:id`, `GET/POST /api/v1/plans`, `DELETE /api/v1/plans/:id`, `GET/PUT /api/v1/pricing/flexible`, `GET/POST /api/v1/templates`, `PATCH /api/v1/templates/:id`, `DELETE /api/v1/templates/:id`, `GET /api/v1/cluster/ca`, `GET/POST /api/v1/nodes`, `GET /api/v1/nodes/telemetry`, `POST /api/v1/nodes/:id/cordon`, `GET/POST /api/v1/nodes/join-tickets`, `DELETE /api/v1/nodes/join-tickets/:id`, `POST /api/v1/nodes/:id/revoke-cert`, `GET /api/v1/nodes/:id/topology`, `POST /api/v1/nodes/:id/lan-group` |
+| **Organizations & Projects** | `GET/POST /api/v1/orgs`, `GET/POST /api/v1/orgs/:id/members`, `DELETE /api/v1/orgs/:id/members/:uid`, `GET/POST /api/v1/projects`, `PATCH /api/v1/projects/:id`, `POST /api/v1/projects/:id/members` |
+| **Regions, Cluster, & Plans (Admin)** | `GET/POST /api/v1/clusters`, `DELETE /api/v1/clusters/:id`, `GET/POST /api/v1/plans`, `PUT/DELETE /api/v1/plans/:id`, `GET/PUT /api/v1/pricing/flexible`, `PUT /api/v1/admin/pricing/settings`, `GET/POST /api/v1/templates`, `PATCH /api/v1/templates/:id`, `DELETE /api/v1/templates/:id`, `GET /api/v1/cluster/ca`, `GET/POST /api/v1/nodes`, `GET /api/v1/nodes/telemetry`, `POST /api/v1/nodes/:id/cordon`, `GET/POST /api/v1/nodes/join-tickets`, `DELETE /api/v1/nodes/join-tickets/:id`, `POST /api/v1/nodes/:id/revoke-cert`, `GET /api/v1/nodes/:id/topology`, `POST /api/v1/nodes/:id/lan-group` |
 | **Tether Devices (Admin)** | `POST /api/v1/tether/tickets`, `GET /api/v1/tether/devices`, `DELETE /api/v1/tether/devices/:id` |
 | **Cloud Servers & Monitors** | `GET/POST /api/v1/containers`, `POST /api/v1/containers/:id/{start,stop,restart,resize,clone}`, `GET /api/v1/containers/:id/stats`, `GET/PUT /api/v1/containers/:id/monitor`, `DELETE /api/v1/containers/:id` |
 | **Applications & TLS** | `GET/POST /api/v1/proxies`, `DELETE /api/v1/proxies/:id`, `GET/POST /api/v1/certificates`, `GET /api/v1/certificates/expiring`, `DELETE /api/v1/certificates/:id` |

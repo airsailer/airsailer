@@ -86,13 +86,7 @@ import control.validation {
   is_valid_display_identifier,
   is_valid_lan_group
 }
-import control.ui {
-  render_airsailer_css,
-  render_alumna_css,
-  render_alumna_shadcn_css,
-  render_dashboard_html,
-  render_dashboard_js
-}
+import control.ui { UiAsset, lookup_ui_asset, render_dashboard_html, ui_csp_header }
 
 pub class ControlApi {
   pub db_path: String
@@ -155,38 +149,22 @@ pub class ControlApi {
     path = req.path
     body = req.body_text() ?? ""
 
-    // Serve Admin Web UI with strict security headers (zero unsafe-inline scripts).
+    // Serve embedded Alumna Frontend (Svelte 5 + Alumna ShadCN) Web UI with strict CSP.
     if method == "GET" && (path == "/" || path == "/index.html") {
       return http.Response.text(render_dashboard_html(), 200)
         .header("Content-Type", "text/html; charset=utf-8")
         .header("X-Frame-Options", "DENY")
         .header("X-Content-Type-Options", "nosniff")
-        .header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'self'")
+        .header("Content-Security-Policy", ui_csp_header())
         .header("Cache-Control", "no-store")
     }
-    if method == "GET" && path == "/app.js" {
-      return http.Response.text(render_dashboard_js(), 200)
-        .header("Content-Type", "application/javascript; charset=utf-8")
-        .header("X-Content-Type-Options", "nosniff")
-        .header("Cache-Control", "no-store")
-    }
-    if method == "GET" && path == "/css/alumna.css" {
-      return http.Response.text(render_alumna_css(), 200)
-        .header("Content-Type", "text/css; charset=utf-8")
-        .header("X-Content-Type-Options", "nosniff")
-        .header("Cache-Control", "public, max-age=3600")
-    }
-    if method == "GET" && path == "/css/alumna-shadcn.css" {
-      return http.Response.text(render_alumna_shadcn_css(), 200)
-        .header("Content-Type", "text/css; charset=utf-8")
-        .header("X-Content-Type-Options", "nosniff")
-        .header("Cache-Control", "public, max-age=3600")
-    }
-    if method == "GET" && path == "/css/airsailer.css" {
-      return http.Response.text(render_airsailer_css(), 200)
-        .header("Content-Type", "text/css; charset=utf-8")
-        .header("X-Content-Type-Options", "nosniff")
-        .header("Cache-Control", "no-store")
+    if method == "GET" && !path.starts_with("/api/") {
+      if asset = lookup_ui_asset(path) {
+        return http.Response.text(asset.body, 200)
+          .header("Content-Type", asset.content_type)
+          .header("X-Content-Type-Options", "nosniff")
+          .header("Cache-Control", asset.cache_control)
+      }
     }
 
     if method == "GET" && path == "/api/v1/health" {

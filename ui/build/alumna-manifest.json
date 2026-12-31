@@ -1,0 +1,74 @@
+{
+	"version": "4.0.0-alpha.14",
+	"base": "",
+	"ssg": false,
+	"prerender": [],
+	"lookup": {},
+	"areas": [
+		"main"
+	],
+	"routes": {
+		"/": {
+			"areas": {
+				"main": "App"
+			},
+			"redirect": null,
+			"layout": null,
+			"middleware": []
+		},
+		"/*": {
+			"areas": {
+				"main": "App"
+			},
+			"redirect": null,
+			"layout": null,
+			"middleware": []
+		}
+	},
+	"deps": {
+		"/": [
+			"store",
+			"ui/Place",
+			"views/NodesView",
+			"views/TemplatesView",
+			"views/PlansView",
+			"views/AdminDnsView",
+			"views/AdminOpsView",
+			"views/ServersView",
+			"views/DnsView",
+			"views/AppsView",
+			"views/ServicesView",
+			"views/CertsView",
+			"views/SupportView",
+			"views/TetherView",
+			"views/OrgsView",
+			"views/UsersView",
+			"views/AuditView",
+			"qr",
+			"views/ProfileView",
+			"App"
+		],
+		"/*": [
+			"store",
+			"ui/Place",
+			"views/NodesView",
+			"views/TemplatesView",
+			"views/PlansView",
+			"views/AdminDnsView",
+			"views/AdminOpsView",
+			"views/ServersView",
+			"views/DnsView",
+			"views/AppsView",
+			"views/ServicesView",
+			"views/CertsView",
+			"views/SupportView",
+			"views/TetherView",
+			"views/OrgsView",
+			"views/UsersView",
+			"views/AuditView",
+			"qr",
+			"views/ProfileView",
+			"App"
+		]
+	}
+}
