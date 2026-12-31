@@ -437,7 +437,7 @@ fn test_service_provisioner_scripts {
   gc = render_service_cluster_init_script("garnet", "cluster", ["10.100.1.6", "10.100.2.4", "10.100.3.3", "10.100.4.3", "10.100.1.7", "10.100.2.5"], "sec123")
   assert_true(gc.contains("CLUSTER ADDSLOTSRANGE 0 5460") && gc.contains("CLUSTER MEET"), "garnet cluster init assigns 16384 slots and meets peers")
   ns = render_service_bootstrap_script("nats", "cluster", "ev1", 0, "10.100.1.8", ["10.100.1.8", "10.100.2.6", "10.100.3.4"], "sec123")
-  assert_true(ns.contains("nats-server") && ns.contains("nats://10.100.2.6:6222"), "nats cluster bootstrap configures routes")
+  assert_true(ns.contains("nats-server") && ns.contains("server_name: \"ev1-1\"") && ns.contains("nats://10.100.2.6:6222") && ns.contains("127.0.0.1:8222/varz"), "nats cluster bootstrap sets unique server_name, configures routes, and verifies /varz")
   ls = render_service_bootstrap_script("app-laravel", "single", "shop", 0, "10.100.1.9", ["10.100.1.9"], "sec123")
   assert_true(ls.contains("php-fpm") && ls.contains("php-mysql") && ls.contains("php-redis") && ls.contains("include fastcgi_params;"), "laravel bootstrap installs php-fpm, pdo, phpredis, and valid nginx fastcgi_params")
   conn = format_live_connection_summary("mariadb", "single", ["10.100.1.2"], 3306, "sec123")
