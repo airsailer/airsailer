@@ -31,9 +31,11 @@ import control.db {
   AuditRow,
   CertificateRow,
   ContainerRow,
+  ContainerTemplateRow,
   ControlDb,
   DnsRecordRow,
   DnsZoneRow,
+  NodeCpuCapacity,
   NodeRow,
   NodeTelemetryRow,
   NodeTopologyRow,
@@ -371,6 +373,26 @@ pub class ControlApi {
       }
     }
 
+    // Container Templates (cascading Distro -> Release catalog + optional version prefixes)
+    if path == "/api/v1/templates" {
+      if method == "GET" {
+        inc_all = is_admin(sess) && query_has_flag(req.query(), "all")
+        return self.handle_list_templates(cdb, !inc_all)
+      }
+      if method == "POST" {
+        if !is_admin(sess) { return err_resp(403, "admin role required") }
+        return self.handle_create_template(cdb, sess, body)
+      }
+    }
+    if path.starts_with("/api/v1/templates/") {
+      tid = path.slice(18, path.size)
+      if !tid.contains("/") && tid.size > 0 {
+        if !is_admin(sess) { return err_resp(403, "admin role required") }
+        if method == "PATCH" { return self.handle_update_template(cdb, sess, tid, body) }
+        if method == "DELETE" { return self.handle_delete_template(cdb, sess, tid) }
+      }
+    }
+
     // Containers (Infrastructure -> Computing)
     if path == "/api/v1/containers" {
       if method == "GET" { return self.handle_list_containers(cdb, sess) }
@@ -704,6 +726,16 @@ pub class ControlApi {
       b.set("container_subnet", n.container_subnet)
       b.set("status", n.status)
       b.set("lxcfs_healthy", n.lxcfs_healthy)
+      switch cdb.get_node_cpu_capacity(n.id) {
+        case cap: NodeCpuCapacity {
+          b.set("total_cores", cap.total_cores)
+          b.set("exclusive_cores", cap.exclusive_cores)
+          b.set("shared_millicores", cap.shared_millicores)
+          b.set("available_exclusive_cores", cap.available_exclusive_cores)
+          b.set("available_shared_millicores", cap.available_shared_millicores)
+        }
+        case ControlError { }
+      }
       if admin {
         b.set("private_ip", n.private_ip)
         b.set("agent_url", n.agent_url)
@@ -1646,6 +1678,84 @@ pub class ControlApi {
       parts.push(b.end().to_s())
     }
     ok_json("[${parts.join(",")}]")
+  }
+
+  // --- Container Templates ---
+
+  fn handle_list_templates(cdb: ControlDb, only_enabled: Bool): http.Response {
+    tpls = switch cdb.list_container_templates(only_enabled) {
+      case xs: Array(ContainerTemplateRow) { xs }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    parts: Array(String) = []
+    for t in tpls {
+      b = json.Json.object()
+      b.set("id", t.id)
+      b.set("distro", t.distro)
+      b.set("release", t.distro_release)
+      b.set("version_prefix", t.version_prefix)
+      b.set("enabled", t.enabled)
+      parts.push(b.end().to_s())
+    }
+    ok_json("[${parts.join(",")}]")
+  }
+
+  fn handle_create_template(cdb: ControlDb, sess: SessionRow, body: String): http.Response {
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return err_resp(400, "invalid JSON: ${err.message}") }
+    }
+    distro = (doc.str("distro") ?? "").strip().to_lower()
+    rel = (doc.str("release") ?? "").strip().to_lower()
+    vp = (doc.str("version_prefix") ?? "").strip()
+    enabled = doc.bool("enabled") ?? true
+    if !is_valid_agent_segment(distro) || !is_valid_agent_segment(rel) {
+      return err_resp(400, "distro and release must be valid identifiers")
+    }
+    if vp.size > 32 || (vp.size > 0 && !is_valid_display_identifier(vp)) {
+      return err_resp(400, "invalid version_prefix '${vp}'")
+    }
+    t = switch cdb.create_container_template(distro, rel, vp, enabled) {
+      case row: ContainerTemplateRow { row }
+      case err: ControlError { return err_resp(400, err.message()) }
+    }
+    _ = cdb.record_audit(sess.user_id, "template.create", "${t.distro}:${t.distro_release}:${t.version_prefix}")
+    b = json.Json.object()
+    b.set("id", t.id)
+    b.set("distro", t.distro)
+    b.set("release", t.distro_release)
+    b.set("version_prefix", t.version_prefix)
+    b.set("enabled", t.enabled)
+    http.Response.json(b.end().to_s(), 201).header("Cache-Control", "no-store")
+  }
+
+  fn handle_update_template(cdb: ControlDb, sess: SessionRow, tid: String, body: String): http.Response {
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return err_resp(400, "invalid JSON: ${err.message}") }
+    }
+    vp = (doc.str("version_prefix") ?? "").strip()
+    enabled = doc.bool("enabled") ?? true
+    if vp.size > 32 || (vp.size > 0 && !is_valid_display_identifier(vp)) {
+      return err_resp(400, "invalid version_prefix '${vp}'")
+    }
+    ok = switch cdb.update_container_template(tid, vp, enabled) {
+      case b: Bool { b }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    if !ok { return err_resp(404, "template not found") }
+    _ = cdb.record_audit(sess.user_id, "template.update", "${tid}:${vp}:${enabled}")
+    ok_json("{\"ok\":true}")
+  }
+
+  fn handle_delete_template(cdb: ControlDb, sess: SessionRow, tid: String): http.Response {
+    ok = switch cdb.delete_container_template(tid) {
+      case b: Bool { b }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    if !ok { return err_resp(404, "template not found") }
+    _ = cdb.record_audit(sess.user_id, "template.delete", tid)
+    ok_json("{\"deleted\":true}")
   }
 
   // --- Hybrid Node Topology ---

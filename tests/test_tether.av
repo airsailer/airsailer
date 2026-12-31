@@ -20,7 +20,7 @@ import control.crypto { ControlError, derive_master_key, random_token_hex }
 import control.db { ClusterCaRow, ControlDb, UserRow }
 import control.join_firewall { JoinFirewall, NftExecResult }
 import control.join_service { JoinService, dispatch_join_tls_request, ensure_cluster_ca }
-import control.mtls_http { MtlsHttpReply, mtls_http_request }
+import control.mtls_http { MtlsHttpReply, MtlsKeepAliveClient, mtls_http_request, serve_tether_keepalive_conn }
 import tether.client {
   TetherCliArgs,
   TetherConfig,
@@ -308,13 +308,13 @@ fn test_tether_enrollment_and_live_mtls_ui {
       case lst: tls.Listener {
         defer lst.close()
         _ = tport_ch.send(lst.port())
-        // 4 valid mTLS requests + 1 missing-tether-token (node cert) + 1 unauthenticated client + 1 post-revoke request
-        for _i in 0..7 {
+        // 1 keep-alive session (5 sequential requests on 1 TLS handshake) + 1 missing-tether-token + 1 unauthenticated + 1 post-revoke
+        for _i in 0..4 {
           switch lst.accept() {
             case conn: tls.Conn {
-              _ = tls.serve_https_conn(conn, (req: tls.HttpsRequest): tls.HttpsReply {
+              serve_tether_keepalive_conn(conn, (req: tls.HttpsRequest): tls.HttpsReply {
                 dispatch_tether_tls_request(t_api, req)
-              }, 262144, 5000)
+              }, 262144, 1500, 5000, 16)
               conn.close()
             }
             case tls.TlsError { }
@@ -339,26 +339,43 @@ fn test_tether_enrollment_and_live_mtls_ui {
     cert_file: enrolled.cert_file,
     key_file: enrolled.key_file
   }
+  ka = switch MtlsKeepAliveClient.open(live_cfg.control_tether_url, live_cfg.ca_file, live_cfg.cert_file, live_cfg.key_file, live_cfg.device_secret) {
+    case c: MtlsKeepAliveClient { c }
+    case err: ControlError {
+      puts("FAIL MtlsKeepAliveClient.open: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
   fwd = (req: http.Request): http.Response {
-    forward_tether_ui_request(live_cfg, req, (m, u, b, tok, ca, crt, key, ttok) {
-      mtls_http_request(m, u, b, tok, ca, crt, key, 5000, 4194304, ttok)
+    forward_tether_ui_request(live_cfg, req, (m, u, b, tok, _ca, _crt, _key, _ttok) {
+      rest = if u.starts_with("https://") { u.slice(8, u.size) } else { u }
+      slash = rest.index_of("/") ?? rest.size
+      p = if slash < rest.size { rest.slice(slash, rest.size) } else { "/" }
+      ka.request(m, p, b, tok, 5000, 4194304)
     })
   }
 
   r_ui = fwd(http.Request.build("GET", "/"))
-  assert_true(r_ui.status == 200 && (r_ui.body_text() ?? "").contains("alumna-shadcn.css"), "tether forwards Web UI HTML over native mTLS")
+  assert_true(r_ui.status == 200 && (r_ui.body_text() ?? "").contains("alumna-shadcn.css"), "tether forwards Web UI HTML over keep-alive native mTLS")
   assert_true((r_ui.headers().get("x-frame-options") ?? "") == "DENY" && (r_ui.headers().get("x-content-type-options") ?? "") == "nosniff" && (r_ui.headers().get("content-security-policy") ?? "").contains("script-src 'self'"), "tether preserves CSP, X-Frame-Options, and nosniff headers on HTML")
 
   r_css = fwd(http.Request.build("GET", "/css/alumna-shadcn.css"))
-  assert_true(r_css.status == 200 && (r_css.headers().get("content-type") ?? "").contains("text/css"), "tether forwards Alumna ShadCN CSS with text/css Content-Type")
+  assert_true(r_css.status == 200 && (r_css.headers().get("content-type") ?? "").contains("text/css") && (r_css.headers().get("cache-control") ?? "").contains("max-age=300"), "tether forwards Alumna ShadCN CSS with text/css and browser cache header")
 
   r_hlth = fwd(http.Request.build("GET", "/api/v1/health"))
-  assert_true(r_hlth.status == 200 && (r_hlth.body_text() ?? "").contains("airsailer-control"), "tether forwards /api/v1/health over native mTLS")
+  assert_true(r_hlth.status == 200 && (r_hlth.body_text() ?? "").contains("airsailer-control"), "tether reuses keep-alive mTLS connection for /api/v1/health")
 
   r_nodes = fwd(http.Request.build("GET", "/api/v1/nodes", [
     http.Header { name: "Authorization", value: "Bearer ${admin_tok}" }
   ]))
-  assert_true(r_nodes.status == 200, "tether forwards authenticated Bearer API calls over native mTLS")
+  assert_true(r_nodes.status == 200, "tether forwards authenticated Bearer API calls over keep-alive mTLS")
+
+  r_tplq = fwd(http.Request.build("GET", "/api/v1/templates?all=1", [
+    http.Header { name: "Authorization", value: "Bearer ${admin_tok}" }
+  ]))
+  assert_true(r_tplq.status == 200 && (r_tplq.body_text() ?? "").contains("trixie"), "tether preserves query string (?all=1) over keep-alive mTLS")
+  ka.close()
 
   // Valid Cluster CA cert WITHOUT tether device secret (e.g., compute node cert) is rejected 401
   no_tether_tok = switch mtls_http_request("GET", "https://127.0.0.1:${tport}/api/v1/health", "", "", srv_ca, enrolled.cert_file, enrolled.key_file, 5000) {

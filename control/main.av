@@ -20,6 +20,7 @@ import control.join_service {
   resolve_effective_mtls_dir,
   validate_control_serve_flags
 }
+import control.mtls_http { serve_tether_keepalive_conn }
 import control.telemetry { poll_all_nodes_once }
 
 fn print_usage {
@@ -258,16 +259,16 @@ fn main {
             t_client = AgentClient.mtls_client(t_ca, t_chain, t_key)
             t_jsvc = JoinService.create(t_key32, JoinFirewall.system(), t_jport, t_jpub, t_jfw, t_gate, t_host, t_port)
             t_api = ControlApi.new(t_db_path, t_key32, t_tok, t_client, t_jsvc)
-            // Tight 5s request deadline on the single-threaded tls.Conn accept loop until
-            // std.tls.Conn supports moving across spawn boundaries.
+            // Keep-Alive mTLS loop with 1.5s idle timeout so rapid UI/API bursts reuse
+            // one TLS 1.3 handshake (1 RTT per request) without starving other workstations.
             while true {
               conn = switch t_listener.accept() {
                 case c: tls.Conn { c }
                 case tls.TlsError { continue }
               }
-              _ = tls.serve_https_conn(conn, (req: tls.HttpsRequest): tls.HttpsReply {
+              serve_tether_keepalive_conn(conn, (req: tls.HttpsRequest): tls.HttpsReply {
                 dispatch_tether_tls_request(t_api, req)
-              }, 262144, 5000)
+              }, 262144, 1500, 5000, 64)
               conn.close()
             }
           }

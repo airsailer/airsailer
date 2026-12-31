@@ -265,6 +265,48 @@ fn test_orgs_reserved_api_and_lan_subnets {
   ]))
   top_body = r_top.body_text() ?? ""
   assert_true(r_top.status == 200 && top_body.contains("\"needs_wireguard\":false") && top_body.contains("10.10.0.2"), "GET /api/v1/nodes/:id/topology computes direct LAN route with needs_wireguard=false")
+
+  // Container templates catalog + admin CRUD
+  r_tpls = api.handle(http.Request.build("GET", "/api/v1/templates", [
+    http.Header { name: "Authorization", value: "Bearer ${alice_tok}" }
+  ]))
+  tpl_body = r_tpls.body_text() ?? ""
+  assert_true(r_tpls.status == 200 && tpl_body.contains("\"trixie\"") && tpl_body.contains("\"13\""), "GET /api/v1/templates returns seeded Debian 13 trixie")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/templates", [
+    http.Header { name: "Authorization", value: "Bearer ${alice_tok}" }
+  ], "{\"distro\":\"fedora\",\"release\":\"41\",\"version_prefix\":\"41\"}".bytes)).status == 403, "non-admin blocked from creating templates")
+  r_tpl_add = api.handle(http.Request.build("POST", "/api/v1/templates", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"distro\":\"fedora\",\"release\":\"41\",\"version_prefix\":\"41\"}".bytes))
+  assert_true(r_tpl_add.status == 201, "admin can create container template")
+  new_tid = switch json.Json.parse(r_tpl_add.body_text() ?? "") {
+    case v: json.Json { v.str("id") ?? "" }
+    case json.JsonError { "" }
+  }
+  assert_true(api.handle(http.Request.build("PATCH", "/api/v1/templates/${new_tid}", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"version_prefix\":\"41-lts\",\"enabled\":true}".bytes)).status == 200, "admin can update template version_prefix")
+  assert_true(api.handle(http.Request.build("DELETE", "/api/v1/templates/${new_tid}", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ])).status == 200, "admin can delete template")
+
+  // Progressive automatic CPU allocation (4-core node n1)
+  _ = cdb.update_node_telemetry(n1.id, "online", true, 4, 8192, 1024, 10.0, 5.0, "ok")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/containers", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"node_id\":\"${n1.id}\",\"name\":\"excl-a\",\"vcpus\":2,\"millicores\":2000,\"shared_cpu\":false,\"ram_mb\":512,\"disk_gb\":10}".bytes)).status == 200, "progressive CPU allows 2 exclusive cores on 4-core node")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/containers", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"node_id\":\"${n1.id}\",\"name\":\"sh-a\",\"vcpus\":1,\"millicores\":250,\"shared_cpu\":true,\"ram_mb\":512,\"disk_gb\":10}".bytes)).status == 200, "progressive CPU allows 0.25 shared container (claims 1 shared physical core)")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/containers", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"node_id\":\"${n1.id}\",\"name\":\"excl-over\",\"vcpus\":2,\"millicores\":2000,\"shared_cpu\":false,\"ram_mb\":512,\"disk_gb\":10}".bytes)).status == 409, "progressive CPU rejects 2 exclusive cores when only 1 unallocated core remains")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/containers", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"node_id\":\"${n1.id}\",\"name\":\"excl-b\",\"vcpus\":1,\"millicores\":1000,\"shared_cpu\":false,\"ram_mb\":512,\"disk_gb\":10}".bytes)).status == 200, "progressive CPU allows last 1 exclusive core")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/containers", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"node_id\":\"${n1.id}\",\"name\":\"sh-over\",\"vcpus\":2,\"millicores\":1000,\"shared_cpu\":true,\"ram_mb\":512,\"disk_gb\":10}".bytes)).status == 409, "progressive CPU rejects 1000m shared when only 750m remains")
 }
 
 fn main {

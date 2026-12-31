@@ -15,6 +15,7 @@ const state = {
     telemetry: [],
     tickets: [],
     ca: null,
+    templates: [],
     computing: [],
     dns: [],
     dnsRecords: [],
@@ -86,6 +87,7 @@ function initials(email) {
 const ICONS = {
   brand: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M2 20h20"/><path d="M5 17 12 4l7 13H5Z"/></svg>',
   nodes: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="2" y="3" width="20" height="7" rx="1"/><rect x="2" y="14" width="20" height="7" rx="1"/><line x1="6" x2="6.01" y1="6.5" y2="6.5"/><line x1="6" x2="6.01" y1="17.5" y2="17.5"/></svg>',
+  templates: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>',
   computing: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg>',
   dns: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><path d="M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>',
   applications: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18"/></svg>',
@@ -112,6 +114,10 @@ async function boot() {
     state.projects = res.projects || [];
     if (!state.projects.some(p => p.id === state.activeProject)) {
       state.activeProject = state.projects.length ? state.projects[0].id : '';
+    }
+    const isAdmin = state.me && (state.me.role === 'super_admin' || state.me.role === 'admin');
+    if (!isAdmin && ['nodes', 'templates', 'tether', 'users', 'audit'].includes(state.tab)) {
+      state.tab = 'computing';
     }
     await loadTab(state.tab);
   } catch (e) {
@@ -216,7 +222,7 @@ async function doLogout() {
   state.activeProject = '';
   state.tab = 'nodes';
   state.data = {
-    nodes: [], telemetry: [], tickets: [], ca: null, computing: [],
+    nodes: [], telemetry: [], tickets: [], ca: null, templates: [], computing: [],
     dns: [], dnsRecords: [], activeZoneId: '',
     applications: [], databases: [], cache: [], storage: [], recipes: [],
     certificates: [], expiring: [], tether: [],
@@ -236,6 +242,7 @@ async function loadTab(tab) {
   const isAdmin = state.me && (state.me.role === 'super_admin' || state.me.role === 'admin');
   const ep = {
     nodes: '/api/v1/nodes',
+    templates: '/api/v1/templates?all=1',
     computing: '/api/v1/containers',
     dns: '/api/v1/dns/zones',
     applications: '/api/v1/proxies',
@@ -274,7 +281,12 @@ async function loadTab(tab) {
       state.data.ca = ca;
       state.data.tickets = tkts;
     } else if (tab === 'computing' || tab === 'applications') {
-      state.data.nodes = await api('GET', '/api/v1/nodes').catch(() => []);
+      const [nd, tp] = await Promise.all([
+        api('GET', '/api/v1/nodes').catch(() => []),
+        tab === 'computing' ? api('GET', '/api/v1/templates').catch(() => []) : Promise.resolve(state.data.templates || [])
+      ]);
+      state.data.nodes = nd;
+      if (tab === 'computing') state.data.templates = tp;
       if (tab === 'applications') {
         state.data.certificates = await api('GET', '/api/v1/certificates').catch(() => []);
       }
@@ -388,13 +400,72 @@ async function revokeTetherDevice(id) {
   } catch (e) { notify(e.message, true); }
 }
 
+function formatTemplateRelease(t) {
+  return t && t.version_prefix ? `${t.version_prefix} - ${t.release}` : (t ? t.release : '');
+}
+
+function getDistinctDistros() {
+  const seen = [];
+  for (const t of (state.data.templates || [])) {
+    if (t.enabled !== false && !seen.includes(t.distro)) seen.push(t.distro);
+  }
+  return seen.length ? seen : ['debian'];
+}
+
+function getReleasesForDistro(distro) {
+  const list = (state.data.templates || []).filter(t => t.enabled !== false && t.distro === distro);
+  return list.length ? list : [{ distro, release: 'trixie', version_prefix: '13' }];
+}
+
+function nodeCpuHintText(node) {
+  if (!node || !node.total_cores) return 'Progressive allocation (node core telemetry pending)';
+  const excl = Number(node.available_exclusive_cores ?? node.total_cores);
+  const sharedM = Number(node.available_shared_millicores ?? (node.total_cores * 1000));
+  return `${excl} / ${node.total_cores} exclusive cores free · ${(sharedM / 1000).toFixed(2)} shared cores free`;
+}
+
+async function submitTemplate() {
+  try {
+    await api('POST', '/api/v1/templates', {
+      distro: document.getElementById('tp_distro').value,
+      release: document.getElementById('tp_rel').value,
+      version_prefix: document.getElementById('tp_ver').value,
+      enabled: document.getElementById('tp_en').value === '1'
+    });
+    closeModal();
+    await loadTab('templates');
+    notify('Template added.');
+  } catch (e) { showModalError(e.message); }
+}
+
+async function submitEditTemplate() {
+  try {
+    await api('PATCH', '/api/v1/templates/' + encodeURIComponent(state.modal.id), {
+      version_prefix: document.getElementById('tpe_ver').value,
+      enabled: document.getElementById('tpe_en').value === '1'
+    });
+    closeModal();
+    await loadTab('templates');
+    notify('Template updated.');
+  } catch (e) { showModalError(e.message); }
+}
+
+async function deleteTemplate(id) {
+  if (!confirm('Delete this container template?')) return;
+  try {
+    await api('DELETE', '/api/v1/templates/' + encodeURIComponent(id));
+    await loadTab('templates');
+    notify('Template deleted.');
+  } catch (e) { notify(e.message, true); }
+}
+
 async function submitContainer() {
   try {
-    const plan = document.getElementById('c_cpu').value;
-    let vcpus = 1, millicores = 1000, shared_cpu = false;
-    if (plan === 'shared_025') { vcpus = 1; millicores = 250; shared_cpu = true; }
-    else if (plan === 'shared_2x025') { vcpus = 2; millicores = 500; shared_cpu = true; }
-    else { vcpus = Number(plan) || 1; millicores = vcpus * 1000; shared_cpu = false; }
+    const vcpus = Math.max(1, Number(document.getElementById('c_vcpus').value) || 1);
+    const mode = document.getElementById('c_cpu_mode').value;
+    const shared_cpu = mode === 'shared';
+    const sharePct = shared_cpu ? (Number(document.getElementById('c_cpu_share').value) || 25) : 100;
+    const millicores = shared_cpu ? (vcpus * (sharePct === 50 ? 500 : 250)) : (vcpus * 1000);
 
     await api('POST', '/api/v1/containers', {
       project_id: state.activeProject,
@@ -697,7 +768,8 @@ async function removeOrgMember(orgId, userId) {
 }
 
 const TAB_LABELS = {
-  nodes: ['Cluster', 'Nodes & Telemetry'],
+  nodes: ['Platform Admin', 'Nodes & Telemetry'],
+  templates: ['Platform Admin', 'Templates'],
   computing: ['Infrastructure', 'Computing (LXC)'],
   dns: ['Infrastructure', 'Managed DNS (NSD)'],
   applications: ['Platform', 'Applications (Proxies)'],
@@ -705,19 +777,19 @@ const TAB_LABELS = {
   cache: ['Platform', 'Cache & Events'],
   storage: ['Platform', 'Object Storage'],
   certificates: ['Platform', 'Certificates'],
-  tether: ['Access', 'Tether Devices'],
+  tether: ['Platform Admin', 'Tether Devices'],
   orgs: ['Access', 'Organizations'],
-  users: ['System', 'Users'],
-  audit: ['System', 'Audit Log']
+  users: ['Platform Admin', 'Users'],
+  audit: ['Platform Admin', 'Audit Log']
 };
 
 function renderShell() {
   const isAdmin = state.me && (state.me.role === 'super_admin' || state.me.role === 'admin');
   const nav = [
-    ['Cluster', [['nodes', 'Nodes']]],
     ['Infrastructure', [['computing', 'Computing'], ['dns', 'DNS']]],
     ['Platform', [['applications', 'Applications'], ['databases', 'Databases'], ['cache', 'Cache & Events'], ['storage', 'Object Storage'], ['certificates', 'Certificates']]],
-    ['Access & System', [...(isAdmin ? [['tether', 'Tether']] : []), ['orgs', 'Organizations'], ...(isAdmin ? [['users', 'Users'], ['audit', 'Audit Log']] : [])]]
+    ['Access', [['orgs', 'Organizations']]],
+    ...(isAdmin ? [['Platform Admin', [['nodes', 'Nodes & Telemetry'], ['templates', 'Templates'], ['tether', 'Tether'], ['users', 'Users'], ['audit', 'Audit Log']]]] : [])
   ];
 
   const sidebarGroups = nav.map(([group, items]) => `
@@ -725,7 +797,7 @@ function renderShell() {
       <div class="sidebar-label">${esc(group)}</div>
       <nav class="sidebar-menu" aria-label="${esc(group)}">
         ${items.map(([k, lbl]) => `
-          <button class="sidebar-link" type="button" ${state.tab === k ? 'data-active' : ''} data-action="tab" data-tab="${k}">
+          <button class="sidebar-link" type="button" ${state.tab === k ? 'data-active' : ''} data-action="tab" data-tab="${k}" title="${esc(lbl)}">
             ${ICONS[k] || ''}
             <span>${esc(lbl)}</span>
           </button>
@@ -734,12 +806,14 @@ function renderShell() {
     </div>
   `).join('');
 
-  const projControl = state.projects.length > 1
-    ? `<div class="cluster" style="--cluster-gap: 0.375rem; padding: 0 0.25rem">
-         <select class="select" id="project_select" style="flex: 1; min-width: 0">${state.projects.map(p => `<option value="${esc(p.id)}" ${p.id === state.activeProject ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>
-         <button class="button button-outline button-sm" type="button" data-action="open-modal" data-modal="project" title="New Project">+</button>
-       </div>`
-    : `<button class="button button-outline button-sm" type="button" style="width: 100%" data-action="open-modal" data-modal="project">+ New Project</button>`;
+  const projControl = state.sidebarCollapsed
+    ? `<button class="button button-outline button-sm" type="button" style="width: 100%; padding-inline: 0" data-action="open-modal" data-modal="project" title="New Project" aria-label="New Project">+</button>`
+    : (state.projects.length > 1
+      ? `<div class="cluster" style="--cluster-gap: 0.375rem; padding: 0 0.25rem">
+           <select class="select" id="project_select" style="flex: 1; min-width: 0">${state.projects.map(p => `<option value="${esc(p.id)}" ${p.id === state.activeProject ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>
+           <button class="button button-outline button-sm" type="button" data-action="open-modal" data-modal="project" title="New Project">+</button>
+         </div>`
+      : `<button class="button button-outline button-sm" type="button" style="width: 100%" data-action="open-modal" data-modal="project">+ New Project</button>`);
 
   const [sectionLbl, pageLbl] = TAB_LABELS[state.tab] || ['Airsailer', state.tab];
   const toastHtml = state.toast
@@ -941,6 +1015,34 @@ function renderTabBody() {
   const rows = state.data[state.tab] || [];
   const isAdmin = state.me && (state.me.role === 'super_admin' || state.me.role === 'admin');
   if (state.tab === 'nodes') return renderNodesTab(isAdmin);
+
+  if (state.tab === 'templates') {
+    return `<div class="card">
+      <div class="card-header">
+        <div class="card-title">LXC Image Templates</div>
+        <div class="card-description">Manage distributions, releases, and optional version prefixes displayed in container provisioning</div>
+        <div class="card-action"><button class="button button-sm" type="button" data-action="open-modal" data-modal="template_create">+ Add Template</button></div>
+      </div>
+      <div class="card-content">
+        <div class="table-wrap">
+          <table class="table">
+            <thead><tr><th>Distro</th><th>Release</th><th>Version Prefix</th><th>Display Label</th><th>Status</th><th>Actions</th></tr></thead>
+            <tbody>${rows.map(t => `<tr>
+              <td><strong>${esc(t.distro)}</strong></td>
+              <td class="as-mono">${esc(t.release)}</td>
+              <td class="as-mono">${esc(t.version_prefix || '—')}</td>
+              <td>${esc(formatTemplateRelease(t))}</td>
+              <td><span class="badge ${t.enabled ? 'badge-secondary' : 'badge-outline'}">${t.enabled ? 'Enabled' : 'Disabled'}</span></td>
+              <td><div class="cluster" style="--cluster-gap: 0.25rem">
+                <button class="button button-outline button-sm" type="button" data-action="open-edit-template" data-id="${esc(t.id)}" data-distro="${esc(t.distro)}" data-release="${esc(t.release)}" data-ver="${esc(t.version_prefix || '')}" data-en="${t.enabled ? '1' : '0'}">Edit</button>
+                <button class="button button-destructive button-sm" type="button" data-action="delete-template" data-id="${esc(t.id)}">Delete</button>
+              </div></td>
+            </tr>`).join('') || '<tr><td colspan="6" style="text-align: center; color: var(--muted-foreground)">No templates configured</td></tr>'}</tbody>
+          </table>
+        </div>
+      </div>
+    </div>`;
+  }
 
   if (state.tab === 'computing') {
     return `<div class="card">
@@ -1291,26 +1393,69 @@ function renderModal() {
       </div>
     </div>`;
   } else if (m.kind === 'container') {
-    const nodeOpts = (state.data.nodes || []).map(n => `<option value="${esc(n.id)}">${esc(n.name)} (${esc(n.container_subnet)})</option>`).join('');
+    const nodes = state.data.nodes || [];
+    const firstNode = nodes[0] || null;
+    const maxCpu = firstNode && firstNode.total_cores > 0 ? firstNode.total_cores : 64;
+    const nodeOpts = nodes.map(n => `<option value="${esc(n.id)}">${esc(n.name)} (${esc(n.container_subnet)})</option>`).join('');
+    const distros = getDistinctDistros();
+    const firstDistro = distros[0];
+    const releases = getReleasesForDistro(firstDistro);
+    const distroOpts = distros.map(d => `<option value="${esc(d)}">${esc(d)}</option>`).join('');
+    const relOpts = releases.map(t => `<option value="${esc(t.release)}">${esc(formatTemplateRelease(t))}</option>`).join('');
     title = 'Provision LXC Container';
-    desc = 'Allocates dedicated RAM, thin-provisioned disk, and exclusive or fractional shared CPU.';
+    desc = 'Progressive zero-overprovisioning CPU allocation with dedicated RAM and LVM thin disk.';
     body = `<div class="field-group">
       <div class="as-grid-2">
         <div class="field"><label class="label" for="c_node">Node</label><select class="select" id="c_node">${nodeOpts}</select></div>
         <div class="field"><label class="label" for="c_name">Container Name</label><input class="input" id="c_name" placeholder="api-01"></div>
       </div>
       <div class="as-grid-2">
-        <div class="field"><label class="label" for="c_tpl">Distro</label><input class="input" id="c_tpl" value="debian"></div>
-        <div class="field"><label class="label" for="c_rel">Release</label><input class="input" id="c_rel" value="trixie"></div>
+        <div class="field"><label class="label" for="c_tpl">Distro</label><select class="select" id="c_tpl">${distroOpts}</select></div>
+        <div class="field"><label class="label" for="c_rel">Release</label><select class="select" id="c_rel">${relOpts}</select></div>
       </div>
       <div class="as-grid-3">
-        <div class="field"><label class="label" for="c_cpu">CPU Plan</label><select class="select" id="c_cpu"><option value="shared_025">0.25 Shared</option><option value="shared_2x025">2x0.25 Shared</option><option value="1" selected>1 Exclusive</option><option value="2">2 Exclusive</option><option value="4">4 Exclusive</option></select></div>
-        <div class="field"><label class="label" for="c_ram">RAM (MiB)</label><input class="input" id="c_ram" type="number" value="1024"></div>
-        <div class="field"><label class="label" for="c_disk">Disk (GiB)</label><input class="input" id="c_disk" type="number" value="20"></div>
+        <div class="field"><label class="label" for="c_vcpus">CPUs</label><input class="input" id="c_vcpus" type="number" min="1" max="${esc(maxCpu)}" value="1"></div>
+        <div class="field"><label class="label" for="c_cpu_mode">CPU Mode</label><select class="select" id="c_cpu_mode"><option value="exclusive" selected>Exclusive</option><option value="shared">Shared</option></select></div>
+        <div class="field" id="c_cpu_share_wrap" style="display: none"><label class="label" for="c_cpu_share">Share per CPU</label><select class="select" id="c_cpu_share"><option value="25" selected>25% (0.25)</option><option value="50">50% (0.50)</option></select></div>
+      </div>
+      <div id="c_cpu_hint" style="font-size: var(--text-xs); color: var(--muted-foreground)">${esc(nodeCpuHintText(firstNode))}</div>
+      <div class="as-grid-2">
+        <div class="field"><label class="label" for="c_ram">RAM (MiB)</label><input class="input" id="c_ram" type="number" min="64" value="1024"></div>
+        <div class="field"><label class="label" for="c_disk">Disk (GiB)</label><input class="input" id="c_disk" type="number" min="1" value="20"></div>
       </div>
       <div class="field"><label class="label" for="c_ip">Primary IP</label><input class="input as-mono" id="c_ip" placeholder="10.100.1.10"></div>
       <div class="cluster" style="--cluster-gap: 0.5rem">
         <button class="button" type="button" data-action="submit-container">Create</button>
+        <button class="button button-outline" type="button" data-action="close-modal">Cancel</button>
+      </div>
+    </div>`;
+  } else if (m.kind === 'template_create') {
+    title = 'Add Container Template';
+    desc = 'Register an LXC distro/release entry with an optional display version prefix.';
+    body = `<div class="field-group">
+      <div class="as-grid-2">
+        <div class="field"><label class="label" for="tp_distro">Distro</label><input class="input" id="tp_distro" placeholder="debian"></div>
+        <div class="field"><label class="label" for="tp_rel">Release</label><input class="input" id="tp_rel" placeholder="trixie"></div>
+      </div>
+      <div class="as-grid-2">
+        <div class="field"><label class="label" for="tp_ver">Version Prefix (optional)</label><input class="input" id="tp_ver" placeholder="13"></div>
+        <div class="field"><label class="label" for="tp_en">Status</label><select class="select" id="tp_en"><option value="1" selected>Enabled</option><option value="0">Disabled</option></select></div>
+      </div>
+      <div class="cluster" style="--cluster-gap: 0.5rem">
+        <button class="button" type="button" data-action="submit-template">Add Template</button>
+        <button class="button button-outline" type="button" data-action="close-modal">Cancel</button>
+      </div>
+    </div>`;
+  } else if (m.kind === 'template_edit') {
+    title = `Edit Template — ${m.distro} / ${m.release}`;
+    desc = 'Set an optional version prefix (shown as "<version> - <release>") or enable/disable this image.';
+    body = `<div class="field-group">
+      <div class="as-grid-2">
+        <div class="field"><label class="label" for="tpe_ver">Version Prefix (optional)</label><input class="input" id="tpe_ver" value="${esc(m.ver || '')}" placeholder="13"></div>
+        <div class="field"><label class="label" for="tpe_en">Status</label><select class="select" id="tpe_en"><option value="1" ${m.en === '1' ? 'selected' : ''}>Enabled</option><option value="0" ${m.en === '0' ? 'selected' : ''}>Disabled</option></select></div>
+      </div>
+      <div class="cluster" style="--cluster-gap: 0.5rem">
+        <button class="button" type="button" data-action="submit-edit-template">Save</button>
         <button class="button button-outline" type="button" data-action="close-modal">Cancel</button>
       </div>
     </div>`;
@@ -1590,11 +1735,35 @@ document.addEventListener('click', (e) => {
   else if (act === 'select-org') selectOrg(btn.dataset.id);
   else if (act === 'submit-org-member') submitOrgMember();
   else if (act === 'remove-org-member') removeOrgMember(btn.dataset.org, btn.dataset.uid);
+  else if (act === 'submit-template') submitTemplate();
+  else if (act === 'open-edit-template') openModal('template_edit', { id: btn.dataset.id, distro: btn.dataset.distro, release: btn.dataset.release, ver: btn.dataset.ver, en: btn.dataset.en });
+  else if (act === 'submit-edit-template') submitEditTemplate();
+  else if (act === 'delete-template') deleteTemplate(btn.dataset.id);
 });
 
 document.addEventListener('change', (e) => {
-  if (e.target && e.target.id === 'project_select') {
+  if (!e.target) return;
+  if (e.target.id === 'project_select') {
     state.activeProject = e.target.value;
+  } else if (e.target.id === 'c_tpl') {
+    const relEl = document.getElementById('c_rel');
+    if (relEl) {
+      const releases = getReleasesForDistro(e.target.value);
+      relEl.innerHTML = releases.map(t => `<option value="${esc(t.release)}">${esc(formatTemplateRelease(t))}</option>`).join('');
+    }
+  } else if (e.target.id === 'c_node') {
+    const node = (state.data.nodes || []).find(n => n.id === e.target.value) || null;
+    const cpuEl = document.getElementById('c_vcpus');
+    const hintEl = document.getElementById('c_cpu_hint');
+    const maxCpu = node && node.total_cores > 0 ? node.total_cores : 64;
+    if (cpuEl) {
+      cpuEl.max = String(maxCpu);
+      if (Number(cpuEl.value) > maxCpu) cpuEl.value = String(maxCpu);
+    }
+    if (hintEl) hintEl.textContent = nodeCpuHintText(node);
+  } else if (e.target.id === 'c_cpu_mode') {
+    const wrap = document.getElementById('c_cpu_share_wrap');
+    if (wrap) wrap.style.display = e.target.value === 'shared' ? '' : 'none';
   }
 });
 

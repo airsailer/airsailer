@@ -249,6 +249,12 @@ pub fn execute_tether_enroll_live(
   )
 }
 
+// Returns true for immutable embedded UI static assets safe to cache in browser & tether memory.
+pub fn is_cacheable_tether_asset(method: String, path: String): Bool {
+  if method != "GET" { return false }
+  path == "/app.js" || path == "/css/alumna.css" || path == "/css/alumna-shadcn.css" || path == "/css/airsailer.css"
+}
+
 // Forwards a local loopback browser HTTP request over native mTLS to airsailer-control.
 pub fn forward_tether_ui_request(
   cfg: TetherConfig,
@@ -267,14 +273,21 @@ pub fn forward_tether_ui_request(
   } else {
     cfg.control_tether_url
   }
-  path = if req.path.starts_with("/") { req.path } else { "/${req.path}" }
+  raw_path = if req.path.starts_with("/") { req.path } else { "/${req.path}" }
+  q = req.query() ?? ""
+  path = if q.size > 0 { "${raw_path}?${q}" } else { raw_path }
   target_url = "${base}${path}"
   switch call_fn(req.method, target_url, body, bearer, cfg.ca_file, cfg.cert_file, cfg.key_file, cfg.device_secret) {
     case rep: MtlsHttpReply {
+      cc = if rep.status == 200 && is_cacheable_tether_asset(req.method, raw_path) {
+        "private, max-age=300"
+      } else {
+        "no-store"
+      }
       r = http.Response.text(rep.body, rep.status)
         .header("Content-Type", rep.content_type)
         .header("X-Content-Type-Options", "nosniff")
-        .header("Cache-Control", "no-store")
+        .header("Cache-Control", cc)
       if rep.content_type.starts_with("text/html") {
         return r
           .header("X-Frame-Options", "DENY")

@@ -240,6 +240,24 @@ pub struct ServiceRow {
   pub created_at: Int
 }
 
+pub struct ContainerTemplateRow {
+  pub id: String
+  pub distro: String
+  pub distro_release: String
+  pub version_prefix: String
+  pub enabled: Bool
+  pub created_at: Int
+}
+
+pub struct NodeCpuCapacity {
+  pub total_cores: Int
+  pub exclusive_cores: Int
+  pub shared_millicores: Int
+  pub shared_physical_cores: Int
+  pub available_exclusive_cores: Int
+  pub available_shared_millicores: Int
+}
+
 fn normalize_email(raw: String): String {
   s = raw.strip()
   buf = Buf.new()
@@ -395,6 +413,38 @@ pub class ControlDb {
     self.exec_sql("CREATE TABLE IF NOT EXISTS dns_records (id TEXT PRIMARY KEY, zone_id TEXT NOT NULL REFERENCES dns_zones(id) ON DELETE CASCADE, name TEXT NOT NULL, rtype TEXT NOT NULL CHECK(rtype IN ('A', 'AAAA', 'CNAME', 'TXT', 'MX', 'SRV', 'CAA')), value TEXT NOT NULL, ttl INTEGER NOT NULL DEFAULT 300, priority INTEGER NOT NULL DEFAULT 0, managed_by_service_id TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL);")?
 
     self.exec_sql("CREATE TABLE IF NOT EXISTS services (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, category TEXT NOT NULL CHECK(category IN ('application', 'database', 'cache_events', 'object_storage')), recipe TEXT NOT NULL, name TEXT NOT NULL, topology TEXT NOT NULL DEFAULT 'single', config_json TEXT NOT NULL DEFAULT '{}', status TEXT NOT NULL DEFAULT 'PROVISIONING', created_at INTEGER NOT NULL, UNIQUE(project_id, name));")?
+
+    self.exec_sql("CREATE TABLE IF NOT EXISTS container_templates (id TEXT PRIMARY KEY, distro TEXT NOT NULL, release TEXT NOT NULL, version_prefix TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, UNIQUE(distro, release));")?
+    self.seed_default_templates()?
+  }
+
+  fn seed_default_templates: Void | ControlError {
+    st_cnt = self.prep("SELECT COUNT(*) FROM container_templates")?
+    defer { _ = st_cnt.close() }
+    if step_checked(st_cnt)? && st_cnt.col_int(0) > 0 {
+      return
+    }
+    ts = time.now().unix_ms()
+    defaults = [
+      ["tpl_deb_13", "debian", "trixie", "13"],
+      ["tpl_deb_12", "debian", "bookworm", "12"],
+      ["tpl_ubu_2404", "ubuntu", "noble", "24.04"],
+      ["tpl_ubu_2204", "ubuntu", "jammy", "22.04"],
+      ["tpl_alp_321", "alpine", "3.21", ""],
+      ["tpl_alp_320", "alpine", "3.20", ""],
+      ["tpl_rky_9", "rockylinux", "9", ""],
+      ["tpl_alm_9", "almalinux", "9", ""]
+    ]
+    for d in defaults {
+      st = self.prep("INSERT OR IGNORE INTO container_templates (id, distro, release, version_prefix, enabled, created_at) VALUES (?1, ?2, ?3, ?4, 1, ?5)")?
+      defer { _ = st.close() }
+      bind_t(st, 1, d[0])?
+      bind_t(st, 2, d[1])?
+      bind_t(st, 3, d[2])?
+      bind_t(st, 4, d[3])?
+      bind_i(st, 5, ts)?
+      _ = step_checked(st)?
+    }
   }
 
   // --- Users, Auth, Sessions & TOTP ---
@@ -1170,6 +1220,16 @@ pub class ControlDb {
     initial_state: String
   ): String | ControlError {
     self.check_ip_available(primary_ip)?
+    // Atomic progressive zero-overprovisioning CPU check inside BEGIN IMMEDIATE.
+    cap = self.get_node_cpu_capacity(node_id)?
+    if cap.total_cores > 0 {
+      if !shared_cpu && vcpus > cap.available_exclusive_cores {
+        return ControlError.new_err("insufficient exclusive CPUs on node (requested ${vcpus}, available ${cap.available_exclusive_cores} of ${cap.total_cores})")
+      }
+      if shared_cpu && millicores > cap.available_shared_millicores {
+        return ControlError.new_err("insufficient shared CPU capacity on node (requested ${millicores}m, available ${cap.available_shared_millicores}m)")
+      }
+    }
     cid = "cnt_${random_token_hex(8)}"
     st = self.prep("INSERT INTO containers (id, project_id, node_id, name, template, distro_release, vcpus, millicores, shared_cpu, ram_mb, disk_gb, primary_ip, state, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)")?
     defer { _ = st.close() }
@@ -3209,5 +3269,117 @@ pub class ControlDb {
     bind_t(st, 1, id)?
     _ = step_checked(st)?
     true
+  }
+
+  // --- Container Templates & Progressive CPU Allocation ---
+
+  pub fn list_container_templates(only_enabled: Bool = true): Array(ContainerTemplateRow) | ControlError {
+    sql = if only_enabled {
+      "SELECT id, distro, release, version_prefix, enabled, created_at FROM container_templates WHERE enabled = 1 ORDER BY distro ASC, version_prefix DESC, release ASC"
+    } else {
+      "SELECT id, distro, release, version_prefix, enabled, created_at FROM container_templates ORDER BY distro ASC, version_prefix DESC, release ASC"
+    }
+    st = self.prep(sql)?
+    defer { _ = st.close() }
+    out: Array(ContainerTemplateRow) = []
+    while step_checked(st)? {
+      out.push(ContainerTemplateRow {
+        id: st.col_text(0),
+        distro: st.col_text(1),
+        distro_release: st.col_text(2),
+        version_prefix: st.col_text(3),
+        enabled: st.col_int(4) == 1,
+        created_at: st.col_int(5)
+      })
+    }
+    out
+  }
+
+  pub fn create_container_template(distro: String, distro_release: String, version_prefix: String = "", enabled: Bool = true): ContainerTemplateRow | ControlError {
+    d = distro.strip().to_lower()
+    r = distro_release.strip().to_lower()
+    vp = version_prefix.strip()
+    tid = "tpl_${random_token_hex(8)}"
+    ts = time.now().unix_ms()
+    st = self.prep("INSERT INTO container_templates (id, distro, release, version_prefix, enabled, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?
+    defer { _ = st.close() }
+    bind_t(st, 1, tid)?
+    bind_t(st, 2, d)?
+    bind_t(st, 3, r)?
+    bind_t(st, 4, vp)?
+    bind_i(st, 5, if enabled { 1 } else { 0 })?
+    bind_i(st, 6, ts)?
+    _ = step_checked(st)?
+    ContainerTemplateRow { id: tid, distro: d, distro_release: r, version_prefix: vp, enabled: enabled, created_at: ts }
+  }
+
+  pub fn update_container_template(id: String, version_prefix: String, enabled: Bool): Bool | ControlError {
+    st_chk = self.prep("SELECT 1 FROM container_templates WHERE id = ?1")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, id)?
+    if !step_checked(st_chk)? { return false }
+    st = self.prep("UPDATE container_templates SET version_prefix = ?1, enabled = ?2 WHERE id = ?3")?
+    defer { _ = st.close() }
+    bind_t(st, 1, version_prefix.strip())?
+    bind_i(st, 2, if enabled { 1 } else { 0 })?
+    bind_t(st, 3, id)?
+    _ = step_checked(st)?
+    true
+  }
+
+  pub fn delete_container_template(id: String): Bool | ControlError {
+    st_chk = self.prep("SELECT 1 FROM container_templates WHERE id = ?1")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, id)?
+    if !step_checked(st_chk)? { return false }
+    st = self.prep("DELETE FROM container_templates WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, id)?
+    _ = step_checked(st)?
+    true
+  }
+
+  // Progressive automatic CPU capacity accounting for a node:
+  //   - Exclusive containers claim full dedicated physical cores (E).
+  //   - Shared containers dynamically share ceil(S / 1000) physical cores.
+  //   - Available exclusive cores = max(0, N - E - ceil(S / 1000)).
+  //   - Available shared millicores = max(0, (N - E) * 1000 - S).
+  pub fn get_node_cpu_capacity(node_id: String): NodeCpuCapacity | ControlError {
+    st_n = self.prep("SELECT total_cores FROM nodes WHERE id = ?1")?
+    defer { _ = st_n.close() }
+    bind_t(st_n, 1, node_id)?
+    total = if step_checked(st_n)? { st_n.col_int(0) } else { 0 }
+
+    st_e = self.prep("SELECT COALESCE(SUM(vcpus), 0) FROM containers WHERE node_id = ?1 AND shared_cpu = 0 AND state != 'DELETING'")?
+    defer { _ = st_e.close() }
+    bind_t(st_e, 1, node_id)?
+    excl = if step_checked(st_e)? { st_e.col_int(0) } else { 0 }
+
+    st_s = self.prep("SELECT COALESCE(SUM(millicores), 0) FROM containers WHERE node_id = ?1 AND shared_cpu = 1 AND state != 'DELETING'")?
+    defer { _ = st_s.close() }
+    bind_t(st_s, 1, node_id)?
+    shared_m = if step_checked(st_s)? { st_s.col_int(0) } else { 0 }
+
+    shared_phys = if shared_m > 0 { (shared_m + 999) / 1000 } else { 0 }
+    avail_excl = if total > 0 {
+      r = total - excl - shared_phys
+      if r > 0 { r } else { 0 }
+    } else {
+      0
+    }
+    avail_shared = if total > 0 {
+      r = (total - excl) * 1000 - shared_m
+      if r > 0 { r } else { 0 }
+    } else {
+      0
+    }
+    NodeCpuCapacity {
+      total_cores: total,
+      exclusive_cores: excl,
+      shared_millicores: shared_m,
+      shared_physical_cores: shared_phys,
+      available_exclusive_cores: avail_excl,
+      available_shared_millicores: avail_shared
+    }
   }
 }
