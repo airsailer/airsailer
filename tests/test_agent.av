@@ -12,7 +12,13 @@ import agent.nginx_reconciler {
   render_proxy_config,
   upstream_name
 }
-import agent.server { AgentService, build_static_network_pin_script, extract_lxc_config_ips, strip_ip_cidr }
+import agent.server {
+  AgentService,
+  build_static_network_pin_script,
+  extract_lxc_config_ips,
+  parse_veth_route_dev,
+  strip_ip_cidr
+}
 import agent.setup { SetupRunner, StepStatus }
 import sail_containers {
   Client,
@@ -690,6 +696,9 @@ fn main {
     t.check(pin_cmd.contains("ip addr replace 10.100.1.2/32 dev eth0"), "static pin script restores container IPv4")
     t.check(pin_cmd.contains("ip route replace default dev eth0"), "static pin script restores default dev route")
     t.check(pin_cmd.contains("rm -f /etc/resolv.conf"), "static pin script replaces dangling resolv.conf")
+    t.check_eq(parse_veth_route_dev("10.100.1.2 dev veth5vIfg8 scope link \n"), "veth5vIfg8", "parse_veth_route_dev extracts veth interface name")
+    t.check_eq(parse_veth_route_dev("10.100.1.2 dev lo scope link \n"), "", "parse_veth_route_dev ignores non-veth interfaces")
+    t.check_eq(parse_veth_route_dev("10.100.1.2 dev eno1 scope link \n"), "", "parse_veth_route_dev never touches physical eno1")
 
     _ = fs.remove_dir_all(dir)
     nil

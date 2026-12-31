@@ -191,13 +191,27 @@ pub class AgentService {
           return self.handle_container_stats(name)
         }
         if method == "POST" && action == "start" {
-          return void_result(self.sail.start(name))
+          res = self.sail.start(name)
+          switch res {
+            case err: SailError { return json_err(400, err.message()) }
+            else {
+              self.enable_container_veth_proxy_arp(name)
+              return json_ok("{\"ok\":true}")
+            }
+          }
         }
         if method == "POST" && action == "stop" {
           return void_result(self.sail.stop(name))
         }
         if method == "POST" && action == "restart" {
-          return void_result(self.sail.restart(name))
+          res = self.sail.restart(name)
+          switch res {
+            case err: SailError { return json_err(400, err.message()) }
+            else {
+              self.enable_container_veth_proxy_arp(name)
+              return json_ok("{\"ok\":true}")
+            }
+          }
         }
         if method == "POST" && action == "resize" {
           return self.handle_container_resize(name, body_str)
@@ -319,6 +333,11 @@ pub class AgentService {
     switch self.sail.create(spec) {
       case ci: ContainerInfo {
         if nets.size > 0 && ci.state == "RUNNING" {
+          for net_cfg in nets {
+            if net_cfg.mode == NetworkMode.veth_routed && net_cfg.ip.size > 0 {
+              enable_veth_proxy_arp_for_ip(net_cfg.ip)
+            }
+          }
           pin_script = build_static_network_pin_script(nets)
           if pin_script.size > 0 {
             _ = self.sail.exec(name, "/bin/sh", ["-c", pin_script])
@@ -367,6 +386,20 @@ pub class AgentService {
         json_ok(b.end().to_s())
       }
       case err: SailError { json_err(404, err.message()) }
+    }
+  }
+
+  fn enable_container_veth_proxy_arp(name: String) {
+    if !is_valid_agent_segment(name) {
+      return
+    }
+    cfg_path = "${self.config.lxc_base_path}/${name}/config"
+    ips: Array(String) = switch fs.read(cfg_path) {
+      case text: String { extract_lxc_config_ips(text) }
+      case IoError { [] }
+    }
+    for ip in ips {
+      enable_veth_proxy_arp_for_ip(ip)
     }
   }
 
@@ -816,4 +849,39 @@ pub fn build_static_network_pin_script(nets: Array(Network)): String {
   // Prevent systemd-networkd / systemd-resolved inside Debian/Ubuntu LXC images
   // from flushing liblxc-assigned static IPs or leaving a dangling resolv.conf symlink.
   "mkdir -p /etc/systemd/network && printf '[Match]\\nName=eth*\\n\\n[Link]\\nUnmanaged=yes\\n' > /etc/systemd/network/00-airsailer-unmanaged.network; systemctl disable --now systemd-networkd.service systemd-networkd.socket 2>/dev/null || true; rm -f /etc/resolv.conf && printf 'nameserver 1.1.1.1\\nnameserver 8.8.8.8\\n' > /etc/resolv.conf; ${restore_cmds}true"
+}
+
+pub fn parse_veth_route_dev(ip_route_out: String): String {
+  for line in ip_route_out.split("\n") {
+    toks = line.strip().split(" ")
+    i = 0
+    while i + 1 < toks.size {
+      if toks[i] == "dev" {
+        dev = toks[i + 1].strip()
+        if dev.starts_with("veth") && is_valid_template_token(dev) {
+          return dev
+        }
+      }
+      i += 1
+    }
+  }
+  ""
+}
+
+fn enable_veth_proxy_arp_for_ip(ip: String) {
+  clean = strip_ip_cidr(ip)
+  if clean.size == 0 {
+    return
+  }
+  switch process.output("ip", ["-o", "route", "show", clean]) {
+    case out: process.Output {
+      if out.status == 0 {
+        dev = parse_veth_route_dev(out.stdout)
+        if dev.size > 0 {
+          _ = fs.write("/proc/sys/net/ipv4/conf/${dev}/proxy_arp", "1\n")
+        }
+      }
+    }
+    else { }
+  }
 }
