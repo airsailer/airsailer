@@ -224,7 +224,7 @@ Airsailer's PaaS layer compiles declarative recipes (`AtomicRule → CompositeRu
 
 | Category | Built-In Recipes | Supported Topologies |
 | --- | --- | --- |
-| **Databases** | **MongoDB**, PostgreSQL, MariaDB | Single-node; **MongoDB 3- or 5-node PSS Replica Set** (`0400` keyfile, SCRAM-SHA-256, `w=majority`); PostgreSQL & MariaDB 2- or 3-node primary/replica |
+| **Databases** | **MongoDB**, PostgreSQL, MariaDB | Single-node; **MongoDB 3- or 5-node PSS Replica Set** (`0400` keyfile, SCRAM-SHA-256, `w=majority`); PostgreSQL 2- or 3-node primary/replica |
 | **Cache & Events** | **Valkey**, **Microsoft Garnet**, NATS.io, LavinMQ | Single-node; **Valkey 6- or 9-node cluster**; **Garnet 6- or 9-node cluster**; NATS 3- or 5-node cluster |
 | **Object Storage** | **Garage S3** | Single-node; 3- or 5-node HA cluster |
 | **Applications** | Avant, Node.js, PHP/Laravel | Single-node; multi-replica HA |
