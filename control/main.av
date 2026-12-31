@@ -5,10 +5,10 @@ import std.process
 import std.sync { Mutex }
 import std.time
 import std.tls
-import control.agent_client { AgentClient }
+import control.agent_client { AgentClient, is_valid_agent_segment, is_valid_canonical_ip }
 import control.api { ControlApi, dispatch_tether_tls_request }
 import control.crypto { ControlError, derive_master_key }
-import control.db { ControlDb, UserRow }
+import control.db { ClusterCaRow, ControlDb, TetherTicketIssued, UserRow }
 import control.join_firewall { JoinFirewall }
 import control.join_service {
   ControlCliFlags,
@@ -30,6 +30,7 @@ fn print_usage {
   puts("  airsailer-control serve [--host=127.0.0.1] [--port=8080] [--db=/var/lib/airsailer/control.db] [--mtls-dir=/var/lib/airsailer/control/pki] [--join-host=HOST] [--join-port=9444] [--join-firewall] [--tether-host=HOST] [--tether-port=9445] [--heartbeat-sec=30]")
   puts("  airsailer-control backup --db=/var/lib/airsailer/control.db --out=/var/backups/airsailer-control.db")
   puts("  airsailer-control reset-superadmin --email=ADMIN_EMAIL [--password=NEW_PASS | env AIRSAILER_SUPERADMIN_PASSWORD] [--db=/var/lib/airsailer/control.db]")
+  puts("  airsailer-control tether-ticket --ip=WORKSTATION_IP [--name=workstation] [--ttl=600] [--join-host=HOST] [--join-port=9444] [--join-firewall] [--db=/var/lib/airsailer/control.db]")
   puts("")
   puts("Environment:")
   puts("  AIRSAILER_MASTER_KEY    Secret passphrase used to derive the 32-byte AES-256-GCM key at rest")
@@ -123,6 +124,82 @@ fn main {
         exit(1)
       }
     }
+    return
+  }
+
+  if cmd == "tether-ticket" {
+    expected_ip = ""
+    dev_name = "recovery-workstation"
+    ttl = 600
+    for i in 2..args.size {
+      a = args[i]
+      if a.starts_with("--ip=") { expected_ip = a.slice(5, a.size).strip() }
+      if a.starts_with("--name=") { dev_name = a.slice(7, a.size).strip() }
+      if a.starts_with("--ttl=") { ttl = a.slice(6, a.size).strip().to_i() ?? 600 }
+    }
+    if !is_valid_canonical_ip(expected_ip) {
+      puts("error: valid --ip=WORKSTATION_IP is required")
+      exit(1)
+    }
+    if !is_valid_agent_segment(dev_name) {
+      puts("error: invalid --name='${dev_name}'")
+      exit(1)
+    }
+    if ttl < 60 || ttl > 3600 {
+      puts("error: --ttl must be between 60 and 3600 seconds")
+      exit(1)
+    }
+    cdb = switch ControlDb.open(db_path, false) {
+      case d: ControlDb { d }
+      case err: ControlError {
+        puts("error: ${err.message()}")
+        exit(1)
+        return
+      }
+    }
+    defer cdb.close()
+    ca_fp = switch cdb.get_cluster_ca() {
+      case c: ClusterCaRow { c.ca_fingerprint }
+      case nil {
+        puts("error: Cluster CA not initialized yet; start airsailer-control serve with --mtls-dir first")
+        exit(1)
+        return
+      }
+      case err: ControlError {
+        puts("error: ${err.message()}")
+        exit(1)
+        return
+      }
+    }
+    issued = switch cdb.create_tether_ticket(dev_name, expected_ip, ttl, "cli-root") {
+      case t: TetherTicketIssued { t }
+      case err: ControlError {
+        puts("error: ${err.message()}")
+        exit(1)
+        return
+      }
+    }
+    if join_firewall {
+      ips = switch cdb.active_join_allowed_ips() {
+        case xs: Array(String) { xs }
+        case ControlError { [expected_ip] }
+      }
+      fw = JoinFirewall.system()
+      switch fw.sync_allowed_ips(join_port, ips) {
+        case err: ControlError {
+          _ = cdb.revoke_tether_ticket(issued.ticket.id)
+          puts("error: failed to apply join firewall whitelist: ${err.message()}")
+          exit(1)
+          return
+        }
+        else { }
+      }
+    }
+    _ = cdb.record_audit("cli-root", "tether.ticket_cli", "${issued.ticket.id}:${dev_name}:${expected_ip}")
+    eff_host = if join_host.size > 0 { join_host } else { "<control-ip>" }
+    host_disp = if eff_host.contains(":") { "[${eff_host}]" } else { eff_host }
+    puts("Tether enrollment ticket created (id=${issued.ticket.id}, ip=${expected_ip}, ttl=${ttl}s):")
+    puts("airsailer-tether enroll --control=https://${host_disp}:${join_port} --token=${issued.raw_token} --ca-sha256=${ca_fp}")
     return
   }
 

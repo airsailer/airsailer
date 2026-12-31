@@ -150,7 +150,7 @@ pub class ControlApi {
     }
   }
 
-  pub fn handle(req: http.Request): http.Response {
+  pub fn handle(req: http.Request, via_tether: Bool = false): http.Response {
     method = req.method
     path = req.path
     body = req.body_text() ?? ""
@@ -203,7 +203,7 @@ pub class ControlApi {
     defer cdb.close()
 
     if method == "POST" && path == "/api/v1/auth/login" {
-      return self.handle_login(cdb, body)
+      return self.handle_login(cdb, body, via_tether)
     }
     if method == "POST" && path == "/api/v1/auth/password-reset/request" {
       return self.handle_password_reset_request(cdb, body)
@@ -232,7 +232,10 @@ pub class ControlApi {
     }
 
     if method == "GET" && path == "/api/v1/auth/me" {
-      return self.handle_me(cdb, sess)
+      return self.handle_me(cdb, sess, via_tether)
+    }
+    if method == "POST" && path == "/api/v1/auth/password-change" {
+      return self.handle_password_change(cdb, sess, raw_token, body)
     }
     if method == "POST" && path == "/api/v1/auth/totp/setup" {
       return self.handle_totp_setup(cdb, sess, raw_token)
@@ -266,6 +269,12 @@ pub class ControlApi {
     if path == "/api/v1/projects" {
       if method == "GET" { return self.handle_list_projects(cdb, sess) }
       if method == "POST" { return self.handle_create_project(cdb, sess, body) }
+    }
+    if path.starts_with("/api/v1/projects/") && method == "PATCH" {
+      pid = path.slice(17, path.size)
+      if !pid.contains("/") && pid.size > 0 {
+        return self.handle_rename_project(cdb, sess, pid, body)
+      }
     }
 
     // Cluster CA & Ephemeral Join Tickets (admin / super_admin only)
@@ -526,11 +535,12 @@ pub class ControlApi {
         return self.handle_create_plan(cdb, sess, body)
       }
     }
-    if path.starts_with("/api/v1/plans/") && method == "DELETE" {
+    if path.starts_with("/api/v1/plans/") {
       plid = path.slice(14, path.size)
       if !plid.contains("/") && plid.size > 0 {
         if !is_admin(sess) { return err_resp(403, "admin role required") }
-        return self.handle_delete_plan(cdb, sess, plid)
+        if method == "PUT" { return self.handle_update_plan(cdb, sess, plid, body) }
+        if method == "DELETE" { return self.handle_delete_plan(cdb, sess, plid) }
       }
     }
     if path == "/api/v1/pricing/flexible" {
@@ -539,6 +549,10 @@ pub class ControlApi {
         if !is_admin(sess) { return err_resp(403, "admin role required") }
         return self.handle_set_flexible_pricing(cdb, sess, body)
       }
+    }
+    if path == "/api/v1/admin/pricing/settings" && method == "PUT" {
+      if !is_admin(sess) { return err_resp(403, "admin role required") }
+      return self.handle_set_pricing_settings(cdb, sess, body)
     }
 
     // Container Templates (cascading Distro -> Release catalog + optional version prefixes)
@@ -623,13 +637,14 @@ pub class ControlApi {
     err_resp(404, "not found")
   }
 
-  fn handle_login(cdb: ControlDb, body: String): http.Response {
+  fn handle_login(cdb: ControlDb, body: String, via_tether: Bool): http.Response {
     doc = switch json.Json.parse(body) {
       case v: json.Json { v }
       case err: json.JsonError { return err_resp(400, "invalid JSON: ${err.message}") }
     }
     email = doc.str("email") ?? ""
     password = doc.str("password") ?? ""
+    remember_me = doc.bool("remember_me") ?? false
     user = switch cdb.authenticate_password(email, password) {
       case u: UserRow { u }
       case err: ControlError {
@@ -640,7 +655,30 @@ pub class ControlApi {
         return err_resp(401, msg)
       }
     }
-    token = switch cdb.create_session(user.id, !user.totp_enabled) {
+    // Privileged accounts (super_admin, admin, or staff-permissioned users) must log in
+    // via airsailer-tether once at least one Tether device is enrolled. Before any Tether
+    // device exists (bootstrap mode), only super_admin may log in on the direct Web UI.
+    staff_csv = switch cdb.get_staff_permissions(user.id) {
+      case s: String { s.strip() }
+      case ControlError { "" }
+    }
+    is_priv = user.role == "super_admin" || user.role == "admin" || staff_csv.size > 0
+    bootstrap_warning = false
+    if is_priv && !via_tether {
+      active_tethers = switch cdb.count_active_tether_devices() {
+        case c: Int { c }
+        case err: ControlError { return err_resp(500, err.message()) }
+      }
+      if active_tethers == 0 && user.role == "super_admin" {
+        bootstrap_warning = true
+      } else {
+        _ = cdb.record_audit(user.id, "auth.login_blocked_public", user.email)
+        return err_resp(403, "privileged login requires airsailer-tether")
+      }
+    }
+    // 12 hours by default; 30 days when remember_me is explicitly enabled.
+    ttl_ms = if remember_me { 2592000000 } else { 43200000 }
+    token = switch cdb.create_session(user.id, !user.totp_enabled, ttl_ms) {
       case t: String { t }
       case err: ControlError { return err_resp(500, err.message()) }
     }
@@ -651,7 +689,34 @@ pub class ControlApi {
     b.set("user_id", user.id)
     b.set("email", user.email)
     b.set("role", user.role)
+    b.set("remember_me", remember_me)
+    b.set("via_tether", via_tether)
+    b.set("tether_bootstrap_warning", bootstrap_warning)
     ok_json(b.end().to_s())
+  }
+
+  fn handle_password_change(cdb: ControlDb, sess: SessionRow, raw_token: String, body: String): http.Response {
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return err_resp(400, "invalid JSON: ${err.message}") }
+    }
+    cur_pw = doc.str("current_password") ?? ""
+    new_pw = doc.str("new_password") ?? ""
+    if cur_pw.size == 0 || new_pw.size < 8 || new_pw.size > 72 {
+      return err_resp(400, "current_password is required and new_password must be 8..72 characters")
+    }
+    switch cdb.change_user_password(sess.user_id, cur_pw, new_pw, raw_token) {
+      case err: ControlError {
+        msg = err.message()
+        if msg.starts_with("unauthorized: ") {
+          return err_resp(401, msg.slice(14, msg.size))
+        }
+        return err_resp(400, msg)
+      }
+      else { }
+    }
+    _ = cdb.record_audit(sess.user_id, "auth.password_change", sess.email)
+    ok_json("{\"changed\":true}")
   }
 
   fn handle_totp_setup(cdb: ControlDb, sess: SessionRow, raw_token: String): http.Response {
@@ -761,7 +826,7 @@ pub class ControlApi {
     ok_json(b.end().to_s())
   }
 
-  fn handle_me(cdb: ControlDb, sess: SessionRow): http.Response {
+  fn handle_me(cdb: ControlDb, sess: SessionRow, via_tether: Bool): http.Response {
     projs = switch cdb.list_projects_for_user(sess.user_id) {
       case ps: Array(ProjectRow) { ps }
       case err: ControlError { return err_resp(500, err.message()) }
@@ -775,11 +840,23 @@ pub class ControlApi {
       pb.set("is_default", p.is_default)
       parts.push(pb.end().to_s())
     }
+    active_tethers = switch cdb.count_active_tether_devices() {
+      case c: Int { c }
+      case ControlError { 0 }
+    }
+    staff_csv = switch cdb.get_staff_permissions(sess.user_id) {
+      case s: String { s }
+      case ControlError { "" }
+    }
     b = json.Json.object()
     b.set("user_id", sess.user_id)
     b.set("email", sess.email)
     b.set("role", sess.role)
     b.set("totp_enabled", sess.totp_enabled)
+    b.set("staff_permissions", staff_csv)
+    b.set("via_tether", via_tether)
+    b.set("tether_active_count", active_tethers)
+    b.set("tether_bootstrap_warning", sess.role == "super_admin" && !via_tether && active_tethers == 0)
     ok_json("{\"user\":${b.end().to_s()},\"projects\":[${parts.join(",")}]}")
   }
 
@@ -880,6 +957,33 @@ pub class ControlApi {
     b.set("id", p.id)
     b.set("name", p.name)
     b.set("is_default", p.is_default)
+    ok_json(b.end().to_s())
+  }
+
+  fn handle_rename_project(cdb: ControlDb, sess: SessionRow, project_id: String, body: String): http.Response {
+    if !self.can_write_project(cdb, sess, project_id) {
+      return err_resp(403, "access denied to project '${project_id}'")
+    }
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return err_resp(400, "invalid JSON: ${err.message}") }
+    }
+    name = (doc.str("name") ?? "").strip()
+    if !is_valid_display_identifier(name) {
+      return err_resp(400, "invalid project name '${name}'")
+    }
+    if is_reserved_identifier(name) {
+      return err_resp(400, "reserved project name '${name}' is not allowed")
+    }
+    ok = switch cdb.rename_project(project_id, name) {
+      case b: Bool { b }
+      case err: ControlError { return err_resp(400, err.message()) }
+    }
+    if !ok { return err_resp(404, "project not found") }
+    _ = cdb.record_audit(sess.user_id, "project.rename", "${project_id}:${name}")
+    b = json.Json.object()
+    b.set("id", project_id)
+    b.set("name", name)
     ok_json(b.end().to_s())
   }
 
@@ -1164,6 +1268,13 @@ pub class ControlApi {
       case id: String { id }
       case err: ControlError { return err_resp(409, err.message()) }
     }
+    eff_ip = ip
+    if eff_ip.size == 0 {
+      switch cdb.get_container(cid) {
+        case ct: ContainerRow { eff_ip = ct.primary_ip }
+        else { }
+      }
+    }
 
     // Re-serialize canonical payload from validated fields (never forward raw client JSON).
     if node.agent_url.size > 0 {
@@ -1177,10 +1288,10 @@ pub class ControlApi {
       cb.set("ram_mb", ram_mb)
       cb.set("disk_gb", disk_gb)
       cb.set("autostart", true)
-      if ip.size > 0 {
+      if eff_ip.size > 0 {
         _ = cb.key("networks").arr()
         _ = cb.obj()
-        cb.set("ip", ip)
+        cb.set("ip", eff_ip)
         cb.set("name", "eth0")
         _ = cb.end()
         _ = cb.end()
@@ -1201,7 +1312,7 @@ pub class ControlApi {
     b.set("id", cid)
     b.set("name", name)
     b.set("node_id", node.id)
-    b.set("primary_ip", ip)
+    b.set("primary_ip", eff_ip)
     b.set("state", if node.agent_url.size > 0 { "RUNNING" } else { "STOPPED" })
     ok_json(b.end().to_s())
   }
@@ -2586,6 +2697,61 @@ pub class ControlApi {
     http.Response.json(b.end().to_s(), 201).header("Cache-Control", "no-store")
   }
 
+  fn handle_update_plan(cdb: ControlDb, sess: SessionRow, plid: String, body: String): http.Response {
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return err_resp(400, "invalid JSON: ${err.message}") }
+    }
+    existing = switch cdb.get_server_plan(plid) {
+      case p: ServerPlanRow { p }
+      case nil { return err_resp(404, "plan not found") }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    name = (doc.str("name") ?? existing.name).strip()
+    tier = (doc.str("storage_tier") ?? existing.storage_tier).strip().to_lower()
+    vcpus = doc.int("vcpus") ?? existing.vcpus
+    share_pct = doc.int("cpu_share_pct") ?? existing.cpu_share_pct
+    ram_mb = doc.int("ram_mb") ?? existing.ram_mb
+    disk_gb = doc.int("disk_gb") ?? existing.disk_gb
+    price = doc.int("price_cents_mo") ?? existing.price_cents_mo
+    enabled = doc.bool("enabled") ?? existing.enabled
+    if !is_valid_display_identifier(name) {
+      return err_resp(400, "invalid plan name '${name}'")
+    }
+    if tier != "ssd" && tier != "hdd" {
+      return err_resp(400, "storage_tier must be 'ssd' or 'hdd'")
+    }
+    if share_pct != 25 && share_pct != 50 && share_pct != 100 {
+      return err_resp(400, "cpu_share_pct must be 25, 50, or 100")
+    }
+    if vcpus < 1 || vcpus > 256 || ram_mb < 64 || ram_mb > 1048576 || disk_gb < 1 || disk_gb > 1048576 || price < 0 {
+      return err_resp(400, "invalid plan resource or price bounds")
+    }
+    ok = switch cdb.update_server_plan(plid, name, tier, vcpus, share_pct, ram_mb, disk_gb, price, enabled) {
+      case b: Bool { b }
+      case err: ControlError { return err_resp(400, err.message()) }
+    }
+    if !ok { return err_resp(404, "plan not found") }
+    _ = cdb.record_audit(sess.user_id, "plan.update", "${plid}:${name}:${price}")
+    ok_json("{\"updated\":true}")
+  }
+
+  fn handle_set_pricing_settings(cdb: ControlDb, sess: SessionRow, body: String): http.Response {
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return err_resp(400, "invalid JSON: ${err.message}") }
+    }
+    show_pricing = doc.bool("show_pricing") ?? true
+    switch cdb.set_setting("show_pricing", if show_pricing { "1" } else { "0" }) {
+      case err: ControlError { return err_resp(500, err.message()) }
+      else { }
+    }
+    _ = cdb.record_audit(sess.user_id, "pricing.settings", if show_pricing { "show=1" } else { "show=0" })
+    b = json.Json.object()
+    b.set("show_pricing", show_pricing)
+    ok_json(b.end().to_s())
+  }
+
   fn handle_delete_plan(cdb: ControlDb, sess: SessionRow, plid: String): http.Response {
     ok = switch cdb.delete_server_plan(plid) {
       case b: Bool { b }
@@ -3242,6 +3408,10 @@ pub class ControlApi {
       case s: String { s }
       case ControlError { "0" }
     }) == "1"
+    show_pr = (switch cdb.get_setting("show_pricing", "1") {
+      case s: String { s }
+      case ControlError { "1" }
+    }) == "1"
     base_ns = switch cdb.get_setting("dns_base_domain", "ns.airsailer.io") {
       case s: String { s }
       case ControlError { "ns.airsailer.io" }
@@ -3250,6 +3420,7 @@ pub class ControlApi {
     b.set("dns_enabled", dns_en)
     b.set("dns_base_domain", base_ns)
     b.set("support_enabled", sup_en)
+    b.set("show_pricing", show_pr)
     ok_json(b.end().to_s())
   }
 
@@ -3644,7 +3815,7 @@ pub fn dispatch_tether_tls_request(api: ControlApi, req: tls.HttpsRequest): tls.
     }
   }
   http_req = http.Request.build(req.method, req.path, hdrs, req.body)
-  resp = api.handle(http_req)
+  resp = api.handle(http_req, true)
   ct = resp.headers().get("content-type") ?? "application/json"
   tls.HttpsReply {
     status: resp.status,

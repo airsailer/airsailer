@@ -4,10 +4,11 @@
 import std.fs
 import std.http
 import std.json
+import std.time
 import control.agent_client { AgentClient, AgentHttpReply }
 import control.api { ControlApi }
 import control.crypto { ControlError, derive_master_key, random_token_hex }
-import control.db { ControlDb, NodeRow, ServerMonitorRow, UserRow }
+import control.db { ControlDb, NodeRow, ProjectRow, ServerMonitorRow, UserRow }
 import control.join_firewall { JoinFirewall, NftExecResult }
 import control.join_service { JoinService }
 import control.ops_engine {
@@ -195,6 +196,70 @@ fn test_smtp_reset_support_notifications_and_monitor_api {
   assert_true(api.handle(http.Request.build("GET", "/api/v1/auth/me", [
     http.Header { name: "Authorization", value: "Bearer ${alice_tok}" }
   ])).status == 401, "old session revoked after password reset")
+
+  // Auto-IP allocation skips network/.1/node IPs and assigns sequential free hosts
+  ct_ip1 = switch json.Json.parse(r_ct.body_text() ?? "") { case v: json.Json { v.str("primary_ip") ?? "" } case json.JsonError { "" } }
+  assert_true(ct_ip1 == "10.100.10.2", "first auto-IP container receives .2 (skipping .0 and .1 gateway)")
+  r_ct2 = api.handle(http.Request.build("POST", "/api/v1/containers", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"node_id\":\"${n1.id}\",\"name\":\"mon-app-2\",\"ram_mb\":512,\"disk_gb\":10}".bytes))
+  ct_ip2 = switch json.Json.parse(r_ct2.body_text() ?? "") { case v: json.Json { v.str("primary_ip") ?? "" } case json.JsonError { "" } }
+  assert_true(r_ct2.status == 200 && ct_ip2 == "10.100.10.3", "second auto-IP container receives .3")
+
+  // Project rename (PATCH /api/v1/projects/:id) + reserved name rejection
+  r_me = api.handle(http.Request.build("GET", "/api/v1/auth/me", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ]))
+  assert_true(r_me.status == 200 && (r_me.body_text() ?? "").contains("\"tether_bootstrap_warning\":true"), "super_admin without tether devices sees tether_bootstrap_warning=true")
+  boss_projs = switch cdb.list_projects_for_user(boss.id) {
+    case ps: Array(ProjectRow) { ps }
+    case ControlError {
+      empty_ps: Array(ProjectRow) = []
+      empty_ps
+    }
+  }
+  def_pid = if boss_projs.size > 0 { boss_projs[0].id } else { "" }
+  assert_true(def_pid.size > 0, "default project id loaded")
+  assert_true(api.handle(http.Request.build("PATCH", "/api/v1/projects/${def_pid}", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"name\":\"admin\"}".bytes)).status == 400, "PATCH /api/v1/projects/:id rejects reserved name")
+  assert_true(api.handle(http.Request.build("PATCH", "/api/v1/projects/${def_pid}", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"name\":\"Production\"}".bytes)).status == 200, "PATCH /api/v1/projects/:id renames default project")
+
+  // Plan editing (PUT /api/v1/plans/:id) with optional 0 price + show_pricing toggle
+  assert_true(api.handle(http.Request.build("PUT", "/api/v1/plans/pln_cs_small", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"price_cents_mo\":0,\"name\":\"cs.small\"}".bytes)).status == 200, "PUT /api/v1/plans/:id allows optional 0 price")
+  assert_true(api.handle(http.Request.build("PUT", "/api/v1/admin/pricing/settings", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"show_pricing\":false}".bytes)).status == 200, "PUT /api/v1/admin/pricing/settings disables pricing display")
+  r_feat_p = api.handle(http.Request.build("GET", "/api/v1/features", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ]))
+  assert_true((r_feat_p.body_text() ?? "").contains("\"show_pricing\":false"), "GET /api/v1/features reflects show_pricing=false")
+
+  // Remember-me login + password-change endpoint
+  r_rem = api.handle(http.Request.build("POST", "/api/v1/auth/login", [], "{\"email\":\"alice@example.com\",\"password\":\"NewAlicePass456!\",\"remember_me\":true}".bytes))
+  rem_body = r_rem.body_text() ?? ""
+  assert_true(r_rem.status == 200 && rem_body.contains("\"remember_me\":true"), "regular user login with remember_me=true succeeds on public Web UI")
+  alice_tok2 = switch json.Json.parse(rem_body) { case v: json.Json { v.str("token") ?? "" } case json.JsonError { "" } }
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/auth/password-change", [
+    http.Header { name: "Authorization", value: "Bearer ${alice_tok2}" }
+  ], "{\"current_password\":\"WrongPass!\",\"new_password\":\"AlicePass789!\"}".bytes)).status == 401, "password-change rejects wrong current_password")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/auth/password-change", [
+    http.Header { name: "Authorization", value: "Bearer ${alice_tok2}" }
+  ], "{\"current_password\":\"NewAlicePass456!\",\"new_password\":\"AlicePass789!\"}".bytes)).status == 200, "password-change updates password and keeps current session")
+
+  // Tether-only privileged login enforcement + bootstrap ratchet:
+  // With 0 active tether devices, staff is still blocked on public Web UI (only super_admin gets bootstrap).
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/auth/login", [], "{\"email\":\"helper@example.com\",\"password\":\"HelperPass123!\"}".bytes), false).status == 403, "staff login blocked on public Web UI even in bootstrap mode")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/auth/login", [], "{\"email\":\"helper@example.com\",\"password\":\"HelperPass123!\"}".bytes), true).status == 200, "staff login allowed via airsailer-tether")
+  // Once a Tether device is enrolled, super_admin is also blocked on public Web UI and allowed via Tether.
+  _ = cdb.create_tether_device("tdv_test1", "ws-1", "deadbeef", "CERT", "secret-123", "cli-root", time.now().unix_ms() + 86400000)
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/auth/login", [], "{\"email\":\"admin@airsailer.io\",\"password\":\"BossPass123!\"}".bytes), false).status == 403, "super_admin login blocked on public Web UI once a Tether device is enrolled")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/auth/login", [], "{\"email\":\"admin@airsailer.io\",\"password\":\"BossPass123!\"}".bytes), true).status == 200, "super_admin login succeeds via airsailer-tether")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/auth/login", [], "{\"email\":\"alice@example.com\",\"password\":\"AlicePass789!\"}".bytes), false).status == 200, "regular customer user still logs in on public Web UI after Tether enrollment")
 }
 
 fn main {
