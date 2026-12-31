@@ -25,6 +25,7 @@ import control.crypto {
   constant_time_eq,
   decrypt_secret,
   encrypt_secret,
+  random_token_hex,
   totp_code
 }
 import control.db {
@@ -72,6 +73,11 @@ import control.recipes {
   plan_builtin_recipe,
   render_catalog_json,
   render_recipe_plan_json
+}
+import control.service_provisioner {
+  format_live_connection_summary,
+  render_service_bootstrap_script,
+  render_service_cluster_init_script
 }
 import control.tls_engine { CertBundle, generate_self_signed, import_origin_certificate, is_valid_cert_domain }
 import control.topology {
@@ -3624,11 +3630,175 @@ pub class ControlApi {
       return err_resp(400, "reserved service name '${plan.service_name}' is not allowed")
     }
     plan_json = render_recipe_plan_json(plan)
-    svc = switch cdb.create_service(pid, plan.category, plan.recipe_id, plan.service_name, plan.topology, plan_json, "PLANNED") {
+    dry_run = doc.bool("dry_run") ?? false
+    cluster_id = (doc.str("cluster_id") ?? "").strip()
+    // Collect live online nodes with an agent_url for real provisioning.
+    live_nodes: Array(NodeRow) = []
+    for nd in nodes {
+      if nd.status == "online" && nd.agent_url.size > 0 && !is_node_revoked(cdb, nd.id) {
+        live_nodes.push(nd)
+      }
+    }
+    want_live = !dry_run && live_nodes.size > 0 && (doc.bool("provision") ?? true)
+    init_status = if want_live { "PROVISIONING" } else { "PLANNED" }
+    svc = switch cdb.create_service(pid, plan.category, plan.recipe_id, plan.service_name, plan.topology, plan_json, init_status) {
       case row: ServiceRow { row }
       case err: ControlError { return err_resp(400, err.message()) }
     }
-    _ = cdb.record_audit(sess.user_id, "service.create", "${svc.id}:${svc.recipe}:${svc.topology}:${svc.name}")
+
+    eff_status = svc.status
+    eff_conn = plan.connection_summary
+    created_cids: Array(String) = []
+    created_nodes: Array(NodeRow) = []
+    created_names: Array(String) = []
+    created_ips: Array(String) = []
+
+    if want_live {
+      // Pick anti-affinity nodes across the region using the scheduler when possible,
+      // falling back to round-robin across live_nodes if telemetry has not populated yet.
+      picked_ids: Array(String) = []
+      cands = self.build_scheduler_candidates(cdb, cluster_id)
+      if cands.size > 0 && plan.containers.size > 0 {
+        c0 = plan.containers[0]
+        switch select_placement_nodes(cands, plan.containers.size, c0.vcpus, c0.vcpus * 1000, false, c0.ram_mb, c0.disk_gb, "ssd") {
+          case ids: Array(String) { picked_ids = ids }
+          case ControlError { }
+        }
+      }
+      auth_secret = random_token_hex(12)
+      prov_err = ""
+
+      // Phase 1: Record and create all member containers on their assigned host agents.
+      for i in 0..plan.containers.size {
+        pc = plan.containers[i]
+        target_node = live_nodes[i % live_nodes.size]
+        if i < picked_ids.size {
+          for ln in live_nodes {
+            if ln.id == picked_ids[i] {
+              target_node = ln
+              break
+            }
+          }
+        }
+        cid = switch cdb.record_container(
+          pid, target_node.id, pc.name, "debian", "trixie", pc.vcpus, pc.vcpus * 1000, false, pc.ram_mb, pc.disk_gb, "", "CREATING", "ssd", ""
+        ) {
+          case id: String { id }
+          case err: ControlError {
+            prov_err = "failed to allocate container '${pc.name}': ${err.message()}"
+            break
+          }
+        }
+        eff_ip = ""
+        switch cdb.get_container(cid) {
+          case crow: ContainerRow { eff_ip = crow.primary_ip }
+          else { }
+        }
+        cb = json.Json.object()
+        cb.set("name", pc.name)
+        cb.set("template", "debian")
+        cb.set("distro_release", "trixie")
+        cb.set("vcpus", pc.vcpus)
+        cb.set("millicores", pc.vcpus * 1000)
+        cb.set("shared_cpu", false)
+        cb.set("ram_mb", pc.ram_mb)
+        cb.set("disk_gb", pc.disk_gb)
+        cb.set("autostart", true)
+        if eff_ip.size > 0 {
+          _ = cb.key("networks").arr()
+          _ = cb.obj()
+          cb.set("ip", eff_ip)
+          cb.set("name", "eth0")
+          _ = cb.end()
+          _ = cb.end()
+        }
+        switch self.agent.create_container(target_node, cb.end().to_s(), self.agent_auth_token) {
+          case err: ControlError {
+            _ = cdb.delete_container(cid)
+            prov_err = "agent create_container '${pc.name}' on '${target_node.name}' failed: ${err.message()}"
+            break
+          }
+          case String {
+            _ = cdb.update_container_state(cid, "RUNNING")
+            created_cids.push(cid)
+            created_nodes.push(target_node)
+            created_names.push(pc.name)
+            created_ips.push(eff_ip)
+          }
+        }
+      }
+
+      // Phase 2: Run per-container Debian 13 bootstrap script inside each created container.
+      if prov_err.size == 0 {
+        for i in 0..created_cids.size {
+          script = render_service_bootstrap_script(plan.recipe_id, plan.topology, plan.service_name, i, created_ips[i], created_ips, auth_secret)
+          switch self.agent.exec_container(created_nodes[i], created_names[i], "/bin/sh", ["-c", script], self.agent_auth_token) {
+            case code: Int {
+              if code != 0 {
+                prov_err = "bootstrap script for '${created_names[i]}' exited with status ${code}"
+                break
+              }
+            }
+            case err: ControlError {
+              prov_err = "exec bootstrap for '${created_names[i]}' failed: ${err.message()}"
+              break
+            }
+          }
+        }
+      }
+
+      // Phase 3: Run post-start cluster formation command (e.g. Valkey / Garnet cluster) on member 0.
+      if prov_err.size == 0 && created_cids.size > 1 {
+        cl_script = render_service_cluster_init_script(plan.recipe_id, plan.topology, created_ips, auth_secret)
+        if cl_script.size > 0 {
+          switch self.agent.exec_container(created_nodes[0], created_names[0], "/bin/sh", ["-c", cl_script], self.agent_auth_token) {
+            case code: Int {
+              if code != 0 {
+                prov_err = "cluster init for '${plan.service_name}' exited with status ${code}"
+              }
+            }
+            case err: ControlError {
+              prov_err = "cluster init exec failed: ${err.message()}"
+            }
+          }
+        }
+      }
+
+      if prov_err.size > 0 {
+        // Clean rollback: destroy every container created so far and delete the service record.
+        for i in 0..created_cids.size {
+          _ = self.agent.destroy_container(created_nodes[i], created_names[i], self.agent_auth_token)
+          _ = cdb.delete_container(created_cids[i])
+        }
+        _ = cdb.delete_service(svc.id)
+        return err_resp(502, prov_err)
+      }
+
+      eff_status = "RUNNING"
+      port0 = if plan.containers.size > 0 { plan.containers[0].port } else { 0 }
+      eff_conn = format_live_connection_summary(plan.recipe_id, plan.topology, created_ips, port0, auth_secret)
+      // Persist live container IDs, endpoints, and connection summary into services.config_json.
+      cfg_b = json.Json.object()
+      cfg_b.set("connection_summary", eff_conn)
+      _ = cfg_b.key("container_ids").arr()
+      for cid in created_cids { _ = cfg_b.add(cid) }
+      _ = cfg_b.end()
+      _ = cfg_b.key("endpoints").arr()
+      for i in 0..created_cids.size {
+        _ = cfg_b.obj()
+        cfg_b.set("container_id", created_cids[i])
+        cfg_b.set("name", created_names[i])
+        cfg_b.set("node", created_nodes[i].name)
+        cfg_b.set("ip", created_ips[i])
+        cfg_b.set("port", plan.containers[i].port)
+        cfg_b.set("role", plan.containers[i].role)
+        _ = cfg_b.end()
+      }
+      _ = cfg_b.end()
+      _ = cdb.update_service_status_and_config(svc.id, eff_status, cfg_b.end().to_s())
+    }
+
+    _ = cdb.record_audit(sess.user_id, "service.create", "${svc.id}:${svc.recipe}:${svc.topology}:${svc.name}:${eff_status}")
     b = json.Json.object()
     b.set("id", svc.id)
     b.set("project_id", svc.project_id)
@@ -3636,9 +3806,12 @@ pub class ControlApi {
     b.set("recipe", svc.recipe)
     b.set("name", svc.name)
     b.set("topology", svc.topology)
-    b.set("status", svc.status)
-    b.set("connection_summary", plan.connection_summary)
+    b.set("status", eff_status)
+    b.set("connection_summary", eff_conn)
     b.set("container_count", plan.containers.size)
+    _ = b.key("ips").arr()
+    for ip in created_ips { _ = b.add(ip) }
+    _ = b.end()
     http.Response.json(b.end().to_s(), 201).header("Cache-Control", "no-store")
   }
 
@@ -3650,6 +3823,32 @@ pub class ControlApi {
     }
     if !self.can_write_project(cdb, sess, svc.project_id) {
       return err_resp(403, "access denied to service")
+    }
+    // Tear down any live containers owned by this managed service.
+    switch json.Json.parse(svc.config_json) {
+      case cfg_doc: json.Json {
+        if cids = cfg_doc.arr("container_ids") {
+          for item in cids {
+            if cid = item.str() {
+              switch cdb.get_container(cid) {
+                case ct: ContainerRow {
+                  switch cdb.get_node(ct.node_id) {
+                    case nd: NodeRow {
+                      if nd.agent_url.size > 0 {
+                        _ = self.agent.destroy_container(nd, ct.name, self.agent_auth_token)
+                      }
+                    }
+                    else { }
+                  }
+                  _ = cdb.delete_container(cid)
+                }
+                else { }
+              }
+            }
+          }
+        }
+      }
+      case json.JsonError { }
     }
     _ = switch cdb.delete_service(service_id) {
       case ok: Bool { ok }
