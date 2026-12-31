@@ -1,7 +1,6 @@
 <script>
   import { store, api, notify, loadTab } from '../store.svelte';
 
-  let smtpEnabled = $state(false);
   let smtpHost = $state('');
   let smtpPort = $state(587);
   let smtpTls = $state('starttls');
@@ -15,7 +14,6 @@
 
   $effect(() => {
     if (store.data.smtp) {
-      smtpEnabled = Boolean(store.data.smtp.enabled);
       smtpHost = store.data.smtp.host || '';
       smtpPort = store.data.smtp.port || 587;
       smtpTls = store.data.smtp.tls_mode || 'starttls';
@@ -29,7 +27,6 @@
     e.preventDefault();
     try {
       const payload = {
-        enabled: Boolean(smtpEnabled),
         host: smtpHost.trim(),
         port: Number(smtpPort),
         tls_mode: smtpTls,
@@ -62,7 +59,7 @@
     if (!staffUserId) { notify('Select a user first', true); return; }
     try {
       await api('PUT', `/api/v1/admin/staff/${encodeURIComponent(staffUserId)}/permissions`, {
-        permissions_csv: staffPerms.trim()
+        permissions: staffPerms.trim()
       });
       notify('Staff permissions updated');
     } catch (err) {
@@ -80,10 +77,10 @@
     <div class="card-content">
       <form onsubmit={saveSmtp}>
         <div class="field-group">
-          <label class="cluster" style="--cluster-gap: 0.5rem; cursor: pointer">
-            <input type="checkbox" class="checkbox" bind:checked={smtpEnabled} />
-            <span>Enable Outbound SMTP Email</span>
-          </label>
+          <div class="cluster" style="--cluster-gap: 0.5rem">
+            <span class="badge {smtpHost.trim() ? 'badge-secondary' : 'badge-outline'}">{smtpHost.trim() ? 'SMTP Configured' : 'SMTP Not Configured'}</span>
+            <span class="as-muted" style="font-size: var(--text-xs)">Leave host blank to disable outbound email.</span>
+          </div>
           <div class="section" style="--gap: 0.75rem">
             <div class="col col-1-2"><div class="field"><label class="label" for="sm_h">SMTP Host</label><input class="input as-mono" id="sm_h" bind:value={smtpHost} placeholder="smtp.example.com" /></div></div>
             <div class="col col-1-4"><div class="field"><label class="label" for="sm_p">Port</label><input class="input" id="sm_p" type="number" min="1" max="65535" bind:value={smtpPort} /></div></div>

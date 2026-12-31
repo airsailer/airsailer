@@ -32,7 +32,7 @@
     try {
       const r = await api('POST', '/api/v1/support/tickets', {
         subject: subj.trim(),
-        body: firstMsg.trim()
+        message: firstMsg.trim()
       });
       showNew = false;
       subj = ''; firstMsg = '';
@@ -49,7 +49,7 @@
     if (!activeTicket || !replyBody.trim()) return;
     try {
       await api('POST', `/api/v1/support/tickets/${encodeURIComponent(activeTicket.id)}/messages`, {
-        body: replyBody.trim()
+        message: replyBody.trim()
       });
       replyBody = '';
       await selectTicket(activeTicket.id);

@@ -25,6 +25,17 @@ export default function DnsView($$anchor, $$props) {
 	let rTtl = $.state(300);
 	let rPrio = $.state(0);
 	let bindText = $.state('');
+
+	function parseNsList(raw) {
+		try {
+			const arr = JSON.parse(raw || '[]');
+
+			return Array.isArray(arr) ? arr : [];
+		} catch {
+			return [];
+		}
+	}
+
 	let activeZone = $.derived(() => store.data.dns.find((z) => z.id === store.data.activeZoneId) || null);
 
 	async function selectZone(id) {
@@ -213,7 +224,9 @@ export default function DnsView($$anchor, $$props) {
 					$.set_text(text_1, $.get(z).status);
 					$.set_text(text_2, $0);
 				},
-				[() => ($.get(z).assigned_ns || []).join(', ') || '—']
+				[
+					() => parseNsList($.get(z).assigned_ns_json).join(', ') || '—'
+				]
 			);
 
 			$.delegated('click', button_1, () => selectZone($.get(z).id));

@@ -17,7 +17,10 @@
 
   let filteredTel = $derived(
     store.data.activeClusterId
-      ? store.data.telemetry.filter(t => (t.cluster_id || 'cls_hil1') === store.data.activeClusterId)
+      ? store.data.telemetry.filter(t => {
+          const nd = store.data.nodes.find(x => x.id === t.node_id);
+          return (nd?.cluster_id || 'cls_hil1') === store.data.activeClusterId;
+        })
       : store.data.telemetry
   );
 
@@ -78,8 +81,8 @@
     }
   }
 
-  async function toggleCordon(n) {
-    const next = !n.cordoned;
+  async function toggleCordon(n, currentlyCordoned) {
+    const next = !currentlyCordoned;
     try {
       await api('POST', `/api/v1/nodes/${encodeURIComponent(n.node_id)}/cordon`, { cordoned: next });
       notify(next ? `Node '${n.name}' cordoned` : `Node '${n.name}' uncordoned`);
@@ -227,7 +230,7 @@
                   <div class="cluster" style="--cluster-gap: 0.5rem; align-items: center">
                     <span class="as-dot {n.status === 'online' ? 'as-dot-ok' : 'as-dot-bad'}" title={n.status}></span>
                     <span style="font-weight: 500">{n.name}</span>
-                    {#if n.cordoned}<span class="badge badge-outline">Cordoned</span>{/if}
+                    {#if nd?.cordoned}<span class="badge badge-outline">Cordoned</span>{/if}
                   </div>
                 </td>
                 <td class="as-mono">{nd?.container_subnet || '—'}</td>
@@ -256,13 +259,13 @@
                     <div class="stack" style="--stack-gap: 0.375rem; padding: 0.25rem 0.375rem; font-size: var(--text-xs)">
                       <div><strong>Status:</strong> {n.status}</div>
                       <div><strong>LXCFS:</strong> {n.lxcfs_healthy ? 'Healthy' : 'Unhealthy'}</div>
-                      <div><strong>Thin-Pool Alert:</strong> {n.thinpool_alert || 'ok'} ({Number(n.thinpool_data_pct || 0).toFixed(1)}%)</div>
+                      <div><strong>Thin-Pool Alert:</strong> {n.thinpool_alert || 'ok'} ({Number(n.thinpool_data_percent || 0).toFixed(1)}%)</div>
                       {#if nd?.public_ip}<div><strong>Public IP:</strong> <span class="as-mono">{nd.public_ip}</span></div>{/if}
                       {#if nd?.private_ip}<div><strong>Private IP:</strong> <span class="as-mono">{nd.private_ip}</span></div>{/if}
                     </div>
                     <hr class="menu-sep" />
-                    <button class="menu-item" type="button" role="menuitem" onclick={() => toggleCordon(n)}>
-                      {n.cordoned ? 'Uncordon Node' : 'Cordon (Drain) Node'}
+                    <button class="menu-item" type="button" role="menuitem" onclick={() => toggleCordon(n, Boolean(nd?.cordoned))}>
+                      {nd?.cordoned ? 'Uncordon Node' : 'Cordon (Drain) Node'}
                     </button>
                     <button class="menu-item" type="button" role="menuitem" data-variant="destructive" onclick={() => revokeNodeCert(n)}>
                       Revoke Node Certificate

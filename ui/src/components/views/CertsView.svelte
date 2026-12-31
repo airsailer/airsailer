@@ -13,12 +13,20 @@
       : store.data.certificates
   );
 
+  function fmtCertDomains(c) {
+    try {
+      const arr = JSON.parse(c.domains_json || '[]');
+      if (Array.isArray(arr) && arr.length) return arr.join(', ');
+    } catch {}
+    return c.id;
+  }
+
   async function createCert(e) {
     e.preventDefault();
     const payload = { project_id: store.activeProject, domain: domain.trim(), mode };
-    if (mode === 'origin_import') {
-      payload.cert_pem = certPem;
-      payload.key_pem = keyPem;
+    if (mode === 'cloudflare_origin') {
+      payload.fullchain_pem = certPem;
+      payload.privkey_pem = keyPem;
     }
     try {
       await api('POST', '/api/v1/certificates', payload);
@@ -32,14 +40,15 @@
   }
 
   function deleteCert(c) {
+    const label = fmtCertDomains(c);
     openConfirm(
-      `Delete certificate for '${c.domain}'?`,
+      `Delete certificate for '${label}'?`,
       'Certificates referenced by active proxies cannot be deleted until detached.',
       'Delete Certificate',
       async () => {
         try {
           await api('DELETE', `/api/v1/certificates/${encodeURIComponent(c.id)}`);
-          notify(`Certificate '${c.domain}' deleted`);
+          notify(`Certificate '${label}' deleted`);
           await loadTab('certificates');
         } catch (err) {
           notify(err.message, true);
@@ -64,7 +73,7 @@
         <tbody>
           {#each projectCerts as c (c.id)}
             <tr>
-              <td class="as-mono" style="font-weight: 500">{c.domain}</td>
+              <td class="as-mono" style="font-weight: 500">{fmtCertDomains(c)}</td>
               <td><span class="badge badge-outline">{c.mode}</span></td>
               <td class="as-mono">{c.expires_at ? new Date(c.expires_at).toISOString().slice(0, 10) : '—'}</td>
               <td><button class="button button-destructive button-sm" type="button" onclick={() => deleteCert(c)}>Delete</button></td>
@@ -90,10 +99,10 @@
               <label class="label" for="ct_m">Mode</label>
               <select class="select" id="ct_m" bind:value={mode}>
                 <option value="self_signed">ECDSA Self-Signed</option>
-                <option value="origin_import">Import Origin Certificate</option>
+                <option value="cloudflare_origin">Import Origin Certificate</option>
               </select>
             </div>
-            {#if mode === 'origin_import'}
+            {#if mode === 'cloudflare_origin'}
               <div class="field"><label class="label" for="ct_p">Certificate PEM</label><textarea class="textarea as-mono" id="ct_p" rows="4" bind:value={certPem} required></textarea></div>
               <div class="field"><label class="label" for="ct_k">Private Key PEM</label><textarea class="textarea as-mono" id="ct_k" rows="4" bind:value={keyPem} required></textarea></div>
             {/if}

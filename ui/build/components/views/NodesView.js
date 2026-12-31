@@ -45,7 +45,11 @@ export default function NodesView($$anchor, $$props) {
 	let clsCity = $.state('');
 
 	let filteredTel = $.derived(() => store.data.activeClusterId
-		? store.data.telemetry.filter((t) => (t.cluster_id || 'cls_hil1') === store.data.activeClusterId)
+		? store.data.telemetry.filter((t) => {
+			const nd = store.data.nodes.find((x) => x.id === t.node_id);
+
+			return (nd?.cluster_id || 'cls_hil1') === store.data.activeClusterId;
+		})
 		: store.data.telemetry);
 
 	let totCores = $.derived(() => $.get(filteredTel).reduce((a, n) => a + (n.total_cores || 0), 0));
@@ -106,8 +110,8 @@ export default function NodesView($$anchor, $$props) {
 		}
 	}
 
-	async function toggleCordon(n) {
-		const next = !n.cordoned;
+	async function toggleCordon(n, currentlyCordoned) {
+		const next = !currentlyCordoned;
 
 		try {
 			await api('POST', `/api/v1/nodes/${encodeURIComponent(n.node_id)}/cordon`, { cordoned: next });
@@ -352,7 +356,7 @@ export default function NodesView($$anchor, $$props) {
 				};
 
 				$.if(node_2, ($$render) => {
-					if ($.get(n).cordoned) $$render(consequent_1);
+					if ($.get(nd)?.cordoned) $$render(consequent_1);
 				});
 			}
 
@@ -464,14 +468,14 @@ export default function NodesView($$anchor, $$props) {
 					$.set_text(text_17, ` ${$.get(n).status ?? ''}`);
 					$.set_text(text_18, ` ${$.get(n).lxcfs_healthy ? 'Healthy' : 'Unhealthy'}`);
 					$.set_text(text_19, ` ${($.get(n).thinpool_alert || 'ok') ?? ''} (${$4 ?? ''}%)`);
-					$.set_text(text_22, $.get(n).cordoned ? 'Uncordon Node' : 'Cordon (Drain) Node');
+					$.set_text(text_22, $.get(nd)?.cordoned ? 'Uncordon Node' : 'Cordon (Drain) Node');
 				},
 				[
 					() => fmtRam($.get(n).used_ram_mb),
 					() => fmtRam($.get(n).total_ram_mb),
 					() => fmtStorage($.get(n).used_storage_gb),
 					() => fmtStorage($.get(n).total_storage_gb),
-					() => Number($.get(n).thinpool_data_pct || 0).toFixed(1)
+					() => Number($.get(n).thinpool_data_percent || 0).toFixed(1)
 				]
 			);
 
@@ -483,7 +487,7 @@ export default function NodesView($$anchor, $$props) {
 				menu_keydown?.apply(this, $$args);
 			});
 
-			$.delegated('click', button_3, () => toggleCordon($.get(n)));
+			$.delegated('click', button_3, () => toggleCordon($.get(n), Boolean($.get(nd)?.cordoned)));
 			$.delegated('click', button_4, () => revokeNodeCert($.get(n)));
 			$.append($$anchor, tr);
 		},

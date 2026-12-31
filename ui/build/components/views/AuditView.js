@@ -49,7 +49,7 @@ export default function AuditView($$anchor, $$props) {
 			$.template_effect(
 				($0) => {
 					$.set_text(text, $0);
-					$.set_text(text_1, $.get(a).actor_id);
+					$.set_text(text_1, $.get(a).actor_user_id);
 					$.set_text(text_2, $.get(a).action);
 					$.set_text(text_3, $.get(a).target);
 				},

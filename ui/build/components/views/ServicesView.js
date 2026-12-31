@@ -207,7 +207,7 @@ export default function ServicesView($$anchor, $$props) {
 				var option_value = {};
 
 				$.template_effect(() => {
-					$.set_text(text_7, $.get(r).display_name || $.get(r).id);
+					$.set_text(text_7, $.get(r).name || $.get(r).id);
 
 					if (option_value !== (option_value = $.get(r).id)) {
 						option.value = (option.__value = $.get(r).id) ?? '';

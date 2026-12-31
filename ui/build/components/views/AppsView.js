@@ -21,6 +21,16 @@ export default function AppsView($$anchor, $$props) {
 	let pBackendPort = $.state(8080);
 	let pCertId = $.state('');
 
+	function fmtCertLabel(ct) {
+		try {
+			const arr = JSON.parse(ct.domains_json || '[]');
+
+			if (Array.isArray(arr) && arr.length) return arr.join(', ');
+		} catch {}
+
+		return ct.id;
+	}
+
 	let projectProxies = $.derived(() => store.activeProject
 		? store.data.applications.filter((p) => p.project_id === store.activeProject)
 		: store.data.applications);
@@ -233,13 +243,16 @@ export default function AppsView($$anchor, $$props) {
 
 						var option_5_value = {};
 
-						$.template_effect(() => {
-							$.set_text(text_5, `${$.get(ct).domain ?? ''} (${$.get(ct).mode ?? ''})`);
+						$.template_effect(
+							($0) => {
+								$.set_text(text_5, `${$0 ?? ''} (${$.get(ct).mode ?? ''})`);
 
-							if (option_5_value !== (option_5_value = $.get(ct).id)) {
-								option_5.value = (option_5.__value = $.get(ct).id) ?? '';
-							}
-						});
+								if (option_5_value !== (option_5_value = $.get(ct).id)) {
+									option_5.value = (option_5.__value = $.get(ct).id) ?? '';
+								}
+							},
+							[() => fmtCertLabel($.get(ct))]
+						);
 
 						$.append($$anchor, option_5);
 					});

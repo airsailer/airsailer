@@ -351,7 +351,7 @@ export async function loadTab(tab) {
 			store.data.certificates = certs || [];
 			store.data.expiring = exp || [];
 		} else if (tab === 'support') {
-			const tks = await api('GET', '/api/v1/support/tickets');
+			const tks = await api('GET', '/api/v1/support/tickets?view=all');
 
 			store.data.supportTickets = tks || [];
 

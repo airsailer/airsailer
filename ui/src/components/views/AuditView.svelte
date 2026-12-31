@@ -15,7 +15,7 @@
           {#each store.data.audit as a (a.id)}
             <tr>
               <td class="as-mono" style="font-size: var(--text-xs)">{a.created_at ? new Date(a.created_at).toISOString().replace('T', ' ').slice(0, 19) : '—'}</td>
-              <td class="as-mono" style="font-size: var(--text-xs)">{a.actor_id}</td>
+              <td class="as-mono" style="font-size: var(--text-xs)">{a.actor_user_id}</td>
               <td><span class="badge badge-outline">{a.action}</span></td>
               <td class="as-mono" style="font-size: var(--text-xs)">{a.target}</td>
             </tr>

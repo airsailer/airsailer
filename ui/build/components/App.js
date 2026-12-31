@@ -293,13 +293,13 @@ export default function App($$anchor, $$props) {
 	async function markAllNotificationsRead() {
 		try {
 			await api('POST', '/api/v1/notifications/read-all');
-			store.data.notifications = store.data.notifications.map((n) => ({ ...n, read_at: Date.now() }));
+			store.data.notifications = store.data.notifications.map((n) => ({ ...n, read: true }));
 		} catch(err) {
 			notify(err.message, true);
 		}
 	}
 
-	let unreadCount = $.derived(() => store.data.notifications.filter((n) => !n.read_at).length);
+	let unreadCount = $.derived(() => store.data.notifications.filter((n) => !n.read).length);
 
 	const TAB_TITLES = {
 		nodes: 'Nodes & Telemetry',
@@ -963,7 +963,7 @@ export default function App($$anchor, $$props) {
 					$.reset(div_40);
 
 					$.template_effect(() => {
-						$.set_style(div_40, `padding: 0.375rem; border-radius: var(--radius-sm); opacity: ${$.get(n).read_at ? 0.65 : 1}`);
+						$.set_style(div_40, `padding: 0.375rem; border-radius: var(--radius-sm); opacity: ${$.get(n).read ? 0.65 : 1}`);
 						$.set_text(text_22, $.get(n).title);
 						$.set_text(text_23, $.get(n).body);
 					});

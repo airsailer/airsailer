@@ -13,6 +13,15 @@
   let rPrio = $state(0);
   let bindText = $state('');
 
+  function parseNsList(raw) {
+    try {
+      const arr = JSON.parse(raw || '[]');
+      return Array.isArray(arr) ? arr : [];
+    } catch {
+      return [];
+    }
+  }
+
   let activeZone = $derived(store.data.dns.find(z => z.id === store.data.activeZoneId) || null);
 
   async function selectZone(id) {
@@ -146,7 +155,7 @@
                   </button>
                 </td>
                 <td><span class="badge {z.status === 'active' ? 'badge-secondary' : 'badge-outline'}">{z.status}</span></td>
-                <td class="as-mono" style="font-size: var(--text-xs)">{(z.assigned_ns || []).join(', ') || '—'}</td>
+                <td class="as-mono" style="font-size: var(--text-xs)">{parseNsList(z.assigned_ns_json).join(', ') || '—'}</td>
                 <td>
                   <div class="cluster" style="--cluster-gap: 0.375rem">
                     {#if z.status !== 'active'}

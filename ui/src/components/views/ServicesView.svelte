@@ -115,7 +115,7 @@
               <label class="label" for="sv_r">Recipe</label>
               <select class="select" id="sv_r" bind:value={sRecipe}>
                 {#each matchingRecipes as r (r.id)}
-                  <option value={r.id}>{r.display_name || r.id}</option>
+                  <option value={r.id}>{r.name || r.id}</option>
                 {/each}
               </select>
             </div>

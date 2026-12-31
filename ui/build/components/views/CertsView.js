@@ -20,6 +20,16 @@ export default function CertsView($$anchor, $$props) {
 		? store.data.certificates.filter((c) => c.project_id === store.activeProject)
 		: store.data.certificates);
 
+	function fmtCertDomains(c) {
+		try {
+			const arr = JSON.parse(c.domains_json || '[]');
+
+			if (Array.isArray(arr) && arr.length) return arr.join(', ');
+		} catch {}
+
+		return c.id;
+	}
+
 	async function createCert(e) {
 		e.preventDefault();
 
@@ -29,9 +39,9 @@ export default function CertsView($$anchor, $$props) {
 			mode: $.get(mode)
 		};
 
-		if ($.get(mode) === 'origin_import') {
-			payload.cert_pem = $.get(certPem);
-			payload.key_pem = $.get(keyPem);
+		if ($.get(mode) === 'cloudflare_origin') {
+			payload.fullchain_pem = $.get(certPem);
+			payload.privkey_pem = $.get(keyPem);
 		}
 
 		try {
@@ -48,10 +58,12 @@ export default function CertsView($$anchor, $$props) {
 	}
 
 	function deleteCert(c) {
-		openConfirm(`Delete certificate for '${c.domain}'?`, 'Certificates referenced by active proxies cannot be deleted until detached.', 'Delete Certificate', async () => {
+		const label = fmtCertDomains(c);
+
+		openConfirm(`Delete certificate for '${label}'?`, 'Certificates referenced by active proxies cannot be deleted until detached.', 'Delete Certificate', async () => {
 			try {
 				await api('DELETE', `/api/v1/certificates/${encodeURIComponent(c.id)}`);
-				notify(`Certificate '${c.domain}' deleted`);
+				notify(`Certificate '${label}' deleted`);
 				await loadTab('certificates');
 			} catch(err) {
 				notify(err.message, true);
@@ -104,12 +116,13 @@ export default function CertsView($$anchor, $$props) {
 			$.reset(tr);
 
 			$.template_effect(
-				($0) => {
-					$.set_text(text, $.get(c).domain);
+				($0, $1) => {
+					$.set_text(text, $0);
 					$.set_text(text_1, $.get(c).mode);
-					$.set_text(text_2, $0);
+					$.set_text(text_2, $1);
 				},
 				[
+					() => fmtCertDomains($.get(c)),
 					() => $.get(c).expires_at
 						? new Date($.get(c).expires_at).toISOString().slice(0, 10)
 						: '—'
@@ -155,7 +168,7 @@ export default function CertsView($$anchor, $$props) {
 
 			var option_1 = $.sibling(option);
 
-			option_1.value = option_1.__value = 'origin_import';
+			option_1.value = option_1.__value = 'cloudflare_origin';
 			$.reset(select);
 			$.reset(div_10);
 
@@ -181,7 +194,7 @@ export default function CertsView($$anchor, $$props) {
 				};
 
 				$.if(node_1, ($$render) => {
-					if ($.get(mode) === 'origin_import') $$render(consequent);
+					if ($.get(mode) === 'cloudflare_origin') $$render(consequent);
 				});
 			}
 

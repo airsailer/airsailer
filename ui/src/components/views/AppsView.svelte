@@ -11,6 +11,14 @@
   let pBackendPort = $state(8080);
   let pCertId = $state('');
 
+  function fmtCertLabel(ct) {
+    try {
+      const arr = JSON.parse(ct.domains_json || '[]');
+      if (Array.isArray(arr) && arr.length) return arr.join(', ');
+    } catch {}
+    return ct.id;
+  }
+
   let projectProxies = $derived(
     store.activeProject
       ? store.data.applications.filter(p => p.project_id === store.activeProject)
@@ -118,7 +126,7 @@
                 <select class="select" id="px_cert" bind:value={pCertId}>
                   <option value="">None (HTTP)</option>
                   {#each store.data.certificates as ct (ct.id)}
-                    <option value={ct.id}>{ct.domain} ({ct.mode})</option>
+                    <option value={ct.id}>{fmtCertLabel(ct)} ({ct.mode})</option>
                   {/each}
                 </select>
               </div>

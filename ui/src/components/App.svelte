@@ -181,13 +181,13 @@
   async function markAllNotificationsRead() {
     try {
       await api('POST', '/api/v1/notifications/read-all');
-      store.data.notifications = store.data.notifications.map(n => ({ ...n, read_at: Date.now() }));
+      store.data.notifications = store.data.notifications.map(n => ({ ...n, read: true }));
     } catch (err) {
       notify(err.message, true);
     }
   }
 
-  let unreadCount = $derived(store.data.notifications.filter(n => !n.read_at).length);
+  let unreadCount = $derived(store.data.notifications.filter(n => !n.read).length);
 
   const TAB_TITLES = {
     nodes: 'Nodes & Telemetry',
@@ -609,7 +609,7 @@
             </div>
             <hr class="menu-sep" />
             {#each store.data.notifications as n (n.id)}
-              <div style="padding: 0.375rem; border-radius: var(--radius-sm); opacity: {n.read_at ? 0.65 : 1}">
+              <div style="padding: 0.375rem; border-radius: var(--radius-sm); opacity: {n.read ? 0.65 : 1}">
                 <div style="font-size: var(--text-xs); font-weight: 600">{n.title}</div>
                 <div class="as-muted" style="font-size: var(--text-xs)">{n.body}</div>
               </div>

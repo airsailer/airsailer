@@ -45,7 +45,7 @@ export default function SupportView($$anchor, $$props) {
 		e.preventDefault();
 
 		try {
-			const r = await api('POST', '/api/v1/support/tickets', { subject: $.get(subj).trim(), body: $.get(firstMsg).trim() });
+			const r = await api('POST', '/api/v1/support/tickets', { subject: $.get(subj).trim(), message: $.get(firstMsg).trim() });
 
 			$.set(showNew, false);
 			$.set(subj, '');
@@ -64,7 +64,7 @@ export default function SupportView($$anchor, $$props) {
 		if (!$.get(activeTicket) || !$.get(replyBody).trim()) return;
 
 		try {
-			await api('POST', `/api/v1/support/tickets/${encodeURIComponent($.get(activeTicket).id)}/messages`, { body: $.get(replyBody).trim() });
+			await api('POST', `/api/v1/support/tickets/${encodeURIComponent($.get(activeTicket).id)}/messages`, { message: $.get(replyBody).trim() });
 			$.set(replyBody, '');
 			await selectTicket($.get(activeTicket).id);
 		} catch(err) {
