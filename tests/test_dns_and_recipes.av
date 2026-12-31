@@ -285,7 +285,7 @@ fn test_dns_nsd_and_services_api {
     http.Header { name: "Authorization", value: "Bearer ${tok}" }
   ])).status == 200, "DELETE /api/v1/services/:id deletes managed service")
 
-  // Batch C: Admin DNS Service toggle, nameserver cluster, BIND import, & NS verification
+  // Admin DNS Service toggle, nameserver cluster, BIND import, & NS verification
   r_feat0 = api.handle(http.Request.build("GET", "/api/v1/features", [
     http.Header { name: "Authorization", value: "Bearer ${tok}" }
   ]))

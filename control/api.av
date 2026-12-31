@@ -1932,7 +1932,7 @@ pub class ControlApi {
     ok_json("[${parts.join(",")}]")
   }
 
-  // --- Batch D: Password Reset, Notifications, SMTP, Staff/Support, & Server Monitors ---
+  // --- Password Reset, Notifications, SMTP, Staff/Support, & Server Monitors ---
 
   fn handle_password_reset_request(cdb: ControlDb, body: String): http.Response {
     doc = switch json.Json.parse(body) {

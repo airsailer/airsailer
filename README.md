@@ -5,7 +5,7 @@ Multi-node LXC cloud orchestrator (IaaS-first, PaaS-ready) written in [Avant](ht
 ## Architecture
 
 - **`airsailer-agent`** (`agent/`): Single compiled Avant binary running on each host node. Embeds `sail-containers`, provides an idempotent check-and-converge `setup` CLI (`local` and `production` modes), an init-system-agnostic Route/NAT reconciler (`net_reconciler.av`), a declarative Nginx HTTP(S) & TCP (`stream`) same-host-first HA proxy + TLS + targeted ACME HTTP-01 reconciler (`nginx_reconciler.av`), clean-room Linux Netlink WireGuard mesh management, and periodic container `fstrim`.
-- **`airsailer-control`** (`control/`): Multi-node control plane backed by SQLite (WAL mode) with a multi-tenant-ready schema (`users` with `super_admin` / `admin` / `staff` / `user` roles + `reset-superadmin` CLI recovery, `accounts` (`personal` / `organization`), transparent default `projects`, `clusters` (regions), `nodes`, `server_plans` (SSD & HDD tiers), `containers` with IP conflict validation and optional `owner_service_id` for PaaS workloads, `certificates`, `proxies`, `dns_zones` / `dns_records`, `services`, `notifications`, `support_tickets`, and `server_monitors`), AES-256-GCM secret encryption at rest, `bcrypt`, RFC 6238 TOTP 2FA, SMTP password recovery, an embedded Alumna ShadCN Web UI, an optional admin-toggled NSD authoritative DNS manager, and a declarative TOML PaaS recipe engine.
+- **`airsailer-control`** (`control/`): Multi-node control plane backed by SQLite (WAL mode) with a multi-tenant-ready schema (`users` with `super_admin` / `admin` / `user` roles + granular `staff_permissions` + `reset-superadmin` CLI recovery, `accounts` (`personal` / `organization`), transparent default `projects`, `clusters` (regions), `nodes`, `server_plans` (SSD & HDD tiers), `containers` with IP conflict validation and optional `owner_service_id` for PaaS workloads, `certificates`, `proxies`, `dns_zones` / `dns_records`, `services`, `notifications`, `support_tickets`, and `server_monitors`), AES-256-GCM secret encryption at rest, `bcrypt`, RFC 6238 TOTP 2FA, SMTP password recovery, an embedded Alumna ShadCN Web UI, an optional admin-toggled NSD authoritative DNS manager, and a declarative TOML PaaS recipe engine.
 - **`airsailer-tether`** (`tether/`): Zero-trust mTLS workstation CLI that enrolls against `airsailer-control` with Cluster CA SHA-256 pinning and exposes the Admin Web UI locally (`http://127.0.0.1:8080`) without opening port 8080 to the public internet or requiring SSH access.
 
 ## Commands
@@ -178,7 +178,7 @@ Cloud Servers run as zero-overprovisioning system containers with **LXCFS 7.0** 
 
 ### Auto-Recovery Monitors & Hardware Abuse Guardrails
 
-- **Optional Server Monitors (`GET/PUT/DELETE /api/v1/containers/:id/monitor`):** Users can attach HTTP or TCP health monitors to any Cloud Server to automatically reboot unresponsive instances after consecutive failures, bounded by a configurable `max_reboots` budget within `window_minutes`. Manual `stop` automatically suspends the monitor, manual `start` re-enables it with a grace period, and manual `restart` resets failure counters to prevent reboot loops.
+- **Optional Server Monitors (`GET/PUT /api/v1/containers/:id/monitor`):** Users can attach HTTP or TCP health monitors to any Cloud Server to automatically reboot unresponsive instances after consecutive failures, bounded by a configurable `max_reboots` budget within `window_minutes`. Manual `stop` automatically suspends the monitor, manual `start` re-enables it with a grace period, and manual `restart` resets failure counters to prevent reboot loops.
 - **Hardware Abuse Guardrails:** Sustained abnormal CPU/load saturation triggers escalating protective actions (automatic reboot up to a bounded retry count, followed by forced shutdown and an account notification so noisy workloads cannot degrade host stability).
 
 ---
@@ -241,8 +241,8 @@ In addition to built-in recipes, users can submit custom declarative TOML manife
 
 Airsailer operates in **closed-signup mode** by default while being fully multi-tenant:
 
-- **Four platform roles:** `super_admin`, `admin`, `staff`, and `user`. The last `super_admin` is protected from self-deletion, secondary `admin`s cannot delete `super_admin`s, and `airsailer-control reset-superadmin` provides offline CLI recovery.
-- **Scoped Staff Permissions (`GET/PUT /api/v1/admin/staff/:id/permissions`):** Staff accounts can be granted granular read-only customer visibility (`can_read_customers`), support reply rights (`can_reply_support`), and ticket transfer rights (`can_transfer_support`) without full platform administrator privileges.
+- **Three platform roles:** `super_admin`, `admin`, and `user`. The last `super_admin` is protected from self-deletion, secondary `admin`s cannot delete `super_admin`s, and `airsailer-control reset-superadmin` provides offline CLI recovery.
+- **Scoped Staff Permissions (`GET/PUT /api/v1/admin/staff/:id/permissions`):** Regular `user` accounts can be granted granular staff capabilities (`customers.read`, `support.read`, `support.reply`, `support.transfer`, `support.close`) without full platform administrator privileges.
 - **Admin-provisioned independent users:** Even without public sign-up enabled, a `super_admin` or `admin` can create completely separate user accounts via `Access & System → Users → + New User` or `POST /api/v1/users`. Each created user automatically receives their own isolated **personal account** and transparent **default project**, allowing them to log in, enable TOTP 2FA, and manage their own servers, proxies, TLS certificates, DNS zones, managed services, additional projects, and organizations with complete isolation from other tenants.
 
 ### Organizations, Projects, & Membership Roles
@@ -252,9 +252,9 @@ Airsailer operates in **closed-signup mode** by default while being fully multi-
 
 ### Notifications, SMTP Email, & Optional Support Desk
 
-- **In-App Notifications (`GET /api/v1/notifications`, `POST /api/v1/notifications/:id/read`):** Surfaces account-level alerts (such as abuse-guardrail restarts/shutdowns, monitor recovery events, and support replies) in the topbar notification bell.
+- **In-App Notifications (`GET /api/v1/notifications`, `POST /api/v1/notifications/:id/read`, `POST /api/v1/notifications/read-all`):** Surfaces account-level alerts (such as abuse-guardrail restarts/shutdowns, monitor recovery events, and support replies) in the topbar notification bell.
 - **SMTP Email & Password Recovery (`GET/PUT /api/v1/admin/smtp`, `POST /api/v1/auth/password-reset/request`, `POST /api/v1/auth/password-reset/confirm`):** Administrators can optionally configure an SMTP relay (password encrypted at rest with AES-256-GCM) to deliver email notifications and 30-minute single-use password reset links. Confirming a password reset invalidates sibling reset tokens and revokes active sessions.
-- **Optional Support Ticketing (`GET/POST /api/v1/support/tickets`, `POST /api/v1/support/tickets/:id/{messages,take,transfer,close}`):** Disabled by default and toggleable under `Platform Admin → Email & Support`. When enabled, tenants can open tickets and reply; staff/admins manage oldest-first queues (`unassigned`, `mine`, `active`, `closed`) with ticket assignment and transfer.
+- **Optional Support Ticketing (`GET/POST /api/v1/support/tickets`, `POST /api/v1/support/tickets/:id/messages`, `POST /api/v1/support/tickets/:id/action`):** Disabled by default and toggleable under `Platform Admin → Email & Support` (`PUT /api/v1/admin/support-service`). When enabled, tenants can open tickets and reply; staff/admins manage oldest-first queues (`unassigned`, `mine`, `active`, `closed`) with `take`, `transfer`, and `close` actions.
 
 ### Reserved Identifiers
 
@@ -284,20 +284,20 @@ Reserved platform, system, and infrastructure names (`admin`, `superadmin`, `roo
 
 ## REST API Reference
 
-All `/api/v1/*` endpoints (except `/api/v1/health` and `/api/v1/auth/login`) require `Authorization: Bearer <token>` and verified TOTP when 2FA is enabled.
+All `/api/v1/*` endpoints (except `/api/v1/health`, `/api/v1/auth/login`, and `/api/v1/auth/password-reset/*`) require `Authorization: Bearer <token>` and verified TOTP when 2FA is enabled.
 
 | Group | Endpoints |
 | --- | --- |
 | **Auth & Account** | `GET /api/v1/health`, `GET /api/v1/features`, `POST /api/v1/auth/login`, `POST /api/v1/auth/logout`, `GET /api/v1/auth/me`, `POST /api/v1/auth/totp/setup`, `POST /api/v1/auth/totp/verify`, `POST /api/v1/auth/password-reset/request`, `POST /api/v1/auth/password-reset/confirm` |
 | **Users, Staff, & Audit (Admin)** | `GET/POST /api/v1/users`, `DELETE /api/v1/users/:id`, `GET/PUT /api/v1/admin/staff/:id/permissions`, `GET /api/v1/audit` |
 | **Organizations & Projects** | `GET/POST /api/v1/orgs`, `GET/POST /api/v1/orgs/:id/members`, `DELETE /api/v1/orgs/:id/members/:uid`, `GET/POST /api/v1/projects`, `POST /api/v1/projects/:id/members` |
-| **Regions, Cluster, & Plans (Admin)** | `GET/POST /api/v1/clusters`, `GET /api/v1/plans`, `POST /api/v1/admin/plans`, `DELETE /api/v1/admin/plans/:id`, `GET /api/v1/pricing/flexible`, `PUT /api/v1/admin/pricing/flexible`, `GET/POST /api/v1/templates`, `DELETE /api/v1/templates/:id`, `GET /api/v1/cluster/ca`, `GET/POST /api/v1/nodes`, `GET /api/v1/nodes/telemetry`, `POST /api/v1/nodes/:id/cordon`, `GET/POST /api/v1/nodes/join-tickets`, `DELETE /api/v1/nodes/join-tickets/:id`, `POST /api/v1/nodes/:id/revoke-cert`, `GET /api/v1/nodes/:id/topology`, `POST /api/v1/nodes/:id/lan-group` |
+| **Regions, Cluster, & Plans (Admin)** | `GET/POST /api/v1/clusters`, `GET/POST /api/v1/plans`, `DELETE /api/v1/plans/:id`, `GET/PUT /api/v1/pricing/flexible`, `GET/POST /api/v1/templates`, `DELETE /api/v1/templates/:id`, `GET /api/v1/cluster/ca`, `GET/POST /api/v1/nodes`, `GET /api/v1/nodes/telemetry`, `POST /api/v1/nodes/:id/cordon`, `GET/POST /api/v1/nodes/join-tickets`, `DELETE /api/v1/nodes/join-tickets/:id`, `POST /api/v1/nodes/:id/revoke-cert`, `GET /api/v1/nodes/:id/topology`, `POST /api/v1/nodes/:id/lan-group` |
 | **Tether Devices (Admin)** | `POST /api/v1/tether/tickets`, `GET /api/v1/tether/devices`, `DELETE /api/v1/tether/devices/:id` |
-| **Cloud Servers & Monitors** | `GET/POST /api/v1/containers`, `POST /api/v1/containers/:id/{start,stop,restart,resize,clone}`, `GET /api/v1/containers/:id/stats`, `GET/PUT/DELETE /api/v1/containers/:id/monitor`, `DELETE /api/v1/containers/:id` |
+| **Cloud Servers & Monitors** | `GET/POST /api/v1/containers`, `POST /api/v1/containers/:id/{start,stop,restart,resize,clone}`, `GET /api/v1/containers/:id/stats`, `GET/PUT /api/v1/containers/:id/monitor`, `DELETE /api/v1/containers/:id` |
 | **Applications & TLS** | `GET/POST /api/v1/proxies`, `DELETE /api/v1/proxies/:id`, `GET/POST /api/v1/certificates`, `GET /api/v1/certificates/expiring`, `DELETE /api/v1/certificates/:id` |
-| **Managed DNS (Optional NSD)** | `GET/PUT /api/v1/admin/dns-service`, `POST/DELETE /api/v1/admin/dns-service/nameservers`, `GET/POST /api/v1/dns/zones`, `POST /api/v1/dns/zones/:id/verify`, `POST /api/v1/dns/zones/:id/import-bind`, `DELETE /api/v1/dns/zones/:id`, `GET /api/v1/dns/zones/:id/zonefile`, `GET/POST /api/v1/dns/zones/:id/records`, `DELETE /api/v1/dns/zones/:id/records/:rid[?force=1]` |
+| **Managed DNS (Optional NSD)** | `GET/PUT /api/v1/admin/dns-service`, `POST /api/v1/admin/dns-service/nameservers`, `DELETE /api/v1/admin/dns-service/nameservers/:id`, `GET/POST /api/v1/dns/zones`, `POST /api/v1/dns/zones/:id/verify`, `POST /api/v1/dns/zones/:id/import-bind`, `DELETE /api/v1/dns/zones/:id`, `GET /api/v1/dns/zones/:id/zonefile`, `GET/POST /api/v1/dns/zones/:id/records`, `DELETE /api/v1/dns/zones/:id/records/:rid[?force=1]` |
 | **PaaS Recipes & Services** | `GET /api/v1/recipes`, `POST /api/v1/recipes/plan`, `GET/POST /api/v1/services`, `DELETE /api/v1/services/:id` |
-| **Notifications, SMTP, & Support** | `GET /api/v1/notifications`, `POST /api/v1/notifications/:id/read`, `GET/PUT /api/v1/admin/smtp`, `GET/PUT /api/v1/admin/support-settings`, `GET/POST /api/v1/support/tickets`, `GET /api/v1/support/tickets/:id/messages`, `POST /api/v1/support/tickets/:id/{messages,take,transfer,close}` |
+| **Notifications, SMTP, & Support** | `GET /api/v1/notifications`, `POST /api/v1/notifications/:id/read`, `POST /api/v1/notifications/read-all`, `GET/PUT /api/v1/admin/smtp`, `PUT /api/v1/admin/support-service`, `GET/POST /api/v1/support/tickets`, `GET /api/v1/support/tickets/:id/messages`, `POST /api/v1/support/tickets/:id/action` |
 
 ---
 

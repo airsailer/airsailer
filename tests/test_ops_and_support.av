@@ -1,4 +1,4 @@
-// Tests for Batch D: Auto-Recovery Monitors, Hardware Abuse Guardrails, SMTP & Password Reset,
+// Tests for Auto-Recovery Monitors, Hardware Abuse Guardrails, SMTP & Password Reset,
 // Notifications Center, Staff Permissions, and Optional Support System.
 
 import std.fs
