@@ -5,7 +5,7 @@ Multi-node LXC cloud orchestrator (IaaS-first, PaaS-ready) written in [Avant](ht
 ## Architecture
 
 - **`airsailer-agent`** (`agent/`): Single compiled Avant binary running on each host node. Embeds `sail-containers`, provides an idempotent check-and-converge `setup` CLI (`local` and `production` modes), an init-system-agnostic Route/NAT reconciler (`net_reconciler.av`), a declarative Nginx HTTP(S) & TCP (`stream`) same-host-first HA proxy + TLS + targeted ACME HTTP-01 reconciler (`nginx_reconciler.av`), clean-room Linux Netlink WireGuard mesh management, and periodic container `fstrim`.
-- **`airsailer-control`** (`control/`): Multi-node control plane backed by SQLite (WAL mode) with a multi-tenant-ready schema (`users` with `super_admin` / `admin` / `user` roles + `reset-superadmin` CLI recovery, `accounts` (`personal` / `organization`), transparent default `projects`, `nodes`, `containers` with IP conflict validation and optional `owner_service_id` for PaaS workloads, `certificates`, `proxies`, `dns_zones` / `dns_records`, and `services`), AES-256-GCM secret encryption at rest, `bcrypt`, RFC 6238 TOTP 2FA, an embedded Alumna ShadCN Web UI, an optional NSD authoritative DNS manager, and a declarative TOML PaaS recipe engine.
+- **`airsailer-control`** (`control/`): Multi-node control plane backed by SQLite (WAL mode) with a multi-tenant-ready schema (`users` with `super_admin` / `admin` / `staff` / `user` roles + `reset-superadmin` CLI recovery, `accounts` (`personal` / `organization`), transparent default `projects`, `clusters` (regions), `nodes`, `server_plans` (SSD & HDD tiers), `containers` with IP conflict validation and optional `owner_service_id` for PaaS workloads, `certificates`, `proxies`, `dns_zones` / `dns_records`, `services`, `notifications`, `support_tickets`, and `server_monitors`), AES-256-GCM secret encryption at rest, `bcrypt`, RFC 6238 TOTP 2FA, SMTP password recovery, an embedded Alumna ShadCN Web UI, an optional admin-toggled NSD authoritative DNS manager, and a declarative TOML PaaS recipe engine.
 - **`airsailer-tether`** (`tether/`): Zero-trust mTLS workstation CLI that enrolls against `airsailer-control` with Cluster CA SHA-256 pinning and exposes the Admin Web UI locally (`http://127.0.0.1:8080`) without opening port 8080 to the public internet or requiring SSH access.
 
 ## Commands
@@ -48,28 +48,32 @@ airsailer-tether status
    - [APT Repository](#apt-repository)
    - [Local vs. Production Modes](#local-vs-production-modes)
    - [Interactive Setup Wizard](#interactive-setup-wizard)
-2. [Cluster Management & Zero-Trust Node Joining](#cluster-management--zero-trust-node-joining)
+2. [Cluster Management, Regions, & Zero-Trust Node Joining](#cluster-management-regions--zero-trust-node-joining)
+   - [Regions, Clusters, & Automatic Placement](#regions-clusters--automatic-placement)
    - [Internal Cluster CA & Native mTLS](#internal-cluster-ca--native-mtls)
    - [Ephemeral IP-Whitelisted Join Tickets](#ephemeral-ip-whitelisted-join-tickets)
-   - [Node Telemetry & Certificate Revocation](#node-telemetry--certificate-revocation)
+   - [Node Telemetry, Storage Pools, & Certificate Revocation](#node-telemetry-storage-pools--certificate-revocation)
 3. [Hybrid Networking & Project Isolation](#hybrid-networking--project-isolation)
    - [Pure-LAN, Pure-WireGuard, and Hybrid Clusters](#pure-lan-pure-wireguard-and-hybrid-clusters)
    - [Per-Project nftables Isolation](#per-project-nftables-isolation)
-4. [Computing (LXC Containers & Online Operations)](#computing-lxc-containers--online-operations)
-   - [Zero-Overprovisioning & Fractional Shared CPU](#zero-overprovisioning--fractional-shared-cpu)
+4. [Cloud Servers (Plans, Storage Tiers, & Online Operations)](#cloud-servers-plans-storage-tiers--online-operations)
+   - [Pre-Configured Plans, Flexible Resources, & SSD/HDD Tiers](#pre-configured-plans-flexible-resources--ssdhdd-tiers)
    - [Online Resize, Thin-Snapshot Cloning, & Live Stats](#online-resize-thin-snapshot-cloning--live-stats)
+   - [Auto-Recovery Monitors & Hardware Abuse Guardrails](#auto-recovery-monitors--hardware-abuse-guardrails)
 5. [Applications (HA Proxies, TLS, & ACME)](#applications-ha-proxies-tls--acme)
    - [Same-Host-First Nginx HTTP(S) & TCP Proxies](#same-host-first-nginx-https--tcp-proxies)
    - [TLS Certificates & Targeted ACME Renewal](#tls-certificates--targeted-acme-renewal)
-6. [Managed DNS (Optional NSD Backend)](#managed-dns-optional-nsd-backend)
-   - [Zones, RFC 1035 Validation, & Auto-Managed Records](#zones-rfc-1035-validation--auto-managed-records)
+6. [Managed DNS (Optional Admin-Toggled NSD Backend)](#managed-dns-optional-admin-toggled-nsd-backend)
+   - [Platform DNS Service Toggle & Nameserver Pools](#platform-dns-service-toggle--nameserver-pools)
+   - [NS Pair Verification, BIND Zonefile Import, & Auto-Managed Records](#ns-pair-verification-bind-zonefile-import--auto-managed-records)
    - [Zero-Config Local ACME DNS-01](#zero-config-local-acme-dns-01)
 7. [PaaS Recipe Engine & Managed Services](#paas-recipe-engine--managed-services)
    - [Declarative Rule Hierarchy & Curated Catalog](#declarative-rule-hierarchy--curated-catalog)
    - [Custom TOML Recipes](#custom-toml-recipes)
-8. [Multi-Tenancy, Accounts, Organizations, & RBAC](#multi-tenancy-accounts-organizations--rbac)
-   - [Platform Roles & Admin-Provisioned Accounts](#platform-roles--admin-provisioned-accounts)
+8. [Multi-Tenancy, Accounts, Organizations, & Support](#multi-tenancy-accounts-organizations--support)
+   - [Platform Roles, Staff Permissions, & Admin-Provisioned Accounts](#platform-roles-staff-permissions--admin-provisioned-accounts)
    - [Organizations, Projects, & Membership Roles](#organizations-projects--membership-roles)
+   - [Notifications, SMTP Email, & Optional Support Desk](#notifications-smtp-email--optional-support-desk)
    - [Reserved Identifiers](#reserved-identifiers)
 9. [Zero-Trust Admin Access (`airsailer-tether`)](#zero-trust-admin-access-airsailer-tether)
 10. [Security Model & Backup Operations](#security-model--backup-operations)
@@ -107,7 +111,15 @@ Running `airsailer-agent setup` without `--non-interactive` launches an interact
 
 ---
 
-## Cluster Management & Zero-Trust Node Joining
+## Cluster Management, Regions, & Zero-Trust Node Joining
+
+### Regions, Clusters, & Automatic Placement
+
+Airsailer organizes physical compute hosts into named **Regions / Clusters** (for example, `hil1` for Hillsboro, OR, `iad1`, `fra1`) so customers choose a region rather than individual physical server hostnames:
+
+- **Automatic Least-Utilized Placement:** When creating a Cloud Server or clustered PaaS service, `control/scheduler.av` selects healthy, uncordoned nodes in the target region matching the requested storage tier (`ssd` or `hdd`) with sufficient CPU, RAM, and thin-pool headroom, spreading clustered replicas across distinct physical hosts (anti-affinity).
+- **Node Cordon / Drain (`POST /api/v1/nodes/:id/cordon`):** Administrators can cordon any node to stop new placements while keeping existing workloads running cleanly.
+- **Scalable Addressing:** WireGuard cluster meshes use `100.64.0.0/16` (supporting up to ~65,000 nodes), and per-node container subnets are allocated uniquely without overlap across both LAN and WireGuard topologies.
 
 ### Internal Cluster CA & Native mTLS
 
@@ -121,9 +133,9 @@ Airsailer clusters operate in strict **whitelist-only join mode**. Port `9444` i
 2. `airsailer-control` installs an isolated `nftables` rule permitting **only** `expected_ip` to reach TCP port `9444`, allocates a unique WireGuard IP (in `wireguard` mode) and a unique non-overlapping container subnet (`10.100.<idx>.0/24`), and returns a single-use `airsailer-agent join` command with the pinned `--ca-sha256` fingerprint.
 3. On the new host, `airsailer-agent join` verifies the control plane's CA fingerprint, submits its CSR and WireGuard public key, receives its signed node certificate and mesh configuration, and immediately closes the ticket. The `nftables` allow rule is removed upon join completion, expiration, or manual revocation.
 
-### Node Telemetry & Certificate Revocation
+### Node Telemetry, Storage Pools, & Certificate Revocation
 
-A background heartbeat loop polls every registered node over mTLS on `--heartbeat-sec` intervals, tracking node online/offline state, LXCFS health, CPU/RAM totals, and LVM thin-pool data/metadata usage (raising `warning` and `critical` alerts before thin-pool exhaustion). Compromised or decommissioned nodes can be immediately cut off via `POST /api/v1/nodes/:id/revoke-cert` or the Web UI, blocking all further RPCs instantaneously.
+A background heartbeat loop polls every registered node over mTLS on `--heartbeat-sec` intervals, tracking node online/offline state, LXCFS health, CPU/RAM totals, and real LVM thin-pool storage capacity and usage (raising `warning` and `critical` alerts and surfacing a "Needs Attention" banner before thin-pool exhaustion). Compromised or decommissioned nodes can be immediately cut off via `POST /api/v1/nodes/:id/revoke-cert` or the Web UI, blocking all further RPCs instantaneously.
 
 ---
 
@@ -147,14 +159,15 @@ Each node maintains an isolated `inet airsailer_isolation` `nftables` table deri
 
 ---
 
-## Computing (LXC Containers & Online Operations)
+## Cloud Servers (Plans, Storage Tiers, & Online Operations)
 
-### Zero-Overprovisioning & Fractional Shared CPU
+### Pre-Configured Plans, Flexible Resources, & SSD/HDD Tiers
 
-Memory and dedicated CPU cores are strictly accounted with **zero overprovisioning** and exposed accurately inside containers via **LXCFS 7.0** (`/proc/cpuinfo`, `/proc/meminfo`, `/proc/uptime`):
+Cloud Servers run as zero-overprovisioning system containers with **LXCFS 7.0** resource isolation (`/proc/cpuinfo`, `/proc/meminfo`, `/proc/uptime`) and support two creation modes across **Fast SSD/NVMe (`ssd`)** and **Budget HDD (`hdd`)** storage tiers:
 
-- **Dedicated plans (`1`, `2`, `4+` exclusive vCPUs):** Pinned exclusively to dedicated host cores; never shared with other tenants.
-- **Fractional shared plans (`0.25` shared, `2×0.25` shared):** Supported specifically for entry-level workloads using cgroup2 `cpu.max` quotas (`millicores`), keeping dedicated-core containers completely isolated from shared pools.
+- **Pre-Configured Plans (`GET /api/v1/plans`):** Fixed resource packages (`cs.small` through `cs.4xlarge`) with optional tier-specific pricing and platform-managed CPU profiles (entry-level plans may use internal fractional cgroup2 `cpu.max` quotas while keeping RAM and disk strictly exclusive; internal CPU sharing parameters are visible only to platform administrators).
+- **Flexible Resources (`GET /api/v1/pricing/flexible`):** Independent CPU, RAM, and disk selection with 100% exclusive CPU cores, exclusive RAM, and exclusive disk priced per resource unit and per storage tier (`ssd` vs. `hdd`).
+- **Cascading OS Templates (`GET /api/v1/templates`):** Administrators can manage available distributions, releases, and optional display version prefixes (`<version> - <release>`).
 
 ### Online Resize, Thin-Snapshot Cloning, & Live Stats
 
@@ -162,6 +175,11 @@ Memory and dedicated CPU cores are strictly accounted with **zero overprovisioni
 - **Instant Thin-Snapshot Cloning (`POST /api/v1/containers/:id/clone`):** Creates copy-on-write LVM thin snapshots with sanitized network configuration.
 - **Live Cgroup2 Stats (`GET /api/v1/containers/:id/stats`):** Streams real-time memory usage, limits, and PID counts from the host agent.
 - **Safe `fstrim` (`airsailer-agent trim`):** Reclaims freed blocks back to the LVM thin-pool across running containers.
+
+### Auto-Recovery Monitors & Hardware Abuse Guardrails
+
+- **Optional Server Monitors (`GET/PUT/DELETE /api/v1/containers/:id/monitor`):** Users can attach HTTP or TCP health monitors to any Cloud Server to automatically reboot unresponsive instances after consecutive failures, bounded by a configurable `max_reboots` budget within `window_minutes`. Manual `stop` automatically suspends the monitor, manual `start` re-enables it with a grace period, and manual `restart` resets failure counters to prevent reboot loops.
+- **Hardware Abuse Guardrails:** Sustained abnormal CPU/load saturation triggers escalating protective actions (automatic reboot up to a bounded retry count, followed by forced shutdown and an account notification so noisy workloads cannot degrade host stability).
 
 ---
 
@@ -179,13 +197,16 @@ Proxies (`POST /api/v1/proxies`) support both **HTTP(S)** (`http` with domain ro
 
 ---
 
-## Managed DNS (Optional NSD Backend)
+## Managed DNS (Optional Admin-Toggled NSD Backend)
 
-### Zones, RFC 1035 Validation, & Auto-Managed Records
+### Platform DNS Service Toggle & Nameserver Pools
 
-Airsailer includes an optional authoritative DNS subsystem backed by **NSD** (BSD-3-Clause) with full REST API and Web UI support (`Infrastructure → DNS`):
+Managed DNS is **optional and disabled by default** until a platform administrator enables it under `Platform Admin → DNS Service` (`PUT /api/v1/admin/dns-service`). When disabled, the DNS navigation entry is hidden from tenants and `/api/v1/dns/zones*` returns `503`. When enabled, administrators configure a base nameserver domain (such as `ns.airsailer.io`) and assign named authoritative nameserver nodes (`POST /api/v1/admin/dns-service/nameservers`, e.g. `mountain.ns.airsailer.io`, `flowers.ns.airsailer.io`).
 
-- **Strict RFC 1035 Rendering:** Generates canonical zonefiles with automatic >255-byte `TXT` chunking (for DKIM/SPF/DMARC), validated `A`, `AAAA`, `CNAME`, `MX`, `SRV`, `CAA`, and `TXT` records, monotonic SOA serials, and case-insensitive domain uniqueness.
+### NS Pair Verification, BIND Zonefile Import, & Auto-Managed Records
+
+- **Multi-Tenant Safe Domain Verification (`POST /api/v1/dns/zones/:id/verify`):** New zones start in `pending_verification` with a deterministically assigned pair of nameservers distinct from any already-active owner of that domain. Tenants can stage records or import BIND zonefiles immediately, while NSD propagation and ACME DNS-01 remain strictly gated until live DNS delegation matches the assigned nameserver pair (preventing unverified zone hijacking).
+- **Strict RFC 1035 Rendering & BIND Import (`POST /api/v1/dns/zones/:id/import-bind`):** Generates canonical zonefiles with automatic >255-byte `TXT` chunking (for DKIM/SPF/DMARC), validated `A`, `AAAA`, `CNAME`, `MX`, `SRV`, `CAA`, and `TXT` records, monotonic SOA serials, and transactional BIND text zonefile import (supporting multi-line parenthesized records and inherited owners).
 - **Safe Reloads:** Every zonefile is validated with `nsd-checkzone` before `nsd-control reload`.
 - **Auto-Managed PaaS Records:** Records synchronized automatically for PaaS services are tagged with their owning `service_id` and protected against accidental manual deletion (`HTTP 409`), requiring either deleting the owning service or passing `?force=1`.
 
@@ -203,9 +224,9 @@ Airsailer's PaaS layer compiles declarative recipes (`AtomicRule → CompositeRu
 
 | Category | Built-In Recipes | Supported Topologies |
 | --- | --- | --- |
-| **Databases** | **MongoDB**, PostgreSQL, MariaDB | Single-node; **MongoDB 3-node PSS Replica Set** (`0400` keyfile, SCRAM-SHA-256, `w=majority`); PostgreSQL & MariaDB primary/replica |
-| **Cache & Events** | **Valkey**, **Microsoft Garnet**, NATS.io, LavinMQ | Single-node; **Valkey 6-node (`3P/3R`) cluster**; **Garnet 6-node (`3P/3R`) cluster**; NATS 3-node cluster |
-| **Object Storage** | **Garage S3** | Single-node; 3-node HA cluster |
+| **Databases** | **MongoDB**, PostgreSQL, MariaDB | Single-node; **MongoDB 3- or 5-node PSS Replica Set** (`0400` keyfile, SCRAM-SHA-256, `w=majority`); PostgreSQL & MariaDB 2- or 3-node primary/replica |
+| **Cache & Events** | **Valkey**, **Microsoft Garnet**, NATS.io, LavinMQ | Single-node; **Valkey 6- or 9-node cluster**; **Garnet 6- or 9-node cluster**; NATS 3- or 5-node cluster |
+| **Object Storage** | **Garage S3** | Single-node; 3- or 5-node HA cluster |
 | **Applications** | Avant, Node.js, PHP/Laravel | Single-node; multi-replica HA |
 
 ### Custom TOML Recipes
@@ -214,19 +235,26 @@ In addition to built-in recipes, users can submit custom declarative TOML manife
 
 ---
 
-## Multi-Tenancy, Accounts, Organizations, & RBAC
+## Multi-Tenancy, Accounts, Organizations, & Support
 
-### Platform Roles & Admin-Provisioned Accounts
+### Platform Roles, Staff Permissions, & Admin-Provisioned Accounts
 
 Airsailer operates in **closed-signup mode** by default while being fully multi-tenant:
 
-- **Three platform roles:** `super_admin`, `admin`, and `user`. The last `super_admin` is protected from self-deletion, secondary `admin`s cannot delete `super_admin`s, and `airsailer-control reset-superadmin` provides offline CLI recovery.
-- **Admin-provisioned independent users:** Even without public sign-up enabled, a `super_admin` or `admin` can create completely separate user accounts via `Access & System → Users → + New User` or `POST /api/v1/users`. Each created user automatically receives their own isolated **personal account** and transparent **default project**, allowing them to log in, enable TOTP 2FA, and manage their own containers, proxies, TLS certificates, DNS zones, managed services, additional projects, and organizations with complete isolation from other tenants.
+- **Four platform roles:** `super_admin`, `admin`, `staff`, and `user`. The last `super_admin` is protected from self-deletion, secondary `admin`s cannot delete `super_admin`s, and `airsailer-control reset-superadmin` provides offline CLI recovery.
+- **Scoped Staff Permissions (`GET/PUT /api/v1/admin/staff/:id/permissions`):** Staff accounts can be granted granular read-only customer visibility (`can_read_customers`), support reply rights (`can_reply_support`), and ticket transfer rights (`can_transfer_support`) without full platform administrator privileges.
+- **Admin-provisioned independent users:** Even without public sign-up enabled, a `super_admin` or `admin` can create completely separate user accounts via `Access & System → Users → + New User` or `POST /api/v1/users`. Each created user automatically receives their own isolated **personal account** and transparent **default project**, allowing them to log in, enable TOTP 2FA, and manage their own servers, proxies, TLS certificates, DNS zones, managed services, additional projects, and organizations with complete isolation from other tenants.
 
 ### Organizations, Projects, & Membership Roles
 
 - **Organizations (`Access & System → Organizations`):** Any user can create organizations (`POST /api/v1/orgs`) and invite existing platform users with roles `owner`, `admin`, `billing`, or `member`. Only organization `owner`s (or platform admins) can grant, demote, or remove `owner` memberships, and the last organization `owner` cannot be demoted or removed.
-- **Projects & Fine-Grained RBAC:** Projects isolate containers, proxies, certificates, DNS zones, and services. Project members (`POST /api/v1/projects/:id/members`) support `admin`, `developer`, and `viewer` roles: `viewer` has read-only access, `developer` can create and mutate workloads, and `admin` (along with org `owner`/`admin` and account owners) can manage membership.
+- **Projects & Fine-Grained RBAC:** Projects isolate Cloud Servers, proxies, certificates, DNS zones, and services. Project members (`POST /api/v1/projects/:id/members`) support `admin`, `developer`, and `viewer` roles: `viewer` has read-only access, `developer` can create and mutate workloads, and `admin` (along with org `owner`/`admin` and account owners) can manage membership.
+
+### Notifications, SMTP Email, & Optional Support Desk
+
+- **In-App Notifications (`GET /api/v1/notifications`, `POST /api/v1/notifications/:id/read`):** Surfaces account-level alerts (such as abuse-guardrail restarts/shutdowns, monitor recovery events, and support replies) in the topbar notification bell.
+- **SMTP Email & Password Recovery (`GET/PUT /api/v1/admin/smtp`, `POST /api/v1/auth/password-reset/request`, `POST /api/v1/auth/password-reset/confirm`):** Administrators can optionally configure an SMTP relay (password encrypted at rest with AES-256-GCM) to deliver email notifications and 30-minute single-use password reset links. Confirming a password reset invalidates sibling reset tokens and revokes active sessions.
+- **Optional Support Ticketing (`GET/POST /api/v1/support/tickets`, `POST /api/v1/support/tickets/:id/{messages,take,transfer,close}`):** Disabled by default and toggleable under `Platform Admin → Email & Support`. When enabled, tenants can open tickets and reply; staff/admins manage oldest-first queues (`unassigned`, `mine`, `active`, `closed`) with ticket assignment and transfer.
 
 ### Reserved Identifiers
 
@@ -260,15 +288,16 @@ All `/api/v1/*` endpoints (except `/api/v1/health` and `/api/v1/auth/login`) req
 
 | Group | Endpoints |
 | --- | --- |
-| **Auth & Account** | `GET /api/v1/health`, `POST /api/v1/auth/login`, `POST /api/v1/auth/logout`, `GET /api/v1/auth/me`, `POST /api/v1/auth/totp/setup`, `POST /api/v1/auth/totp/verify` |
-| **Users & Audit (Admin)** | `GET/POST /api/v1/users`, `DELETE /api/v1/users/:id`, `GET /api/v1/audit` |
+| **Auth & Account** | `GET /api/v1/health`, `GET /api/v1/features`, `POST /api/v1/auth/login`, `POST /api/v1/auth/logout`, `GET /api/v1/auth/me`, `POST /api/v1/auth/totp/setup`, `POST /api/v1/auth/totp/verify`, `POST /api/v1/auth/password-reset/request`, `POST /api/v1/auth/password-reset/confirm` |
+| **Users, Staff, & Audit (Admin)** | `GET/POST /api/v1/users`, `DELETE /api/v1/users/:id`, `GET/PUT /api/v1/admin/staff/:id/permissions`, `GET /api/v1/audit` |
 | **Organizations & Projects** | `GET/POST /api/v1/orgs`, `GET/POST /api/v1/orgs/:id/members`, `DELETE /api/v1/orgs/:id/members/:uid`, `GET/POST /api/v1/projects`, `POST /api/v1/projects/:id/members` |
-| **Cluster & Topology (Admin)** | `GET /api/v1/cluster/ca`, `GET/POST /api/v1/nodes`, `GET /api/v1/nodes/telemetry`, `GET/POST /api/v1/nodes/join-tickets`, `DELETE /api/v1/nodes/join-tickets/:id`, `POST /api/v1/nodes/:id/revoke-cert`, `GET /api/v1/nodes/:id/topology`, `POST /api/v1/nodes/:id/lan-group` |
+| **Regions, Cluster, & Plans (Admin)** | `GET/POST /api/v1/clusters`, `GET /api/v1/plans`, `POST /api/v1/admin/plans`, `DELETE /api/v1/admin/plans/:id`, `GET /api/v1/pricing/flexible`, `PUT /api/v1/admin/pricing/flexible`, `GET/POST /api/v1/templates`, `DELETE /api/v1/templates/:id`, `GET /api/v1/cluster/ca`, `GET/POST /api/v1/nodes`, `GET /api/v1/nodes/telemetry`, `POST /api/v1/nodes/:id/cordon`, `GET/POST /api/v1/nodes/join-tickets`, `DELETE /api/v1/nodes/join-tickets/:id`, `POST /api/v1/nodes/:id/revoke-cert`, `GET /api/v1/nodes/:id/topology`, `POST /api/v1/nodes/:id/lan-group` |
 | **Tether Devices (Admin)** | `POST /api/v1/tether/tickets`, `GET /api/v1/tether/devices`, `DELETE /api/v1/tether/devices/:id` |
-| **Computing (LXC)** | `GET/POST /api/v1/containers`, `POST /api/v1/containers/:id/{start,stop,restart,resize,clone}`, `GET /api/v1/containers/:id/stats`, `DELETE /api/v1/containers/:id` |
+| **Cloud Servers & Monitors** | `GET/POST /api/v1/containers`, `POST /api/v1/containers/:id/{start,stop,restart,resize,clone}`, `GET /api/v1/containers/:id/stats`, `GET/PUT/DELETE /api/v1/containers/:id/monitor`, `DELETE /api/v1/containers/:id` |
 | **Applications & TLS** | `GET/POST /api/v1/proxies`, `DELETE /api/v1/proxies/:id`, `GET/POST /api/v1/certificates`, `GET /api/v1/certificates/expiring`, `DELETE /api/v1/certificates/:id` |
-| **Managed DNS (NSD)** | `GET/POST /api/v1/dns/zones`, `DELETE /api/v1/dns/zones/:id`, `GET /api/v1/dns/zones/:id/zonefile`, `GET/POST /api/v1/dns/zones/:id/records`, `DELETE /api/v1/dns/zones/:id/records/:rid[?force=1]` |
+| **Managed DNS (Optional NSD)** | `GET/PUT /api/v1/admin/dns-service`, `POST/DELETE /api/v1/admin/dns-service/nameservers`, `GET/POST /api/v1/dns/zones`, `POST /api/v1/dns/zones/:id/verify`, `POST /api/v1/dns/zones/:id/import-bind`, `DELETE /api/v1/dns/zones/:id`, `GET /api/v1/dns/zones/:id/zonefile`, `GET/POST /api/v1/dns/zones/:id/records`, `DELETE /api/v1/dns/zones/:id/records/:rid[?force=1]` |
 | **PaaS Recipes & Services** | `GET /api/v1/recipes`, `POST /api/v1/recipes/plan`, `GET/POST /api/v1/services`, `DELETE /api/v1/services/:id` |
+| **Notifications, SMTP, & Support** | `GET /api/v1/notifications`, `POST /api/v1/notifications/:id/read`, `GET/PUT /api/v1/admin/smtp`, `GET/PUT /api/v1/admin/support-settings`, `GET/POST /api/v1/support/tickets`, `GET /api/v1/support/tickets/:id/messages`, `POST /api/v1/support/tickets/:id/{messages,take,transfer,close}` |
 
 ---
 
@@ -279,7 +308,7 @@ All `/api/v1/*` endpoints (except `/api/v1/health` and `/api/v1/auth/login`) req
 avant format --check agent control tether tests
 avant check agent/main.av control/main.av tether/main.av
 
-# Run full unit & API test suite (13 suites)
+# Run full unit & API test suite (14 suites)
 avant test
 
 # Build release baseline binaries
