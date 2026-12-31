@@ -66,12 +66,17 @@ pub fn poll_all_nodes_once(
           if total_ram_mb < 0 { total_ram_mb = 0 }
           used_ram_mb = doc.int("used_ram_mb") ?? 0
           if used_ram_mb < 0 { used_ram_mb = 0 }
+          tp_size_bytes = doc.int("thinpool_size_bytes") ?? 0
+          if tp_size_bytes < 0 { tp_size_bytes = 0 }
+          total_storage_gb = tp_size_bytes / 1073741824
           tp_data = clamp_pct(doc.f64("thinpool_data_percent") ?? 0.0)
           tp_meta = clamp_pct(doc.f64("thinpool_metadata_percent") ?? 0.0)
+          used_storage_gb = ((total_storage_gb.to_f() * tp_data) / 100.0).to_i()
           alert = classify_thinpool_alert(tp_data, tp_meta)
           status = if alert == "critical" || !lxcfs_ok { "degraded" } else { "online" }
           _ = cdb.update_node_telemetry(
-            n.id, status, lxcfs_ok, total_cores, total_ram_mb, used_ram_mb, tp_data, tp_meta, alert
+            n.id, status, lxcfs_ok, total_cores, total_ram_mb, used_ram_mb, tp_data, tp_meta, alert,
+            total_storage_gb, used_storage_gb
           )
           online = online + 1
           if alert == "warning" { warnings = warnings + 1 }

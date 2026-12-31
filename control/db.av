@@ -129,6 +129,8 @@ pub struct NodeTelemetryRow {
   pub total_cores: Int
   pub total_ram_mb: Int
   pub used_ram_mb: Int
+  pub total_storage_gb: Int
+  pub used_storage_gb: Int
   pub thinpool_data_percent: Float64
   pub thinpool_metadata_percent: Float64
   pub thinpool_alert: String
@@ -407,6 +409,8 @@ pub class ControlDb {
 
     self.exec_sql("CREATE TABLE IF NOT EXISTS tether_devices (id TEXT PRIMARY KEY, name TEXT NOT NULL, serial_hex TEXT NOT NULL, cert_pem TEXT NOT NULL, secret_hash TEXT NOT NULL DEFAULT '', created_by TEXT NOT NULL, issued_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0, revoked_at INTEGER NOT NULL DEFAULT 0);")?
     _ = self.exec_sql("ALTER TABLE proxies ADD COLUMN owner_service_id TEXT NOT NULL DEFAULT '';")
+    _ = self.exec_sql("ALTER TABLE nodes ADD COLUMN total_storage_gb INTEGER NOT NULL DEFAULT 0;")
+    _ = self.exec_sql("ALTER TABLE nodes ADD COLUMN used_storage_gb INTEGER NOT NULL DEFAULT 0;")
 
     self.exec_sql("CREATE TABLE IF NOT EXISTS dns_zones (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, domain TEXT NOT NULL UNIQUE, provider TEXT NOT NULL DEFAULT 'nsd' CHECK(provider IN ('nsd', 'cloudflare')), serial INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL);")?
 
@@ -2400,10 +2404,12 @@ pub class ControlDb {
     used_ram_mb: Int,
     tp_data_pct: Float64,
     tp_meta_pct: Float64,
-    tp_alert: String
+    tp_alert: String,
+    total_storage_gb: Int = 0,
+    used_storage_gb: Int = 0
   ): Void | ControlError {
     ts = time.now().unix_ms()
-    st = self.prep("UPDATE nodes SET status = ?1, lxcfs_healthy = ?2, last_seen_at = ?3, total_cores = ?4, total_ram_mb = ?5, used_ram_mb = ?6, thinpool_data_percent = ?7, thinpool_metadata_percent = ?8, thinpool_alert = ?9 WHERE id = ?10 AND status != 'revoked'")?
+    st = self.prep("UPDATE nodes SET status = ?1, lxcfs_healthy = ?2, last_seen_at = ?3, total_cores = ?4, total_ram_mb = ?5, used_ram_mb = ?6, thinpool_data_percent = ?7, thinpool_metadata_percent = ?8, thinpool_alert = ?9, total_storage_gb = ?10, used_storage_gb = ?11 WHERE id = ?12 AND status != 'revoked'")?
     defer { _ = st.close() }
     bind_t(st, 1, status)?
     bind_i(st, 2, if lxcfs_healthy { 1 } else { 0 })?
@@ -2420,7 +2426,9 @@ pub class ControlDb {
       else { }
     }
     bind_t(st, 9, tp_alert)?
-    bind_t(st, 10, node_id)?
+    bind_i(st, 10, total_storage_gb)?
+    bind_i(st, 11, used_storage_gb)?
+    bind_t(st, 12, node_id)?
     _ = step_checked(st)?
   }
 
@@ -2432,7 +2440,7 @@ pub class ControlDb {
   }
 
   pub fn list_node_telemetry: Array(NodeTelemetryRow) | ControlError {
-    st = self.prep("SELECT id, name, status, lxcfs_healthy, last_seen_at, total_cores, total_ram_mb, used_ram_mb, thinpool_data_percent, thinpool_metadata_percent, thinpool_alert FROM nodes ORDER BY name ASC")?
+    st = self.prep("SELECT id, name, status, lxcfs_healthy, last_seen_at, total_cores, total_ram_mb, used_ram_mb, total_storage_gb, used_storage_gb, thinpool_data_percent, thinpool_metadata_percent, thinpool_alert FROM nodes ORDER BY name ASC")?
     defer { _ = st.close() }
     out: Array(NodeTelemetryRow) = []
     while step_checked(st)? {
@@ -2445,9 +2453,11 @@ pub class ControlDb {
         total_cores: st.col_int(5),
         total_ram_mb: st.col_int(6),
         used_ram_mb: st.col_int(7),
-        thinpool_data_percent: st.col_float(8),
-        thinpool_metadata_percent: st.col_float(9),
-        thinpool_alert: st.col_text(10)
+        total_storage_gb: st.col_int(8),
+        used_storage_gb: st.col_int(9),
+        thinpool_data_percent: st.col_float(10),
+        thinpool_metadata_percent: st.col_float(11),
+        thinpool_alert: st.col_text(12)
       })
     }
     out

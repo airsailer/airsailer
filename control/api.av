@@ -1030,8 +1030,15 @@ pub class ControlApi {
       b.set("lxcfs_healthy", r.lxcfs_healthy)
       b.set("last_seen_at", r.last_seen_at)
       b.set("total_cores", r.total_cores)
+      used_cores = switch cdb.get_node_cpu_capacity(r.node_id) {
+        case cap: NodeCpuCapacity { cap.exclusive_cores + cap.shared_physical_cores }
+        case ControlError { 0 }
+      }
+      b.set("used_cores", used_cores)
       b.set("total_ram_mb", r.total_ram_mb)
       b.set("used_ram_mb", r.used_ram_mb)
+      b.set("total_storage_gb", r.total_storage_gb)
+      b.set("used_storage_gb", r.used_storage_gb)
       b.set("thinpool_data_percent", r.thinpool_data_percent)
       b.set("thinpool_metadata_percent", r.thinpool_metadata_percent)
       b.set("thinpool_alert", r.thinpool_alert)

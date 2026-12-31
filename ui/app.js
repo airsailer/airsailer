@@ -79,6 +79,37 @@ function fmtRam(mb) {
   return n >= 1024 ? (n / 1024).toFixed(1) + ' GiB' : n + ' MiB';
 }
 
+function fmtStorage(gb) {
+  const n = Number(gb) || 0;
+  return n >= 1024 ? (n / 1024).toFixed(1) + ' TiB' : n + ' GiB';
+}
+
+function pctOf(used, total) {
+  const t = Number(total) || 0;
+  if (t <= 0) return 0;
+  return Math.max(0, Math.min(100, Math.round(((Number(used) || 0) / t) * 100)));
+}
+
+function pctBadgeClass(pct) {
+  if (pct >= 85) return 'badge-destructive';
+  if (pct >= 70) return 'badge-outline';
+  return 'badge-secondary';
+}
+
+let pendingConfirmAction = null;
+
+function openConfirm(title, desc, confirmLabel, onConfirm) {
+  pendingConfirmAction = onConfirm;
+  openModal('confirm_action', { title, desc, confirmLabel });
+}
+
+function runConfirmedAction() {
+  const fn = pendingConfirmAction;
+  pendingConfirmAction = null;
+  closeModal();
+  if (typeof fn === 'function') fn();
+}
+
 function initials(email) {
   const s = String(email || 'AS').split('@')[0].replace(/[^A-Za-z0-9]/g, '');
   return (s.slice(0, 2) || 'AS').toUpperCase();
@@ -103,7 +134,8 @@ const ICONS = {
   menu: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>',
   sun: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>',
   moon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>',
-  refresh: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><polyline points="21 3 21 8 16 8"/></svg>'
+  refresh: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><polyline points="21 3 21 8 16 8"/></svg>',
+  more: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>'
 };
 
 async function boot() {
@@ -324,11 +356,13 @@ async function loadTab(tab) {
 }
 
 function openModal(kind, extra = {}) {
+  if (kind !== 'confirm_action') pendingConfirmAction = null;
   state.modal = { kind, ...extra };
   renderShell();
 }
 
 function closeModal() {
+  pendingConfirmAction = null;
   state.modal = null;
   renderShell();
 }
@@ -371,12 +405,18 @@ async function revokeJoinTicket(id) {
 }
 
 async function revokeNodeCert(id) {
-  if (!confirm('Revoke this node\'s mTLS certificate? The control plane will immediately block all RPCs to this node.')) return;
-  try {
-    await api('POST', '/api/v1/nodes/' + encodeURIComponent(id) + '/revoke-cert');
-    await loadTab('nodes');
-    notify('Node certificate revoked.');
-  } catch (e) { notify(e.message, true); }
+  openConfirm(
+    'Revoke Node Certificate',
+    'The control plane will immediately block all mTLS RPCs to this node. You will need to re-join the node to restore access.',
+    'Revoke Certificate',
+    async () => {
+      try {
+        await api('POST', '/api/v1/nodes/' + encodeURIComponent(id) + '/revoke-cert');
+        await loadTab('nodes');
+        notify('Node certificate revoked.');
+      } catch (e) { notify(e.message, true); }
+    }
+  );
 }
 
 async function submitTetherTicket() {
@@ -392,12 +432,18 @@ async function submitTetherTicket() {
 }
 
 async function revokeTetherDevice(id) {
-  if (!confirm('Revoke this airsailer-tether device? It will lose access immediately.')) return;
-  try {
-    await api('DELETE', '/api/v1/tether/devices/' + encodeURIComponent(id));
-    await loadTab('tether');
-    notify('Tether device revoked.');
-  } catch (e) { notify(e.message, true); }
+  openConfirm(
+    'Revoke Tether Device',
+    'This workstation will immediately lose access to the Airsailer control plane.',
+    'Revoke Device',
+    async () => {
+      try {
+        await api('DELETE', '/api/v1/tether/devices/' + encodeURIComponent(id));
+        await loadTab('tether');
+        notify('Tether device revoked.');
+      } catch (e) { notify(e.message, true); }
+    }
+  );
 }
 
 function formatTemplateRelease(t) {
@@ -451,12 +497,13 @@ async function submitEditTemplate() {
 }
 
 async function deleteTemplate(id) {
-  if (!confirm('Delete this container template?')) return;
-  try {
-    await api('DELETE', '/api/v1/templates/' + encodeURIComponent(id));
-    await loadTab('templates');
-    notify('Template deleted.');
-  } catch (e) { notify(e.message, true); }
+  openConfirm('Delete Image Template', 'Remove this image template from the catalog?', 'Delete Template', async () => {
+    try {
+      await api('DELETE', '/api/v1/templates/' + encodeURIComponent(id));
+      await loadTab('templates');
+      notify('Template deleted.');
+    } catch (e) { notify(e.message, true); }
+  });
 }
 
 async function submitContainer() {
@@ -485,16 +532,22 @@ async function submitContainer() {
 }
 
 async function containerAction(id, action) {
-  if (action === 'delete' && !confirm('Permanently destroy this container and its disk?')) return;
-  try {
-    if (action === 'delete') {
-      await api('DELETE', '/api/v1/containers/' + encodeURIComponent(id));
-    } else {
-      await api('POST', '/api/v1/containers/' + encodeURIComponent(id) + '/' + encodeURIComponent(action));
-    }
-    await loadTab('computing');
-    notify('Container ' + action + ' succeeded.');
-  } catch (e) { notify(e.message, true); }
+  const exec = async () => {
+    try {
+      if (action === 'delete') {
+        await api('DELETE', '/api/v1/containers/' + encodeURIComponent(id));
+      } else {
+        await api('POST', '/api/v1/containers/' + encodeURIComponent(id) + '/' + encodeURIComponent(action));
+      }
+      await loadTab('computing');
+      notify('Server ' + action + ' succeeded.');
+    } catch (e) { notify(e.message, true); }
+  };
+  if (action === 'delete') {
+    openConfirm('Destroy Cloud Server', 'This permanently destroys the server and its storage volume. This action cannot be undone.', 'Destroy Server', exec);
+    return;
+  }
+  await exec();
 }
 
 async function openContainerStats(id, name) {
@@ -547,12 +600,13 @@ async function submitProxy() {
 }
 
 async function deleteProxy(id) {
-  if (!confirm('Remove this proxy from all nodes?')) return;
-  try {
-    await api('DELETE', '/api/v1/proxies/' + encodeURIComponent(id));
-    await loadTab('applications');
-    notify('Proxy removed.');
-  } catch (e) { notify(e.message, true); }
+  openConfirm('Remove Application Route', 'Remove this proxy route from all cluster edge nodes?', 'Remove Route', async () => {
+    try {
+      await api('DELETE', '/api/v1/proxies/' + encodeURIComponent(id));
+      await loadTab('applications');
+      notify('Application route removed.');
+    } catch (e) { notify(e.message, true); }
+  });
 }
 
 async function submitCert() {
@@ -574,12 +628,13 @@ async function submitCert() {
 }
 
 async function deleteCert(id) {
-  if (!confirm('Delete this TLS certificate?')) return;
-  try {
-    await api('DELETE', '/api/v1/certificates/' + encodeURIComponent(id));
-    await loadTab('certificates');
-    notify('Certificate deleted.');
-  } catch (e) { notify(e.message, true); }
+  openConfirm('Delete TLS Certificate', 'Permanently delete this TLS certificate? Certificates still in use by active routes cannot be deleted.', 'Delete Certificate', async () => {
+    try {
+      await api('DELETE', '/api/v1/certificates/' + encodeURIComponent(id));
+      await loadTab('certificates');
+      notify('Certificate deleted.');
+    } catch (e) { notify(e.message, true); }
+  });
 }
 
 async function submitUser() {
@@ -596,12 +651,13 @@ async function submitUser() {
 }
 
 async function deleteUser(id) {
-  if (!confirm('Delete this user account?')) return;
-  try {
-    await api('DELETE', '/api/v1/users/' + encodeURIComponent(id));
-    await loadTab('users');
-    notify('User deleted.');
-  } catch (e) { notify(e.message, true); }
+  openConfirm('Delete User Account', 'Permanently delete this user account? Accounts owning active servers cannot be deleted.', 'Delete User', async () => {
+    try {
+      await api('DELETE', '/api/v1/users/' + encodeURIComponent(id));
+      await loadTab('users');
+      notify('User deleted.');
+    } catch (e) { notify(e.message, true); }
+  });
 }
 
 async function startTotpSetup() {
@@ -647,13 +703,14 @@ async function submitDnsZone() {
 }
 
 async function deleteDnsZone(id) {
-  if (!confirm('Delete this DNS zone and all of its records?')) return;
-  try {
-    await api('DELETE', '/api/v1/dns/zones/' + encodeURIComponent(id));
-    if (state.data.activeZoneId === id) state.data.activeZoneId = '';
-    await loadTab('dns');
-    notify('DNS zone deleted.');
-  } catch (e) { notify(e.message, true); }
+  openConfirm('Delete DNS Zone', 'Permanently delete this DNS zone and all of its records?', 'Delete Zone', async () => {
+    try {
+      await api('DELETE', '/api/v1/dns/zones/' + encodeURIComponent(id));
+      if (state.data.activeZoneId === id) state.data.activeZoneId = '';
+      await loadTab('dns');
+      notify('DNS zone deleted.');
+    } catch (e) { notify(e.message, true); }
+  });
 }
 
 async function selectDnsZone(id) {
@@ -680,17 +737,18 @@ async function submitDnsRecord() {
 
 async function deleteDnsRecord(zoneId, recId, managed) {
   let url = '/api/v1/dns/zones/' + encodeURIComponent(zoneId) + '/records/' + encodeURIComponent(recId);
-  if (managed) {
-    if (!confirm('This record is auto-managed by a PaaS service. Force delete anyway?')) return;
-    url += '?force=1';
-  } else if (!confirm('Delete this DNS record?')) {
-    return;
-  }
-  try {
-    await api('DELETE', url);
-    await loadTab('dns');
-    notify('DNS record deleted.');
-  } catch (e) { notify(e.message, true); }
+  const title = managed ? 'Force Delete Auto-Managed Record' : 'Delete DNS Record';
+  const desc = managed
+    ? 'This record is automatically managed by a platform service. Force deleting it may disrupt traffic.'
+    : 'Remove this DNS record from the zone?';
+  if (managed) url += '?force=1';
+  openConfirm(title, desc, managed ? 'Force Delete' : 'Delete Record', async () => {
+    try {
+      await api('DELETE', url);
+      await loadTab('dns');
+      notify('DNS record deleted.');
+    } catch (e) { notify(e.message, true); }
+  });
 }
 
 async function previewZonefile(zoneId, domain) {
@@ -722,12 +780,13 @@ async function submitService(tab) {
 }
 
 async function deleteService(id, tab) {
-  if (!confirm('Delete this managed service?')) return;
-  try {
-    await api('DELETE', '/api/v1/services/' + encodeURIComponent(id));
-    await loadTab(tab);
-    notify('Managed service deleted.');
-  } catch (e) { notify(e.message, true); }
+  openConfirm('Delete Managed Service', 'Delete this managed service and any auto-managed DNS records associated with it?', 'Delete Service', async () => {
+    try {
+      await api('DELETE', '/api/v1/services/' + encodeURIComponent(id));
+      await loadTab(tab);
+      notify('Managed service deleted.');
+    } catch (e) { notify(e.message, true); }
+  });
 }
 
 async function submitOrg() {
@@ -759,20 +818,21 @@ async function submitOrgMember() {
 }
 
 async function removeOrgMember(orgId, userId) {
-  if (!confirm('Remove this member from the organization?')) return;
-  try {
-    await api('DELETE', '/api/v1/orgs/' + encodeURIComponent(orgId) + '/members/' + encodeURIComponent(userId));
-    await loadTab('orgs');
-    notify('Organization member removed.');
-  } catch (e) { notify(e.message, true); }
+  openConfirm('Remove Organization Member', 'Revoke this user\'s access to the organization and its shared projects?', 'Remove Member', async () => {
+    try {
+      await api('DELETE', '/api/v1/orgs/' + encodeURIComponent(orgId) + '/members/' + encodeURIComponent(userId));
+      await loadTab('orgs');
+      notify('Organization member removed.');
+    } catch (e) { notify(e.message, true); }
+  });
 }
 
 const TAB_LABELS = {
   nodes: ['Platform Admin', 'Nodes & Telemetry'],
   templates: ['Platform Admin', 'Templates'],
-  computing: ['Infrastructure', 'Computing (LXC)'],
-  dns: ['Infrastructure', 'Managed DNS (NSD)'],
-  applications: ['Platform', 'Applications (Proxies)'],
+  computing: ['Infrastructure', 'Cloud Servers'],
+  dns: ['Infrastructure', 'DNS'],
+  applications: ['Platform', 'Applications'],
   databases: ['Platform', 'Databases'],
   cache: ['Platform', 'Cache & Events'],
   storage: ['Platform', 'Object Storage'],
@@ -786,7 +846,7 @@ const TAB_LABELS = {
 function renderShell() {
   const isAdmin = state.me && (state.me.role === 'super_admin' || state.me.role === 'admin');
   const nav = [
-    ['Infrastructure', [['computing', 'Computing'], ['dns', 'DNS']]],
+    ['Infrastructure', [['computing', 'Servers'], ['dns', 'DNS']]],
     ['Platform', [['applications', 'Applications'], ['databases', 'Databases'], ['cache', 'Cache & Events'], ['storage', 'Object Storage'], ['certificates', 'Certificates']]],
     ['Access', [['orgs', 'Organizations']]],
     ...(isAdmin ? [['Platform Admin', [['nodes', 'Nodes & Telemetry'], ['templates', 'Templates'], ['tether', 'Tether'], ['users', 'Users'], ['audit', 'Audit Log']]]] : [])
@@ -797,7 +857,7 @@ function renderShell() {
       <div class="sidebar-label">${esc(group)}</div>
       <nav class="sidebar-menu" aria-label="${esc(group)}">
         ${items.map(([k, lbl]) => `
-          <button class="sidebar-link" type="button" ${state.tab === k ? 'data-active' : ''} data-action="tab" data-tab="${k}" title="${esc(lbl)}">
+          <button class="sidebar-link" type="button" ${state.tab === k ? 'data-active' : ''} data-action="tab" data-tab="${k}" data-tip="${esc(lbl)}" aria-label="${esc(lbl)}">
             ${ICONS[k] || ''}
             <span>${esc(lbl)}</span>
           </button>
@@ -807,7 +867,7 @@ function renderShell() {
   `).join('');
 
   const projControl = state.sidebarCollapsed
-    ? `<button class="button button-outline button-sm" type="button" style="width: 100%; padding-inline: 0" data-action="open-modal" data-modal="project" title="New Project" aria-label="New Project">+</button>`
+    ? `<button class="button button-outline button-sm" type="button" style="width: 100%; padding-inline: 0" data-action="open-modal" data-modal="project" data-tip="New Project" aria-label="New Project">+</button>`
     : (state.projects.length > 1
       ? `<div class="cluster" style="--cluster-gap: 0.375rem; padding: 0 0.25rem">
            <select class="select" id="project_select" style="flex: 1; min-width: 0">${state.projects.map(p => `<option value="${esc(p.id)}" ${p.id === state.activeProject ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>
@@ -883,6 +943,7 @@ function renderShell() {
         </div>
       </div>
     </div>
+    <div id="as_rail_tip" class="tooltip as-rail-tip" popover="manual" data-side="right"></div>
     ${renderModal()}`;
 }
 
@@ -892,9 +953,31 @@ function renderNodesTab(isAdmin) {
   for (const t of (state.data.telemetry || [])) telMap[t.node_id] = t;
   const onlineCount = nodes.filter(n => (telMap[n.id]?.status || n.status) === 'online').length;
   const totalCores = (state.data.telemetry || []).reduce((a, t) => a + (Number(t.total_cores) || 0), 0);
+  const usedCores = (state.data.telemetry || []).reduce((a, t) => a + (Number(t.used_cores) || 0), 0);
   const totalRam = (state.data.telemetry || []).reduce((a, t) => a + (Number(t.total_ram_mb) || 0), 0);
-  const activeCts = (state.data.computing || []).length;
+  const usedRam = (state.data.telemetry || []).reduce((a, t) => a + (Number(t.used_ram_mb) || 0), 0);
+  const totalStor = (state.data.telemetry || []).reduce((a, t) => a + (Number(t.total_storage_gb) || 0), 0);
+  const usedStor = (state.data.telemetry || []).reduce((a, t) => a + (Number(t.used_storage_gb) || 0), 0);
+  const nodesPct = pctOf(onlineCount, nodes.length);
+  const cpuPct = pctOf(usedCores, totalCores);
+  const ramPct = pctOf(usedRam, totalRam);
+  const storPct = pctOf(usedStor, totalStor);
   const tickets = state.data.tickets || [];
+
+  const attentionItems = [];
+  for (const n of nodes) {
+    const t = telMap[n.id] || {};
+    const st = t.status || n.status || 'unknown';
+    if (st !== 'online') attentionItems.push(`${n.name}: ${st}`);
+    else if (!n.lxcfs_healthy) attentionItems.push(`${n.name}: LXCFS unhealthy`);
+    else if ((t.thinpool_alert || 'ok') !== 'ok') attentionItems.push(`${n.name}: storage ${t.thinpool_alert}`);
+    else if (pctOf(t.used_ram_mb, t.total_ram_mb) >= 85) attentionItems.push(`${n.name}: RAM >= 85%`);
+  }
+  const attentionBanner = attentionItems.length > 0 ? `
+    <div class="alert alert-destructive" role="alert">
+      <div class="alert-title">Needs Attention (${attentionItems.length})</div>
+      <div class="alert-description">${esc(attentionItems.join(' · '))}</div>
+    </div>` : '';
 
   const statsHtml = `
     <div class="section" style="--gap: 0.75rem">
@@ -903,54 +986,73 @@ function renderNodesTab(isAdmin) {
           <div class="card-header">
             <div class="card-description">Cluster Nodes</div>
             <div class="as-stat-value">${onlineCount} / ${nodes.length}</div>
-            <div class="card-action"><span class="badge badge-outline">${onlineCount === nodes.length && nodes.length > 0 ? 'Healthy' : 'Check'}</span></div>
+            <div class="card-action"><span class="badge ${onlineCount === nodes.length && nodes.length > 0 ? 'badge-secondary' : 'badge-destructive'}">${nodesPct}%</span></div>
           </div>
+          <div class="card-content"><progress class="progress" value="${nodesPct}" max="100"></progress></div>
         </div>
       </div>
       <div class="col col-1-4">
         <div class="card">
           <div class="card-header">
-            <div class="card-description">Total CPU Cores</div>
-            <div class="as-stat-value">${totalCores}</div>
-            <div class="card-action"><span class="badge badge-secondary">Bare Metal</span></div>
+            <div class="card-description">Cluster CPU</div>
+            <div class="as-stat-value">${usedCores} / ${totalCores}</div>
+            <div class="card-action"><span class="badge ${pctBadgeClass(cpuPct)}">${cpuPct}%</span></div>
           </div>
+          <div class="card-content"><progress class="progress" value="${cpuPct}" max="100"></progress></div>
         </div>
       </div>
       <div class="col col-1-4">
         <div class="card">
           <div class="card-header">
             <div class="card-description">Cluster Memory</div>
-            <div class="as-stat-value">${fmtRam(totalRam)}</div>
-            <div class="card-action"><span class="badge badge-secondary">Zero Overprov</span></div>
+            <div class="as-stat-value">${esc(fmtRam(usedRam))} / ${esc(fmtRam(totalRam))}</div>
+            <div class="card-action"><span class="badge ${pctBadgeClass(ramPct)}">${ramPct}%</span></div>
           </div>
+          <div class="card-content"><progress class="progress" value="${ramPct}" max="100"></progress></div>
         </div>
       </div>
       <div class="col col-1-4">
         <div class="card">
           <div class="card-header">
-            <div class="card-description">LXC Containers</div>
-            <div class="as-stat-value">${activeCts}</div>
-            <div class="card-action"><span class="badge badge-outline">Isolated</span></div>
+            <div class="card-description">Cluster Storage</div>
+            <div class="as-stat-value">${esc(fmtStorage(usedStor))} / ${esc(fmtStorage(totalStor))}</div>
+            <div class="card-action"><span class="badge ${pctBadgeClass(storPct)}">${storPct}%</span></div>
           </div>
+          <div class="card-content"><progress class="progress" value="${storPct}" max="100"></progress></div>
         </div>
       </div>
     </div>`;
 
-  const nodesRows = nodes.map(n => {
+  const nodesRows = nodes.map((n, idx) => {
     const t = telMap[n.id] || {};
     const st = t.status || n.status || 'unknown';
     const dotCls = st === 'online' ? 'as-dot-ok' : 'as-dot-err';
     const tpAlert = t.thinpool_alert || 'ok';
-    const tpBadge = tpAlert === 'critical' ? 'badge-destructive' : (tpAlert === 'warning' ? 'badge-outline' : 'badge-secondary');
+    const nCpuPct = pctOf(t.used_cores, t.total_cores);
+    const nRamPct = pctOf(t.used_ram_mb, t.total_ram_mb);
+    const nStorPct = t.total_storage_gb > 0 ? pctOf(t.used_storage_gb, t.total_storage_gb) : Math.round(Number(t.thinpool_data_percent) || 0);
+    const popId = `node-pop-${idx}`;
     return `<tr>
-      <td><strong>${esc(n.name)}</strong></td>
-      <td class="as-mono">${esc(n.private_ip || '—')}</td>
-      <td class="as-mono">${esc(n.container_subnet || '—')}</td>
-      <td>${t.total_cores ? `${esc(t.total_cores)}c / ${esc(fmtRam(t.total_ram_mb))}` : '—'}</td>
-      <td><span class="badge ${tpBadge}">${t.thinpool_metadata_percent ? `${Number(t.thinpool_data_percent).toFixed(1)}% / ${Number(t.thinpool_metadata_percent).toFixed(1)}%` : esc(tpAlert)}</span></td>
-      <td><span class="badge ${n.lxcfs_healthy ? 'badge-secondary' : 'badge-destructive'}">${n.lxcfs_healthy ? 'healthy' : 'unhealthy'}</span></td>
-      <td><span class="as-dot ${dotCls}"></span>${esc(st)}</td>
-      ${isAdmin ? `<td><button class="button button-ghost button-sm" type="button" data-action="revoke-node-cert" data-id="${esc(n.id)}">Revoke Cert</button></td>` : ''}
+      <td><span class="as-dot ${dotCls}" title="${esc(st)}"></span><strong>${esc(n.name)}</strong></td>
+      <td class="as-mono">${t.total_cores ? `${esc(t.used_cores ?? 0)} / ${esc(t.total_cores)}c <span class="badge ${pctBadgeClass(nCpuPct)}">${nCpuPct}%</span>` : '—'}</td>
+      <td class="as-mono">${t.total_ram_mb ? `${esc(fmtRam(t.used_ram_mb))} / ${esc(fmtRam(t.total_ram_mb))} <span class="badge ${pctBadgeClass(nRamPct)}">${nRamPct}%</span>` : '—'}</td>
+      <td class="as-mono">${t.total_storage_gb ? `${esc(fmtStorage(t.used_storage_gb))} / ${esc(fmtStorage(t.total_storage_gb))} <span class="badge ${pctBadgeClass(nStorPct)}">${nStorPct}%</span>` : `<span class="badge ${pctBadgeClass(nStorPct)}">${nStorPct}%</span>`}</td>
+      <td>
+        <button class="button button-ghost button-icon button-sm" type="button" popovertarget="${popId}" title="Node details &amp; actions" aria-label="Node details">${ICONS.more}</button>
+        <div id="${popId}" class="popover as-node-popover" popover>
+          <div class="popover-header">
+            <div class="popover-title">${esc(n.name)}</div>
+            <div class="popover-description">Status: ${esc(st)}</div>
+          </div>
+          <div class="stack" style="--stack-gap: 0.25rem; margin-top: 0.5rem">
+            <div class="as-kv-row"><span>Private IP</span><span class="as-mono">${esc(n.private_ip || '—')}</span></div>
+            <div class="as-kv-row"><span>Server Subnet</span><span class="as-mono">${esc(n.container_subnet || '—')}</span></div>
+            <div class="as-kv-row"><span>Thin-Pool Meta</span><span class="badge ${tpAlert === 'critical' ? 'badge-destructive' : 'badge-secondary'}">${Number(t.thinpool_metadata_percent || 0).toFixed(1)}% (${esc(tpAlert)})</span></div>
+            <div class="as-kv-row"><span>LXCFS</span><span class="badge ${n.lxcfs_healthy ? 'badge-secondary' : 'badge-destructive'}">${n.lxcfs_healthy ? 'healthy' : 'unhealthy'}</span></div>
+            ${isAdmin ? `<hr class="separator" style="margin: 0.375rem 0"><button class="button button-destructive button-sm" type="button" data-action="revoke-node-cert" data-id="${esc(n.id)}">Revoke Certificate</button>` : ''}
+          </div>
+        </div>
+      </td>
     </tr>`;
   }).join('');
 
@@ -988,7 +1090,7 @@ function renderNodesTab(isAdmin) {
       </div>
     </div>` : '';
 
-  return `${statsHtml}
+  return `${attentionBanner}${statsHtml}
     <div class="card">
       <div class="card-header">
         <div class="card-title">Cluster Nodes</div>
@@ -1001,8 +1103,8 @@ function renderNodesTab(isAdmin) {
       <div class="card-content">
         <div class="table-wrap">
           <table class="table">
-            <thead><tr><th>Name</th><th>Private IP</th><th>Subnet</th><th>Resources</th><th>Thin-Pool</th><th>LXCFS</th><th>Status</th>${isAdmin ? '<th>Actions</th>' : ''}</tr></thead>
-            <tbody>${nodesRows || `<tr><td colspan="${isAdmin ? 8 : 7}" style="text-align: center; color: var(--muted-foreground)">No nodes registered yet</td></tr>`}</tbody>
+            <thead><tr><th>Node</th><th>CPU (Used / Total)</th><th>Memory (Used / Total)</th><th>Storage (Used / Total)</th><th>Details</th></tr></thead>
+            <tbody>${nodesRows || '<tr><td colspan="5" style="text-align: center; color: var(--muted-foreground)">No nodes registered yet</td></tr>'}</tbody>
           </table>
         </div>
       </div>
@@ -1047,9 +1149,9 @@ function renderTabBody() {
   if (state.tab === 'computing') {
     return `<div class="card">
       <div class="card-header">
-        <div class="card-title">Computing (LXC Containers)</div>
-        <div class="card-description">Zero-overprovisioning containers with LXCFS isolation, online disk/RAM resize, and thin-snapshot cloning</div>
-        <div class="card-action"><button class="button button-sm" type="button" data-action="open-modal" data-modal="container">+ New Container</button></div>
+        <div class="card-title">Cloud Servers</div>
+        <div class="card-description">Dedicated-resource cloud servers with live resize and instant cloning</div>
+        <div class="card-action"><button class="button button-sm" type="button" data-action="open-modal" data-modal="container">+ New Server</button></div>
       </div>
       <div class="card-content">
         <div class="table-wrap">
@@ -1208,9 +1310,9 @@ function renderTabBody() {
   if (state.tab === 'applications') {
     return `<div class="card">
       <div class="card-header">
-        <div class="card-title">Applications (Same-Host-First HA Proxies)</div>
-        <div class="card-description">Nginx HTTP(S) and TCP stream proxies reconciled atomically across cluster nodes</div>
-        <div class="card-action"><button class="button button-sm" type="button" data-action="open-modal" data-modal="proxy">+ New Proxy</button></div>
+        <div class="card-title">Applications</div>
+        <div class="card-description">HTTP(S) and TCP routing with automatic high availability across cluster nodes</div>
+        <div class="card-action"><button class="button button-sm" type="button" data-action="open-modal" data-modal="proxy">+ New Route</button></div>
       </div>
       <div class="card-content">
         <div class="table-wrap">
@@ -1643,6 +1745,15 @@ function renderModal() {
         <button class="button button-outline" type="button" data-action="close-modal">Cancel</button>
       </div>
     </div>`;
+  } else if (m.kind === 'confirm_action') {
+    title = m.title || 'Confirm Action';
+    desc = m.desc || 'Are you sure you want to proceed?';
+    body = `<div class="field-group">
+      <div class="cluster" style="--cluster-gap: 0.5rem">
+        <button class="button button-destructive" type="button" data-action="confirm-yes">${esc(m.confirmLabel || 'Confirm')}</button>
+        <button class="button button-outline" type="button" data-action="close-modal">Cancel</button>
+      </div>
+    </div>`;
   } else if (m.kind === 'org_member') {
     title = 'Add Organization Member';
     desc = 'Grant an existing user access to this organization\'s projects.';
@@ -1681,6 +1792,18 @@ document.addEventListener('submit', (e) => {
 });
 
 document.addEventListener('click', (e) => {
+  const popBtn = e.target && e.target.closest ? e.target.closest('[popovertarget]') : null;
+  if (popBtn) {
+    const pop = document.getElementById(popBtn.getAttribute('popovertarget'));
+    if (pop && pop.classList.contains('as-node-popover')) {
+      const r = popBtn.getBoundingClientRect();
+      const w = 304;
+      const left = Math.max(8, Math.min(window.innerWidth - w - 8, r.right - w));
+      const top = Math.max(8, Math.min(window.innerHeight - 240, r.bottom + 6));
+      pop.style.left = Math.round(left) + 'px';
+      pop.style.top = Math.round(top) + 'px';
+    }
+  }
   if (e.target && e.target.dataset && e.target.dataset.modalBg === '1') {
     closeModal();
     return;
@@ -1739,7 +1862,43 @@ document.addEventListener('click', (e) => {
   else if (act === 'open-edit-template') openModal('template_edit', { id: btn.dataset.id, distro: btn.dataset.distro, release: btn.dataset.release, ver: btn.dataset.ver, en: btn.dataset.en });
   else if (act === 'submit-edit-template') submitEditTemplate();
   else if (act === 'delete-template') deleteTemplate(btn.dataset.id);
+  else if (act === 'confirm-yes') runConfirmedAction();
 });
+
+function showRailTip(target) {
+  const shell = target && target.closest ? target.closest('.shell[data-collapsed]') : null;
+  const tip = document.getElementById('as_rail_tip');
+  if (!shell || !tip || !target.dataset || !target.dataset.tip) return;
+  if (window.matchMedia('(max-width: 40rem)').matches) return;
+  const rect = target.getBoundingClientRect();
+  tip.textContent = target.dataset.tip;
+  tip.style.left = Math.round(rect.right + 8) + 'px';
+  tip.style.top = Math.round(rect.top + rect.height / 2) + 'px';
+  tip.style.transform = 'translateY(-50%)';
+  if (typeof tip.showPopover === 'function' && !tip.matches(':popover-open')) {
+    try { tip.showPopover(); } catch (_) {}
+  }
+}
+
+function hideRailTip() {
+  const tip = document.getElementById('as_rail_tip');
+  if (tip && typeof tip.hidePopover === 'function' && tip.matches(':popover-open')) {
+    try { tip.hidePopover(); } catch (_) {}
+  }
+}
+
+document.addEventListener('mouseover', (e) => {
+  const el = e.target && e.target.closest ? e.target.closest('[data-tip]') : null;
+  if (el) showRailTip(el);
+  else hideRailTip();
+});
+
+document.addEventListener('focusin', (e) => {
+  const el = e.target && e.target.closest ? e.target.closest('[data-tip]') : null;
+  if (el) showRailTip(el);
+});
+
+document.addEventListener('focusout', () => hideRailTip());
 
 document.addEventListener('change', (e) => {
   if (!e.target) return;

@@ -1,5 +1,48 @@
 /* Minimal Airsailer-specific layout helpers built strictly on Alumna ShadCN OKLCH tokens. */
 
+/* Opportunistic sticky sidebar: keeps the sidebar footer anchored to the bottom of the
+   visible viewport on tall pages while scrolling only the middle nav list when needed. */
+.shell > .sidebar {
+  position: sticky;
+  top: 0;
+  height: 100dvh;
+  max-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+}
+
+.shell > .sidebar > .sidebar-content {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.shell > .sidebar > .sidebar-footer {
+  flex-shrink: 0;
+}
+
+.as-rail-tip {
+  position: fixed;
+  z-index: 80;
+  pointer-events: none;
+  margin: 0;
+  inset: auto;
+}
+
+.as-node-popover {
+  min-width: 18rem;
+  max-width: 24rem;
+}
+
+.as-kv-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  font-size: var(--text-xs);
+  padding: 0.25rem 0;
+}
+
 .as-modal-backdrop {
   position: fixed;
   inset: 0;
