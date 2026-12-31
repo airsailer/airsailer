@@ -429,7 +429,7 @@ fn test_service_provisioner_scripts {
   ps = render_service_bootstrap_script("postgresql", "single", "pg1", 0, "10.100.1.3", ["10.100.1.3"], "sec123")
   assert_true(ps.contains("postgresql") && ps.contains("scram-sha-256"), "postgresql bootstrap configures scram-sha-256")
   vs = render_service_bootstrap_script("valkey", "cluster", "vk1", 0, "10.100.1.4", ["10.100.1.4", "10.100.2.2", "10.100.3.2", "10.100.4.2", "10.100.1.5", "10.100.2.3"], "sec123")
-  assert_true(vs.contains("valkey-server") && vs.contains("dir /var/lib/valkey") && vs.contains("PrivateDevices=no") && vs.contains("cluster-announce-ip 10.100.1.4"), "valkey cluster bootstrap configures dir, LXC systemd override, and cluster-announce-ip")
+  assert_true(vs.contains("valkey-server") && vs.contains("dir /var/lib/valkey") && vs.contains("/etc/systemd/system/valkey-server.service") && vs.contains("cluster-announce-ip 10.100.1.4"), "valkey cluster bootstrap configures dir, LXC systemd unit, and cluster-announce-ip")
   vc = render_service_cluster_init_script("valkey", "cluster", ["10.100.1.4", "10.100.2.2", "10.100.3.2", "10.100.4.2", "10.100.1.5", "10.100.2.3"], "sec123")
   assert_true(vc.contains("valkey-cli") && vc.contains("--cluster create"), "valkey cluster init renders valkey-cli --cluster create")
   gs = render_service_bootstrap_script("garnet", "cluster", "gn1", 0, "10.100.1.6", ["10.100.1.6", "10.100.2.4", "10.100.3.3", "10.100.4.3", "10.100.1.7", "10.100.2.5"], "sec123")
