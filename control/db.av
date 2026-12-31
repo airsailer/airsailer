@@ -380,6 +380,30 @@ fn domains_overlap(a: String, b: String): Bool {
   false
 }
 
+fn parse_norm_ns_set(raw_json: String): Array(String) {
+  out: Array(String) = []
+  if doc = json.Json.parse(raw_json) {
+    if arr = doc.arr() {
+      for it in arr {
+        if s = it.str() {
+          t = s.strip().to_lower()
+          if t.ends_with(".") { t = t.slice(0, t.size - 1) }
+          if t.size > 0 && !out.has(t) { out.push(t) }
+        }
+      }
+    }
+  }
+  out
+}
+
+fn ns_set_is_subset(cand: Array(String), active: Array(String)): Bool {
+  if cand.size == 0 { return true }
+  for ns in cand {
+    if !active.has(ns) { return false }
+  }
+  true
+}
+
 fn hash_session_token(raw_token: String): String {
   digest.sha256_hex(raw_token.bytes)
 }
@@ -3205,8 +3229,10 @@ pub class ControlDb {
       bind_t(st_act, 2, zone_id)?
       if step_checked(st_act)? {
         active_ns = st_act.col_text(1)
-        if !allow_same_ns_override && (active_ns == my_ns || my_ns.size == 0 || my_ns == "[]") {
-          return ControlError.new_err("cannot supersede active zone '${dom}' using identical nameserver assignment")
+        active_set = parse_norm_ns_set(active_ns)
+        my_set = parse_norm_ns_set(my_ns)
+        if !allow_same_ns_override && (my_set.size == 0 || ns_set_is_subset(my_set, active_set)) {
+          return ControlError.new_err("cannot supersede active zone '${dom}' using identical or subset nameserver assignment")
         }
       }
       st_dem = self.prep("UPDATE dns_zones SET status = 'superseded' WHERE domain = ?1 AND status = 'active' AND id != ?2")?

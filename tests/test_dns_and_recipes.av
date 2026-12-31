@@ -10,7 +10,7 @@ import control.acme { orchestrate_dns01_challenge }
 import control.agent_client { AgentClient, AgentHttpReply }
 import control.api { ControlApi }
 import control.crypto { ControlError, derive_master_key, random_token_hex }
-import control.db { ControlDb, DnsRecordRow, DnsZoneRow, UserRow }
+import control.db { ControlDb, DnsRecordRow, DnsZoneRow, ProjectRow, UserRow }
 import control.dns_nsd {
   DnsExecResult,
   NsdZoneManager,
@@ -335,6 +335,28 @@ fn test_dns_nsd_and_services_api {
   ], "{\"domain\":\"airsailer.example\",\"provider\":\"nsd\"}".bytes))
   eve_body = r_eve_z.body_text() ?? ""
   assert_true(r_eve_z.status == 201 && eve_body.contains("pending_verification") && eve_body.contains("river.ns.airsailer.io"), "cross-tenant DNS claim receives strictly distinct NS pair in pending_verification")
+
+  // Reordered NS pair defense-in-depth: a pending zone with ["flowers", "mountain"] cannot
+  // supersede an active zone with ["mountain", "flowers"].
+  z_rev = switch cdb.create_dns_zone("prj_rev_test", "airsailer.example", "nsd", "pending_verification", "[\"flowers.ns.airsailer.io\",\"mountain.ns.airsailer.io\"]") {
+    case r: DnsZoneRow { r }
+    case ControlError {
+      // FK on project_id -> use eve's second project
+      p2 = switch cdb.create_project((switch cdb.get_personal_account_id(eve.id) { case a: String { a } case ControlError { "" } }), "eve-proj2") {
+        case pr: ProjectRow { pr }
+        case ControlError { return }
+      }
+      switch cdb.create_dns_zone(p2.id, "airsailer.example", "nsd", "pending_verification", "[\"flowers.ns.airsailer.io\",\"mountain.ns.airsailer.io\"]") {
+        case r2: DnsZoneRow { r2 }
+        case ControlError { return }
+      }
+    }
+  }
+  rev_blocked = switch cdb.update_dns_zone_status(z_rev.id, "active", false) {
+    case Bool { false }
+    case ControlError { true }
+  }
+  assert_true(rev_blocked, "update_dns_zone_status blocks superseding active zone with reordered identical NS pair")
 }
 
 fn main {
