@@ -251,10 +251,10 @@ pub fn execute_tether_enroll_live(
   )
 }
 
-// Returns true for immutable embedded UI static assets safe to cache in browser & tether memory.
+// Returns true for immutable/static embedded UI assets safe to cache in browser & tether memory.
 pub fn is_cacheable_tether_asset(method: String, path: String): Bool {
   if method != "GET" { return false }
-  path.starts_with("/_alumna/vendor/") || path.starts_with("/css/")
+  path.starts_with("/_alumna/") || path.starts_with("/components/") || path.starts_with("/css/")
 }
 
 // Computes the strict CSP header for HTML responses, dynamically pinning the exact

@@ -6,22 +6,45 @@
   } from './store.svelte';
   import { on_menu_toggle, menu_keydown, choose_item, tip_enter, tip_leave, hide_on_escape } from './ui/Place.svelte';
 
-  import NodesView from './views/NodesView.svelte';
-  import TemplatesView from './views/TemplatesView.svelte';
-  import PlansView from './views/PlansView.svelte';
-  import AdminDnsView from './views/AdminDnsView.svelte';
-  import AdminOpsView from './views/AdminOpsView.svelte';
-  import ServersView from './views/ServersView.svelte';
-  import DnsView from './views/DnsView.svelte';
-  import AppsView from './views/AppsView.svelte';
-  import ServicesView from './views/ServicesView.svelte';
-  import CertsView from './views/CertsView.svelte';
-  import SupportView from './views/SupportView.svelte';
-  import TetherView from './views/TetherView.svelte';
-  import OrgsView from './views/OrgsView.svelte';
-  import UsersView from './views/UsersView.svelte';
-  import AuditView from './views/AuditView.svelte';
-  import ProfileView from './views/ProfileView.svelte';
+  // Lazy-load each view component on demand so initial page load fetches only the shell.
+  const VIEW_LOADERS = {
+    nodes: () => import('./views/NodesView.svelte'),
+    templates: () => import('./views/TemplatesView.svelte'),
+    plans: () => import('./views/PlansView.svelte'),
+    admin_dns: () => import('./views/AdminDnsView.svelte'),
+    admin_ops: () => import('./views/AdminOpsView.svelte'),
+    computing: () => import('./views/ServersView.svelte'),
+    dns: () => import('./views/DnsView.svelte'),
+    applications: () => import('./views/AppsView.svelte'),
+    databases: () => import('./views/ServicesView.svelte'),
+    cache: () => import('./views/ServicesView.svelte'),
+    storage: () => import('./views/ServicesView.svelte'),
+    certificates: () => import('./views/CertsView.svelte'),
+    support: () => import('./views/SupportView.svelte'),
+    tether: () => import('./views/TetherView.svelte'),
+    orgs: () => import('./views/OrgsView.svelte'),
+    users: () => import('./views/UsersView.svelte'),
+    audit: () => import('./views/AuditView.svelte'),
+    profile: () => import('./views/ProfileView.svelte')
+  };
+  let ActiveView = $state(null);
+  let loadedTab = $state('');
+
+  $effect(() => {
+    const t = store.tab;
+    const loader = VIEW_LOADERS[t];
+    if (!loader) { ActiveView = null; loadedTab = t; return; }
+    let cancelled = false;
+    loader().then((mod) => {
+      if (!cancelled) {
+        ActiveView = mod.default;
+        loadedTab = t;
+      }
+    }).catch((err) => {
+      if (!cancelled) notify(err.message || 'Failed to load view', true);
+    });
+    return () => { cancelled = true; };
+  });
 
   // Login & TOTP local state
   let loginEmail = $state('');
@@ -646,38 +669,14 @@
             </div>
           {/if}
 
-          {#if store.tab === 'nodes'}
-            <NodesView />
-          {:else if store.tab === 'templates'}
-            <TemplatesView />
-          {:else if store.tab === 'plans'}
-            <PlansView />
-          {:else if store.tab === 'admin_dns'}
-            <AdminDnsView />
-          {:else if store.tab === 'admin_ops'}
-            <AdminOpsView />
-          {:else if store.tab === 'computing'}
-            <ServersView />
-          {:else if store.tab === 'dns'}
-            <DnsView />
-          {:else if store.tab === 'applications'}
-            <AppsView />
-          {:else if store.tab === 'databases' || store.tab === 'cache' || store.tab === 'storage'}
-            <ServicesView kind={store.tab} />
-          {:else if store.tab === 'certificates'}
-            <CertsView />
-          {:else if store.tab === 'support'}
-            <SupportView />
-          {:else if store.tab === 'tether'}
-            <TetherView />
-          {:else if store.tab === 'orgs'}
-            <OrgsView />
-          {:else if store.tab === 'users'}
-            <UsersView />
-          {:else if store.tab === 'audit'}
-            <AuditView />
-          {:else if store.tab === 'profile'}
-            <ProfileView />
+          {#if ActiveView && loadedTab === store.tab}
+            {#if store.tab === 'databases' || store.tab === 'cache' || store.tab === 'storage'}
+              <ActiveView kind={store.tab} />
+            {:else}
+              <ActiveView />
+            {/if}
+          {:else}
+            <div class="card"><div class="card-content as-muted">Loading…</div></div>
           {/if}
         </div>
       </div>

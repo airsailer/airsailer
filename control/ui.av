@@ -43,7 +43,7 @@ const asset_css_alumna_css = embed_string("../ui/build/css/alumna.css")
 const asset_index_html = embed_string("../ui/build/index.html")
 
 pub fn ui_csp_header: String {
-  "default-src 'self'; script-src 'self' 'sha256-TKad/JLpMfBM+g9MN9CcBqbFc4H/m7bMqJhPbWWi56c='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'"
+  "default-src 'self'; script-src 'self' 'sha256-DN+RpL8rFaFhsvQuehMo+sNm2Ou8aiD3F/STQroCUGE='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'"
 }
 
 pub fn render_dashboard_html: String {

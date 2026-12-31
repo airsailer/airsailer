@@ -141,61 +141,63 @@ fn main {
         return
       }
     }
-    puts("airsailer-tether UI proxy listening on http://${lt.host}:${lt.port} -> ${cfg.control_tether_url} (mTLS keep-alive)")
-    req_ch = sync.Channel(TetherWireReq).new(64)
-    w_url = cfg.control_tether_url
-    w_ca = cfg.ca_file
-    w_crt = cfg.cert_file
-    w_key = cfg.key_file
-    w_sec = cfg.device_secret
-    _ = spawn {
-      defer req_ch.close()
-      asset_cache: Hash(String, CachedStaticAsset) = [:]
-      switch MtlsKeepAliveClient.open(w_url, w_ca, w_crt, w_key, w_sec) {
-        case ka: MtlsKeepAliveClient {
-          defer ka.close()
-          while msg = req_ch.recv() {
-            now = time.now().unix_ms()
-            if is_cacheable_tether_asset(msg.method, msg.path) {
-              if hit = asset_cache.get(msg.path) {
-                if hit.expires_at_ms > now {
+    puts("airsailer-tether UI proxy listening on http://${lt.host}:${lt.port} -> ${cfg.control_tether_url} (4x mTLS keep-alive pool)")
+    req_ch = sync.Channel(TetherWireReq).new(128)
+    for w_idx in 0..4 {
+      _ = w_idx
+      w_url = cfg.control_tether_url
+      w_ca = cfg.ca_file
+      w_crt = cfg.cert_file
+      w_key = cfg.key_file
+      w_sec = cfg.device_secret
+      _ = spawn {
+        asset_cache: Hash(String, CachedStaticAsset) = [:]
+        switch MtlsKeepAliveClient.open(w_url, w_ca, w_crt, w_key, w_sec) {
+          case ka: MtlsKeepAliveClient {
+            defer ka.close()
+            while msg = req_ch.recv() {
+              now = time.now().unix_ms()
+              if is_cacheable_tether_asset(msg.method, msg.path) {
+                if hit = asset_cache.get(msg.path) {
+                  if hit.expires_at_ms > now {
+                    _ = msg.reply_ch.send(TetherWireReply {
+                      ok: true,
+                      status: hit.reply.status,
+                      body: hit.reply.body,
+                      content_type: hit.reply.content_type,
+                      err_msg: ""
+                    })
+                    continue
+                  }
+                }
+              }
+              switch ka.request(msg.method, msg.path, msg.body, msg.bearer, 15000, 4194304) {
+                case rep: MtlsHttpReply {
+                  if rep.status == 200 && is_cacheable_tether_asset(msg.method, msg.path) {
+                    asset_cache[msg.path] = CachedStaticAsset { reply: rep, expires_at_ms: now + 300000 }
+                  }
                   _ = msg.reply_ch.send(TetherWireReply {
                     ok: true,
-                    status: hit.reply.status,
-                    body: hit.reply.body,
-                    content_type: hit.reply.content_type,
+                    status: rep.status,
+                    body: rep.body,
+                    content_type: rep.content_type,
                     err_msg: ""
                   })
-                  continue
                 }
-              }
-            }
-            switch ka.request(msg.method, msg.path, msg.body, msg.bearer, 15000, 4194304) {
-              case rep: MtlsHttpReply {
-                if rep.status == 200 && is_cacheable_tether_asset(msg.method, msg.path) {
-                  asset_cache[msg.path] = CachedStaticAsset { reply: rep, expires_at_ms: now + 300000 }
+                case err: ControlError {
+                  _ = msg.reply_ch.send(TetherWireReply {
+                    ok: false,
+                    status: 502,
+                    body: "",
+                    content_type: "application/json",
+                    err_msg: err.message()
+                  })
                 }
-                _ = msg.reply_ch.send(TetherWireReply {
-                  ok: true,
-                  status: rep.status,
-                  body: rep.body,
-                  content_type: rep.content_type,
-                  err_msg: ""
-                })
-              }
-              case err: ControlError {
-                _ = msg.reply_ch.send(TetherWireReply {
-                  ok: false,
-                  status: 502,
-                  body: "",
-                  content_type: "application/json",
-                  err_msg: err.message()
-                })
               }
             }
           }
+          case ControlError { }
         }
-        case ControlError { }
       }
     }
     _ = srv.fallback((req: http.Request): http.Response {

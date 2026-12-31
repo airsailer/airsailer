@@ -26,23 +26,6 @@ import {
 	hide_on_escape
 } from "/components/ui/Place.js";
 
-import NodesView from "/components/views/NodesView.js";
-import TemplatesView from "/components/views/TemplatesView.js";
-import PlansView from "/components/views/PlansView.js";
-import AdminDnsView from "/components/views/AdminDnsView.js";
-import AdminOpsView from "/components/views/AdminOpsView.js";
-import ServersView from "/components/views/ServersView.js";
-import DnsView from "/components/views/DnsView.js";
-import AppsView from "/components/views/AppsView.js";
-import ServicesView from "/components/views/ServicesView.js";
-import CertsView from "/components/views/CertsView.js";
-import SupportView from "/components/views/SupportView.js";
-import TetherView from "/components/views/TetherView.js";
-import OrgsView from "/components/views/OrgsView.js";
-import UsersView from "/components/views/UsersView.js";
-import AuditView from "/components/views/AuditView.js";
-import ProfileView from "/components/views/ProfileView.js";
-
 const chevrons = ($$anchor) => {
 	var svg = root();
 
@@ -72,19 +55,21 @@ var root_19 = $.from_html(`<div><div style="font-size: var(--text-xs); font-weig
 var root_20 = $.from_html(`<div class="as-muted" style="padding: 0.5rem; font-size: var(--text-xs)">No notifications.</div>`);
 var root_21 = $.from_html(`<div class="alert" role="alert"><div class="alert-title">Bootstrap Mode — No Tether Device Enrolled</div> <div class="alert-description">Direct Web UI login is temporarily allowed for super_admin only. Enroll your workstation under <button class="button button-link button-sm" type="button">Access &amp; System → Tether</button> to automatically lock all admin and staff logins to airsailer-tether mTLS.</div></div>`);
 var root_22 = $.from_html(`<div role="status"><div class="cluster" style="justify-content: space-between; align-items: center"><span> </span> <button class="button button-ghost button-sm" type="button">✕</button></div></div>`);
-var root_23 = $.from_html(`<div class="shell"><button class="shell-backdrop" type="button" tabindex="-1" aria-label="Close menu"></button> <aside class="sidebar" id="as-sidebar"><div class="sidebar-header"><button class="sidebar-link" type="button" popovertarget="as-workspace-menu" aria-haspopup="menu" aria-expanded="false"><span class="login-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 20h20"></path><path d="M5 17 12 4l7 13H5Z"></path></svg></span> <span class="stack" style="--stack-gap: 0; min-width: 0; flex: 1; text-align: left"><span style="font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">Airsailer</span> <span style="font-size: var(--text-xs); color: var(--muted-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap"> </span></span> <!></button> <div id="as-workspace-menu" popover="" class="menu" role="menu" tabindex="-1" data-side="end" data-align="start" style="min-width: 17rem; max-height: 26rem; overflow-y: auto"><!> <!> <hr class="menu-sep"/> <button class="menu-item" type="button" role="menuitem">+ New Project</button> <button class="menu-item" type="button" role="menuitem">+ New Organization</button></div></div> <div class="sidebar-content"><!> <div class="sidebar-group"><div class="sidebar-label">Infrastructure</div> <nav class="sidebar-menu" aria-label="Infrastructure"><!> <!></nav></div> <div class="sidebar-group"><div class="sidebar-label">Platform</div> <nav class="sidebar-menu" aria-label="Platform"><!> <!> <!> <!> <!></nav></div> <div class="sidebar-group"><div class="sidebar-label">Access & System</div> <nav class="sidebar-menu" aria-label="Access and System"><!> <!> <!></nav></div></div> <div class="sidebar-footer"><button class="sidebar-link" type="button" popovertarget="as-user-menu" aria-haspopup="menu" aria-expanded="false"><span class="avatar"> </span> <span class="stack" style="--stack-gap: 0; min-width: 0; flex: 1; text-align: left"><span style="font-size: var(--text-sm); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap"> </span> <span style="font-size: var(--text-xs); color: var(--muted-foreground)"> </span></span> <!></button> <div id="as-user-menu" popover="" class="menu" role="menu" tabindex="-1" data-side="end" data-align="end" style="min-width: 15rem"><div class="cluster" style="--cluster-gap: 0.5rem; padding: 0.375rem 0.5rem"><span class="avatar"> </span> <span class="stack" style="--stack-gap: 0; min-width: 0"><span style="font-size: var(--text-sm); font-weight: 500"> </span> <span style="font-size: var(--text-xs); color: var(--muted-foreground)"> </span></span></div> <hr class="menu-sep"/> <button class="menu-item" type="button" role="menuitem">Profile & Security</button> <button class="menu-item" type="button" role="menuitem"> </button> <hr class="menu-sep"/> <button class="menu-item" type="button" role="menuitem" data-variant="destructive">Sign Out</button></div></div></aside> <div class="shell-main"><header class="topbar"><button class="button button-ghost button-icon shell-fold" type="button" aria-controls="as-sidebar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"></rect><path d="M9 3v18"></path></svg> <span class="sr-only"> </span></button> <button class="button button-ghost button-icon shell-menu" type="button" aria-controls="as-sidebar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"></path></svg> <span class="sr-only">Open menu</span></button> <hr class="separator separator-vertical" style="height: 1rem"/> <nav aria-label="breadcrumb" style="flex: 1"><ol class="breadcrumb"><li> </li> <li class="breadcrumb-sep" aria-hidden="true">/</li> <li aria-current="page"> </li></ol></nav> <div class="cluster" style="--cluster-gap: 0.375rem; align-items: center"><button class="button button-ghost button-icon" type="button" popovertarget="as-notif-pop" aria-label="Notifications" style="position: relative"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.73 21a2 2 0 0 1-3.46 0"></path></svg> <!></button> <div id="as-notif-pop" popover="" class="menu" role="menu" tabindex="-1" data-side="bottom" data-align="end" style="min-width: 19rem; max-height: 22rem; overflow-y: auto; padding: 0.5rem"><div class="cluster" style="justify-content: space-between; padding: 0.25rem 0.375rem"><strong style="font-size: var(--text-sm)">Notifications</strong> <!></div> <hr class="menu-sep"/> <!></div> <button class="button button-ghost button-icon" type="button" aria-label="Refresh"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"></path><polyline points="21 3 21 8 16 8"></polyline></svg></button></div></header> <div class="shell-body"><div class="stack" style="--stack-gap: 1rem"><!> <!> <!></div></div></div> <div id="as-rail-tip" popover="manual" class="tooltip" data-side="end" data-align="middle"> </div></div>`);
-var root_24 = $.from_html(`<div class="as-modal-backdrop" role="dialog" aria-modal="true"><div class="card as-modal-card"><div class="card-header"><div class="card-title"> </div> <div class="card-description"> </div></div> <div class="card-content"><div class="cluster" style="--cluster-gap: 0.5rem; justify-content: flex-end"><button class="button button-outline" type="button">Cancel</button> <button class="button button-destructive" type="button"> </button></div></div></div></div>`);
-var root_25 = $.from_html(`<option> </option>`);
-var root_26 = $.from_html(`<div class="field"><label class="label" for="np_acc">Workspace</label> <select class="select" id="np_acc"><option>Personal Account</option><!></select></div>`);
-var root_27 = $.from_html(`<div class="as-modal-backdrop" role="dialog" aria-modal="true" aria-label="New Project"><div class="card as-modal-card"><div class="card-header"><div class="card-title">New Project</div></div> <div class="card-content"><form><div class="field-group"><div class="field"><label class="label" for="np_n">Project Name</label><input class="input" id="np_n" placeholder="production" required=""/></div> <!> <div class="cluster" style="--cluster-gap: 0.5rem; justify-content: flex-end"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit">Create Project</button></div></div></form></div></div></div>`);
-var root_28 = $.from_html(`<div class="as-modal-backdrop" role="dialog" aria-modal="true" aria-label="Rename Project"><div class="card as-modal-card"><div class="card-header"><div class="card-title">Rename Project</div></div> <div class="card-content"><form><div class="field-group"><div class="field"><label class="label" for="rp_n">New Project Name</label><input class="input" id="rp_n" required=""/></div> <div class="cluster" style="--cluster-gap: 0.5rem; justify-content: flex-end"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit">Save Name</button></div></div></form></div></div></div>`);
-var root_29 = $.from_html(`<div class="as-modal-backdrop" role="dialog" aria-modal="true" aria-label="New Organization"><div class="card as-modal-card"><div class="card-header"><div class="card-title">New Organization</div></div> <div class="card-content"><form><div class="field-group"><div class="field"><label class="label" for="no_n">Organization Name</label><input class="input" id="no_n" placeholder="Acme Cloud" required=""/></div> <div class="cluster" style="--cluster-gap: 0.5rem; justify-content: flex-end"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit">Create Organization</button></div></div></form></div></div></div>`);
-var root_30 = $.from_html(`<!> <!> <!> <!> <!>`, 1);
+var root_23 = $.from_html(`<div class="card"><div class="card-content as-muted">Loading…</div></div>`);
+var root_24 = $.from_html(`<div class="shell"><button class="shell-backdrop" type="button" tabindex="-1" aria-label="Close menu"></button> <aside class="sidebar" id="as-sidebar"><div class="sidebar-header"><button class="sidebar-link" type="button" popovertarget="as-workspace-menu" aria-haspopup="menu" aria-expanded="false"><span class="login-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 20h20"></path><path d="M5 17 12 4l7 13H5Z"></path></svg></span> <span class="stack" style="--stack-gap: 0; min-width: 0; flex: 1; text-align: left"><span style="font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">Airsailer</span> <span style="font-size: var(--text-xs); color: var(--muted-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap"> </span></span> <!></button> <div id="as-workspace-menu" popover="" class="menu" role="menu" tabindex="-1" data-side="end" data-align="start" style="min-width: 17rem; max-height: 26rem; overflow-y: auto"><!> <!> <hr class="menu-sep"/> <button class="menu-item" type="button" role="menuitem">+ New Project</button> <button class="menu-item" type="button" role="menuitem">+ New Organization</button></div></div> <div class="sidebar-content"><!> <div class="sidebar-group"><div class="sidebar-label">Infrastructure</div> <nav class="sidebar-menu" aria-label="Infrastructure"><!> <!></nav></div> <div class="sidebar-group"><div class="sidebar-label">Platform</div> <nav class="sidebar-menu" aria-label="Platform"><!> <!> <!> <!> <!></nav></div> <div class="sidebar-group"><div class="sidebar-label">Access & System</div> <nav class="sidebar-menu" aria-label="Access and System"><!> <!> <!></nav></div></div> <div class="sidebar-footer"><button class="sidebar-link" type="button" popovertarget="as-user-menu" aria-haspopup="menu" aria-expanded="false"><span class="avatar"> </span> <span class="stack" style="--stack-gap: 0; min-width: 0; flex: 1; text-align: left"><span style="font-size: var(--text-sm); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap"> </span> <span style="font-size: var(--text-xs); color: var(--muted-foreground)"> </span></span> <!></button> <div id="as-user-menu" popover="" class="menu" role="menu" tabindex="-1" data-side="end" data-align="end" style="min-width: 15rem"><div class="cluster" style="--cluster-gap: 0.5rem; padding: 0.375rem 0.5rem"><span class="avatar"> </span> <span class="stack" style="--stack-gap: 0; min-width: 0"><span style="font-size: var(--text-sm); font-weight: 500"> </span> <span style="font-size: var(--text-xs); color: var(--muted-foreground)"> </span></span></div> <hr class="menu-sep"/> <button class="menu-item" type="button" role="menuitem">Profile & Security</button> <button class="menu-item" type="button" role="menuitem"> </button> <hr class="menu-sep"/> <button class="menu-item" type="button" role="menuitem" data-variant="destructive">Sign Out</button></div></div></aside> <div class="shell-main"><header class="topbar"><button class="button button-ghost button-icon shell-fold" type="button" aria-controls="as-sidebar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"></rect><path d="M9 3v18"></path></svg> <span class="sr-only"> </span></button> <button class="button button-ghost button-icon shell-menu" type="button" aria-controls="as-sidebar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"></path></svg> <span class="sr-only">Open menu</span></button> <hr class="separator separator-vertical" style="height: 1rem"/> <nav aria-label="breadcrumb" style="flex: 1"><ol class="breadcrumb"><li> </li> <li class="breadcrumb-sep" aria-hidden="true">/</li> <li aria-current="page"> </li></ol></nav> <div class="cluster" style="--cluster-gap: 0.375rem; align-items: center"><button class="button button-ghost button-icon" type="button" popovertarget="as-notif-pop" aria-label="Notifications" style="position: relative"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.73 21a2 2 0 0 1-3.46 0"></path></svg> <!></button> <div id="as-notif-pop" popover="" class="menu" role="menu" tabindex="-1" data-side="bottom" data-align="end" style="min-width: 19rem; max-height: 22rem; overflow-y: auto; padding: 0.5rem"><div class="cluster" style="justify-content: space-between; padding: 0.25rem 0.375rem"><strong style="font-size: var(--text-sm)">Notifications</strong> <!></div> <hr class="menu-sep"/> <!></div> <button class="button button-ghost button-icon" type="button" aria-label="Refresh"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"></path><polyline points="21 3 21 8 16 8"></polyline></svg></button></div></header> <div class="shell-body"><div class="stack" style="--stack-gap: 1rem"><!> <!> <!></div></div></div> <div id="as-rail-tip" popover="manual" class="tooltip" data-side="end" data-align="middle"> </div></div>`);
+var root_25 = $.from_html(`<div class="as-modal-backdrop" role="dialog" aria-modal="true"><div class="card as-modal-card"><div class="card-header"><div class="card-title"> </div> <div class="card-description"> </div></div> <div class="card-content"><div class="cluster" style="--cluster-gap: 0.5rem; justify-content: flex-end"><button class="button button-outline" type="button">Cancel</button> <button class="button button-destructive" type="button"> </button></div></div></div></div>`);
+var root_26 = $.from_html(`<option> </option>`);
+var root_27 = $.from_html(`<div class="field"><label class="label" for="np_acc">Workspace</label> <select class="select" id="np_acc"><option>Personal Account</option><!></select></div>`);
+var root_28 = $.from_html(`<div class="as-modal-backdrop" role="dialog" aria-modal="true" aria-label="New Project"><div class="card as-modal-card"><div class="card-header"><div class="card-title">New Project</div></div> <div class="card-content"><form><div class="field-group"><div class="field"><label class="label" for="np_n">Project Name</label><input class="input" id="np_n" placeholder="production" required=""/></div> <!> <div class="cluster" style="--cluster-gap: 0.5rem; justify-content: flex-end"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit">Create Project</button></div></div></form></div></div></div>`);
+var root_29 = $.from_html(`<div class="as-modal-backdrop" role="dialog" aria-modal="true" aria-label="Rename Project"><div class="card as-modal-card"><div class="card-header"><div class="card-title">Rename Project</div></div> <div class="card-content"><form><div class="field-group"><div class="field"><label class="label" for="rp_n">New Project Name</label><input class="input" id="rp_n" required=""/></div> <div class="cluster" style="--cluster-gap: 0.5rem; justify-content: flex-end"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit">Save Name</button></div></div></form></div></div></div>`);
+var root_30 = $.from_html(`<div class="as-modal-backdrop" role="dialog" aria-modal="true" aria-label="New Organization"><div class="card as-modal-card"><div class="card-header"><div class="card-title">New Organization</div></div> <div class="card-content"><form><div class="field-group"><div class="field"><label class="label" for="no_n">Organization Name</label><input class="input" id="no_n" placeholder="Acme Cloud" required=""/></div> <div class="cluster" style="--cluster-gap: 0.5rem; justify-content: flex-end"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit">Create Organization</button></div></div></form></div></div></div>`);
+var root_31 = $.from_html(`<!> <!> <!> <!> <!>`, 1);
 
 export default function App($$anchor, $$props) {
 	$.push($$props, true);
 
-	const // Login & TOTP local state
+	const // Lazy-load each view component on demand so initial page load fetches only the shell.
+	// Login & TOTP local state
 	// Collapsed sidebar tooltip ref
 	// Workspace / Project Switcher Popover state
 	// '' = overview, 'personal' or org.id = filtered
@@ -121,16 +106,76 @@ export default function App($$anchor, $$props) {
 		$.append($$anchor, button);
 	};
 
+	const VIEW_LOADERS = {
+		nodes: () => import("/components/views/NodesView.js"),
+		templates: () => import("/components/views/TemplatesView.js"),
+		plans: () => import("/components/views/PlansView.js"),
+		admin_dns: () => import("/components/views/AdminDnsView.js"),
+		admin_ops: () => import("/components/views/AdminOpsView.js"),
+		computing: () => import("/components/views/ServersView.js"),
+		dns: () => import("/components/views/DnsView.js"),
+		applications: () => import("/components/views/AppsView.js"),
+		databases: () => import("/components/views/ServicesView.js"),
+		cache: () => import("/components/views/ServicesView.js"),
+		storage: () => import("/components/views/ServicesView.js"),
+		certificates: () => import("/components/views/CertsView.js"),
+		support: () => import("/components/views/SupportView.js"),
+		tether: () => import("/components/views/TetherView.js"),
+		orgs: () => import("/components/views/OrgsView.js"),
+		users: () => import("/components/views/UsersView.js"),
+		audit: () => import("/components/views/AuditView.js"),
+		profile: () => import("/components/views/ProfileView.js")
+	};
+
+	let ActiveView = $.state(null);
+	let loadedTab = $.state('');
+
+	$.user_effect(() => {
+		const t = store.tab;
+		const loader = VIEW_LOADERS[t];
+
+		if (!loader) {
+			$.set(ActiveView, null);
+			$.set(loadedTab, t, true);
+
+			return;
+		}
+
+		let cancelled = false;
+
+		loader().then((mod) => {
+			if (!cancelled) {
+				$.set(ActiveView, mod.default, true);
+				$.set(loadedTab, t, true);
+			}
+		}).catch((err) => {
+			if (!cancelled) notify(err.message || 'Failed to load view', true);
+		});
+
+		return () => {
+			cancelled = true;
+		};
+	});
+
+	// Login & TOTP local state
 	let loginEmail = $.state('');
+
 	let loginPassword = $.state('');
 	let loginRemember = $.state(false);
 	let loginBusy = $.state(false);
 	let totpInput = $.state('');
 	let totpBusy = $.state(false);
+
+	// Collapsed sidebar tooltip ref
 	let rail_tip = $.state(null);
+
 	let rail_label = $.state('');
+
+	// Workspace / Project Switcher Popover state
 	let wsSearch = $.state('');
-	let wsOrgDrill = $.state('');
+
+	let wsOrgDrill = $.state('' // '' = overview, 'personal' or org.id = filtered
+	);
 	let showNewProj = $.state(false);
 	let newProjName = $.state('');
 	let newProjAcc = $.state('');
@@ -330,7 +375,7 @@ export default function App($$anchor, $$props) {
 		if (typeof fn === 'function') await fn();
 	}
 
-	var fragment = root_30();
+	var fragment = root_31();
 	var node_1 = $.first_child(fragment);
 
 	{
@@ -473,8 +518,8 @@ export default function App($$anchor, $$props) {
 			$.append($$anchor, div_11);
 		};
 
-		var alternate_1 = ($$anchor) => {
-			var div_20 = root_23();
+		var alternate_3 = ($$anchor) => {
+			var div_20 = root_24();
 			var button_4 = $.child(div_20);
 			var aside = $.sibling(button_4, 2);
 			var div_21 = $.child(aside);
@@ -1042,76 +1087,53 @@ export default function App($$anchor, $$props) {
 			var node_39 = $.sibling(node_38, 2);
 
 			{
-				var consequent_18 = ($$anchor) => {
-					NodesView($$anchor, {});
-				};
-
 				var consequent_19 = ($$anchor) => {
-					TemplatesView($$anchor, {});
+					var fragment_10 = $.comment();
+					var node_40 = $.first_child(fragment_10);
+
+					{
+						var consequent_18 = ($$anchor) => {
+							var fragment_11 = $.comment();
+							var node_41 = $.first_child(fragment_11);
+
+							$.component(node_41, () => $.get(ActiveView), ($$anchor, ActiveView_1) => {
+								ActiveView_1($$anchor, {
+									get kind() {
+										return store.tab;
+									}
+								});
+							});
+
+							$.append($$anchor, fragment_11);
+						};
+
+						var alternate_1 = ($$anchor) => {
+							var fragment_12 = $.comment();
+							var node_42 = $.first_child(fragment_12);
+
+							$.component(node_42, () => $.get(ActiveView), ($$anchor, ActiveView_2) => {
+								ActiveView_2($$anchor, {});
+							});
+
+							$.append($$anchor, fragment_12);
+						};
+
+						$.if(node_40, ($$render) => {
+							if (store.tab === 'databases' || store.tab === 'cache' || store.tab === 'storage') $$render(consequent_18); else $$render(alternate_1, -1);
+						});
+					}
+
+					$.append($$anchor, fragment_10);
 				};
 
-				var consequent_20 = ($$anchor) => {
-					PlansView($$anchor, {});
-				};
+				var alternate_2 = ($$anchor) => {
+					var div_50 = root_23();
 
-				var consequent_21 = ($$anchor) => {
-					AdminDnsView($$anchor, {});
-				};
-
-				var consequent_22 = ($$anchor) => {
-					AdminOpsView($$anchor, {});
-				};
-
-				var consequent_23 = ($$anchor) => {
-					ServersView($$anchor, {});
-				};
-
-				var consequent_24 = ($$anchor) => {
-					DnsView($$anchor, {});
-				};
-
-				var consequent_25 = ($$anchor) => {
-					AppsView($$anchor, {});
-				};
-
-				var consequent_26 = ($$anchor) => {
-					ServicesView($$anchor, {
-						get kind() {
-							return store.tab;
-						}
-					});
-				};
-
-				var consequent_27 = ($$anchor) => {
-					CertsView($$anchor, {});
-				};
-
-				var consequent_28 = ($$anchor) => {
-					SupportView($$anchor, {});
-				};
-
-				var consequent_29 = ($$anchor) => {
-					TetherView($$anchor, {});
-				};
-
-				var consequent_30 = ($$anchor) => {
-					OrgsView($$anchor, {});
-				};
-
-				var consequent_31 = ($$anchor) => {
-					UsersView($$anchor, {});
-				};
-
-				var consequent_32 = ($$anchor) => {
-					AuditView($$anchor, {});
-				};
-
-				var consequent_33 = ($$anchor) => {
-					ProfileView($$anchor, {});
+					$.append($$anchor, div_50);
 				};
 
 				$.if(node_39, ($$render) => {
-					if (store.tab === 'nodes') $$render(consequent_18); else if (store.tab === 'templates') $$render(consequent_19, 1); else if (store.tab === 'plans') $$render(consequent_20, 2); else if (store.tab === 'admin_dns') $$render(consequent_21, 3); else if (store.tab === 'admin_ops') $$render(consequent_22, 4); else if (store.tab === 'computing') $$render(consequent_23, 5); else if (store.tab === 'dns') $$render(consequent_24, 6); else if (store.tab === 'applications') $$render(consequent_25, 7); else if (store.tab === 'databases' || store.tab === 'cache' || store.tab === 'storage') $$render(consequent_26, 8); else if (store.tab === 'certificates') $$render(consequent_27, 9); else if (store.tab === 'support') $$render(consequent_28, 10); else if (store.tab === 'tether') $$render(consequent_29, 11); else if (store.tab === 'orgs') $$render(consequent_30, 12); else if (store.tab === 'users') $$render(consequent_31, 13); else if (store.tab === 'audit') $$render(consequent_32, 14); else if (store.tab === 'profile') $$render(consequent_33, 15);
+					if ($.get(ActiveView) && $.get(loadedTab) === store.tab) $$render(consequent_19); else $$render(alternate_2, -1);
 				});
 			}
 
@@ -1119,11 +1141,11 @@ export default function App($$anchor, $$props) {
 			$.reset(div_44);
 			$.reset(div_36);
 
-			var div_50 = $.sibling(div_36, 2);
-			var text_25 = $.child(div_50, true);
+			var div_51 = $.sibling(div_36, 2);
+			var text_25 = $.child(div_51, true);
 
-			$.reset(div_50);
-			$.bind_this(div_50, ($$value) => $.set(rail_tip, $$value), () => $.get(rail_tip));
+			$.reset(div_51);
+			$.bind_this(div_51, ($$value) => $.set(rail_tip, $$value), () => $.get(rail_tip));
 			$.reset(div_20);
 
 			$.template_effect(
@@ -1235,42 +1257,42 @@ export default function App($$anchor, $$props) {
 		};
 
 		$.if(node_1, ($$render) => {
-			if (store.screen === 'boot') $$render(consequent); else if (store.screen === 'login') $$render(consequent_2, 1); else if (store.screen === 'totp') $$render(consequent_4, 2); else $$render(alternate_1, -1);
+			if (store.screen === 'boot') $$render(consequent); else if (store.screen === 'login') $$render(consequent_2, 1); else if (store.screen === 'totp') $$render(consequent_4, 2); else $$render(alternate_3, -1);
 		});
 	}
 
-	var node_40 = $.sibling(node_1, 2);
+	var node_43 = $.sibling(node_1, 2);
 
 	{
-		var consequent_34 = ($$anchor) => {
-			var div_51 = root_24();
-			var div_52 = $.child(div_51);
+		var consequent_20 = ($$anchor) => {
+			var div_52 = root_25();
 			var div_53 = $.child(div_52);
 			var div_54 = $.child(div_53);
-			var text_26 = $.child(div_54, true);
-
-			$.reset(div_54);
-
-			var div_55 = $.sibling(div_54, 2);
-			var text_27 = $.child(div_55, true);
+			var div_55 = $.child(div_54);
+			var text_26 = $.child(div_55, true);
 
 			$.reset(div_55);
-			$.reset(div_53);
 
-			var div_56 = $.sibling(div_53, 2);
-			var div_57 = $.child(div_56);
-			var button_26 = $.child(div_57);
+			var div_56 = $.sibling(div_55, 2);
+			var text_27 = $.child(div_56, true);
+
+			$.reset(div_56);
+			$.reset(div_54);
+
+			var div_57 = $.sibling(div_54, 2);
+			var div_58 = $.child(div_57);
+			var button_26 = $.child(div_58);
 			var button_27 = $.sibling(button_26, 2);
 			var text_28 = $.child(button_27, true);
 
 			$.reset(button_27);
+			$.reset(div_58);
 			$.reset(div_57);
-			$.reset(div_56);
+			$.reset(div_53);
 			$.reset(div_52);
-			$.reset(div_51);
 
 			$.template_effect(() => {
-				$.set_attribute(div_51, 'aria-label', store.confirm.title);
+				$.set_attribute(div_52, 'aria-label', store.confirm.title);
 				$.set_text(text_26, store.confirm.title);
 				$.set_text(text_27, store.confirm.desc);
 				$.set_text(text_28, store.confirm.confirmLabel || 'Confirm');
@@ -1281,43 +1303,43 @@ export default function App($$anchor, $$props) {
 			});
 
 			$.delegated('click', button_27, runConfirm);
-			$.append($$anchor, div_51);
+			$.append($$anchor, div_52);
 		};
 
-		$.if(node_40, ($$render) => {
-			if (store.confirm) $$render(consequent_34);
+		$.if(node_43, ($$render) => {
+			if (store.confirm) $$render(consequent_20);
 		});
 	}
 
-	var node_41 = $.sibling(node_40, 2);
+	var node_44 = $.sibling(node_43, 2);
 
 	{
-		var consequent_36 = ($$anchor) => {
-			var div_58 = root_27();
-			var div_59 = $.child(div_58);
-			var div_60 = $.sibling($.child(div_59), 2);
-			var form_2 = $.child(div_60);
-			var div_61 = $.child(form_2);
-			var div_62 = $.child(div_61);
-			var input_5 = $.sibling($.child(div_62));
+		var consequent_22 = ($$anchor) => {
+			var div_59 = root_28();
+			var div_60 = $.child(div_59);
+			var div_61 = $.sibling($.child(div_60), 2);
+			var form_2 = $.child(div_61);
+			var div_62 = $.child(form_2);
+			var div_63 = $.child(div_62);
+			var input_5 = $.sibling($.child(div_63));
 
 			$.remove_input_defaults(input_5);
-			$.reset(div_62);
+			$.reset(div_63);
 
-			var node_42 = $.sibling(div_62, 2);
+			var node_45 = $.sibling(div_63, 2);
 
 			{
-				var consequent_35 = ($$anchor) => {
-					var div_63 = root_26();
-					var select = $.sibling($.child(div_63), 2);
+				var consequent_21 = ($$anchor) => {
+					var div_64 = root_27();
+					var select = $.sibling($.child(div_64), 2);
 					var option = $.child(select);
 
 					option.value = option.__value = '';
 
-					var node_43 = $.sibling(option);
+					var node_46 = $.sibling(option);
 
-					$.each(node_43, 17, () => store.orgs, (o) => o.id, ($$anchor, o) => {
-						var option_1 = root_25();
+					$.each(node_46, 17, () => store.orgs, (o) => o.id, ($$anchor, o) => {
+						var option_1 = root_26();
 						var text_29 = $.child(option_1, true);
 
 						$.reset(option_1);
@@ -1336,26 +1358,26 @@ export default function App($$anchor, $$props) {
 					});
 
 					$.reset(select);
-					$.reset(div_63);
+					$.reset(div_64);
 					$.bind_select_value(select, () => $.get(newProjAcc), ($$value) => $.set(newProjAcc, $$value));
-					$.append($$anchor, div_63);
+					$.append($$anchor, div_64);
 				};
 
-				$.if(node_42, ($$render) => {
-					if (store.orgs.length > 0) $$render(consequent_35);
+				$.if(node_45, ($$render) => {
+					if (store.orgs.length > 0) $$render(consequent_21);
 				});
 			}
 
-			var div_64 = $.sibling(node_42, 2);
-			var button_28 = $.child(div_64);
+			var div_65 = $.sibling(node_45, 2);
+			var button_28 = $.child(div_65);
 
 			$.next(2);
-			$.reset(div_64);
-			$.reset(div_61);
+			$.reset(div_65);
+			$.reset(div_62);
 			$.reset(form_2);
+			$.reset(div_61);
 			$.reset(div_60);
 			$.reset(div_59);
-			$.reset(div_58);
 			$.event('submit', form_2, submitNewProject);
 			$.bind_value(input_5, () => $.get(newProjName), ($$value) => $.set(newProjName, $$value));
 
@@ -1363,39 +1385,39 @@ export default function App($$anchor, $$props) {
 				$.set(showNewProj, false);
 			});
 
-			$.append($$anchor, div_58);
+			$.append($$anchor, div_59);
 		};
 
-		$.if(node_41, ($$render) => {
-			if ($.get(showNewProj)) $$render(consequent_36);
+		$.if(node_44, ($$render) => {
+			if ($.get(showNewProj)) $$render(consequent_22);
 		});
 	}
 
-	var node_44 = $.sibling(node_41, 2);
+	var node_47 = $.sibling(node_44, 2);
 
 	{
-		var consequent_37 = ($$anchor) => {
-			var div_65 = root_28();
-			var div_66 = $.child(div_65);
-			var div_67 = $.sibling($.child(div_66), 2);
-			var form_3 = $.child(div_67);
-			var div_68 = $.child(form_3);
-			var div_69 = $.child(div_68);
-			var input_6 = $.sibling($.child(div_69));
+		var consequent_23 = ($$anchor) => {
+			var div_66 = root_29();
+			var div_67 = $.child(div_66);
+			var div_68 = $.sibling($.child(div_67), 2);
+			var form_3 = $.child(div_68);
+			var div_69 = $.child(form_3);
+			var div_70 = $.child(div_69);
+			var input_6 = $.sibling($.child(div_70));
 
 			$.remove_input_defaults(input_6);
-			$.reset(div_69);
+			$.reset(div_70);
 
-			var div_70 = $.sibling(div_69, 2);
-			var button_29 = $.child(div_70);
+			var div_71 = $.sibling(div_70, 2);
+			var button_29 = $.child(div_71);
 
 			$.next(2);
-			$.reset(div_70);
-			$.reset(div_68);
+			$.reset(div_71);
+			$.reset(div_69);
 			$.reset(form_3);
+			$.reset(div_68);
 			$.reset(div_67);
 			$.reset(div_66);
-			$.reset(div_65);
 			$.event('submit', form_3, submitRenameProject);
 			$.bind_value(input_6, () => $.get(renameProjVal), ($$value) => $.set(renameProjVal, $$value));
 
@@ -1403,39 +1425,39 @@ export default function App($$anchor, $$props) {
 				$.set(renameProjTarget, null);
 			});
 
-			$.append($$anchor, div_65);
+			$.append($$anchor, div_66);
 		};
 
-		$.if(node_44, ($$render) => {
-			if ($.get(renameProjTarget)) $$render(consequent_37);
+		$.if(node_47, ($$render) => {
+			if ($.get(renameProjTarget)) $$render(consequent_23);
 		});
 	}
 
-	var node_45 = $.sibling(node_44, 2);
+	var node_48 = $.sibling(node_47, 2);
 
 	{
-		var consequent_38 = ($$anchor) => {
-			var div_71 = root_29();
-			var div_72 = $.child(div_71);
-			var div_73 = $.sibling($.child(div_72), 2);
-			var form_4 = $.child(div_73);
-			var div_74 = $.child(form_4);
-			var div_75 = $.child(div_74);
-			var input_7 = $.sibling($.child(div_75));
+		var consequent_24 = ($$anchor) => {
+			var div_72 = root_30();
+			var div_73 = $.child(div_72);
+			var div_74 = $.sibling($.child(div_73), 2);
+			var form_4 = $.child(div_74);
+			var div_75 = $.child(form_4);
+			var div_76 = $.child(div_75);
+			var input_7 = $.sibling($.child(div_76));
 
 			$.remove_input_defaults(input_7);
-			$.reset(div_75);
+			$.reset(div_76);
 
-			var div_76 = $.sibling(div_75, 2);
-			var button_30 = $.child(div_76);
+			var div_77 = $.sibling(div_76, 2);
+			var button_30 = $.child(div_77);
 
 			$.next(2);
-			$.reset(div_76);
-			$.reset(div_74);
+			$.reset(div_77);
+			$.reset(div_75);
 			$.reset(form_4);
+			$.reset(div_74);
 			$.reset(div_73);
 			$.reset(div_72);
-			$.reset(div_71);
 			$.event('submit', form_4, submitNewOrg);
 			$.bind_value(input_7, () => $.get(newOrgName), ($$value) => $.set(newOrgName, $$value));
 
@@ -1443,11 +1465,11 @@ export default function App($$anchor, $$props) {
 				$.set(showNewOrg, false);
 			});
 
-			$.append($$anchor, div_71);
+			$.append($$anchor, div_72);
 		};
 
-		$.if(node_45, ($$render) => {
-			if ($.get(showNewOrg)) $$render(consequent_38);
+		$.if(node_48, ($$render) => {
+			if ($.get(showNewOrg)) $$render(consequent_24);
 		});
 	}
 
