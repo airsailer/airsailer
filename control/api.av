@@ -942,8 +942,8 @@ pub class ControlApi {
   }
 
   fn handle_rename_project(cdb: ControlDb, sess: SessionRow, project_id: String, body: String): http.Response {
-    if !self.can_write_project(cdb, sess, project_id) {
-      return err_resp(403, "access denied to project '${project_id}'")
+    if !self.can_manage_project(cdb, sess, project_id) {
+      return err_resp(403, "project admin role required to rename project '${project_id}'")
     }
     doc = switch json.Json.parse(body) {
       case v: json.Json { v }

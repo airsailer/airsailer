@@ -228,6 +228,16 @@ fn test_orgs_reserved_api_and_lan_subnets {
   assert_true(api.handle(http.Request.build("POST", "/api/v1/dns/zones", [
     http.Header { name: "Authorization", value: "Bearer ${bob_tok}" }
   ], "{\"project_id\":\"${alice_pid}\",\"domain\":\"viewer-blocked.example\"}".bytes)).status == 403, "project viewer cannot create DNS zone in read-only project")
+  // Promote Bob to developer -> still cannot rename Alice's project (requires project admin / manage)
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/projects/${alice_pid}/members", [
+    http.Header { name: "Authorization", value: "Bearer ${alice_tok}" }
+  ], "{\"email\":\"bob@example.com\",\"role\":\"developer\"}".bytes)).status == 200, "project owner can promote viewer to developer")
+  assert_true(api.handle(http.Request.build("PATCH", "/api/v1/projects/${alice_pid}", [
+    http.Header { name: "Authorization", value: "Bearer ${bob_tok}" }
+  ], "{\"name\":\"hijacked\"}".bytes)).status == 403, "project developer cannot rename project (requires manage permission)")
+  assert_true(api.handle(http.Request.build("PATCH", "/api/v1/projects/${alice_pid}", [
+    http.Header { name: "Authorization", value: "Bearer ${alice_tok}" }
+  ], "{\"name\":\"alice-prod\"}".bytes)).status == 200, "project owner can rename project")
 
   // Punctuation bypass rejected on org/project names
   assert_true(api.handle(http.Request.build("POST", "/api/v1/orgs", [
