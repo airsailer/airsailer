@@ -19,6 +19,7 @@ import agent.setup {
   SetupRunner,
   StepStatus,
   WizardPlan,
+  detect_default_public_iface,
   run_setup_wizard,
   write_agent_config_file,
   write_agent_nginx_mtls_file
@@ -95,7 +96,7 @@ fn main {
       })
     } else {
       c = if mode == "production" {
-        AgentConfig.production_defaults("node-1", "127.0.0.1", "eth0", "", vg, thinpool)
+        AgentConfig.production_defaults("node-1", "127.0.0.1", detect_default_public_iface(), "", vg, thinpool)
       } else {
         AgentConfig.local_defaults("local-1")
       }
@@ -327,9 +328,7 @@ fn main {
           case c: tls.Conn { c }
           case tls.TlsError { continue }
         }
-        // Avant std.tls.Conn is single-thread-affine (cannot be moved across spawn), so direct
-        // mTLS serves inline with a tight 30s timeout; for high-concurrency production nodes,
-        // terminate mTLS via local Nginx on private_ip proxying to multi-threaded 127.0.0.1:9443.
+        // Allow up to 300s for long-running container creation / package bootstrap execs over mTLS.
         _ = tls.serve_https_conn(conn, (req: tls.HttpsRequest): tls.HttpsReply {
           resp = dispatch(req.method, req.path, req.header("authorization") ?? "", req.body_text() ?? "")
           tls.HttpsReply {
@@ -337,7 +336,7 @@ fn main {
             content_type: "application/json",
             body: resp.body
           }
-        }, 4194304, 30000)
+        }, 4194304, 300000)
         conn.close()
       }
       return

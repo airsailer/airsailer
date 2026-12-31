@@ -219,6 +219,30 @@ fn to_ascii_lower(s: String): String {
   buf.to_s()
 }
 
+// Detects the host's default-route network interface (e.g. eno1, enp3s0, ens3) from
+// `ip route show default`, falling back to "eth0" when unavailable.
+pub fn detect_default_public_iface: String {
+  switch process.output("ip", ["route", "show", "default"]) {
+    case r: process.Output {
+      if r.status == 0 {
+        for line in r.stdout.split("\n") {
+          toks = line.strip().split(" ")
+          for i in 0..toks.size {
+            if toks[i] == "dev" && i + 1 < toks.size {
+              cand = toks[i + 1].strip()
+              if cand.size > 0 && cand != "lo" {
+                return cand
+              }
+            }
+          }
+        }
+      }
+      "eth0"
+    }
+    case ProcessError { "eth0" }
+  }
+}
+
 pub fn run_setup_wizard(prompt_fn: fn(String): String): WizardPlan {
   mode_ans = to_ascii_lower(ask_with_default(prompt_fn, "Deployment mode (local / production)", "local"))
   is_prod = mode_ans == "production" || mode_ans == "prod" || mode_ans == "p"
@@ -226,9 +250,10 @@ pub fn run_setup_wizard(prompt_fn: fn(String): String): WizardPlan {
   is_custom = style_ans == "custom" || style_ans == "c"
 
   tok = gen_auth_token_hex()
+  default_if = detect_default_public_iface()
   if !is_custom {
     cfg = if is_prod {
-      c = AgentConfig.production_defaults("node-1", "10.10.0.1", "eth0", "", "vg", "airsailer")
+      c = AgentConfig.production_defaults("node-1", "10.10.0.1", default_if, "", "vg", "airsailer")
       AgentConfig {
         node_id: c.node_id,
         mode: c.mode,
@@ -286,7 +311,7 @@ pub fn run_setup_wizard(prompt_fn: fn(String): String): WizardPlan {
 
   priv_ip = ask_with_default(prompt_fn, "Node private LAN IP", if is_prod { "10.10.0.1" } else { "127.0.0.1" })
   subnet = ask_with_default(prompt_fn, "Container subnet CIDR", "10.0.0.0/23")
-  pub_if = ask_with_default(prompt_fn, "Public network interface", "eth0")
+  pub_if = ask_with_default(prompt_fn, "Public network interface", default_if)
   is_10g_ans = to_ascii_lower(ask_with_default(prompt_fn, "Enable 10G TCP/BBR sysctl tuning? (yes / no)", "no"))
   is_10g = is_10g_ans == "yes" || is_10g_ans == "y"
 
