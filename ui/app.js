@@ -7,6 +7,7 @@ const state = {
   sidebarOpen: false,
   sidebarCollapsed: false,
   me: null,
+  features: { dns_enabled: false, dns_base_domain: 'ns.airsailer.io', support_enabled: false },
   projects: [],
   activeProject: '',
   tab: 'nodes',
@@ -24,6 +25,7 @@ const state = {
     dns: [],
     dnsRecords: [],
     activeZoneId: '',
+    adminDns: null,
     applications: [],
     databases: [],
     cache: [],
@@ -146,14 +148,18 @@ const ICONS = {
 async function boot() {
   if (!state.token) return renderLogin();
   try {
-    const res = await api('GET', '/api/v1/auth/me');
+    const [res, feat] = await Promise.all([
+      api('GET', '/api/v1/auth/me'),
+      api('GET', '/api/v1/features').catch(() => ({ dns_enabled: false, dns_base_domain: 'ns.airsailer.io', support_enabled: false }))
+    ]);
     state.me = res.user;
+    state.features = feat || state.features;
     state.projects = res.projects || [];
     if (!state.projects.some(p => p.id === state.activeProject)) {
       state.activeProject = state.projects.length ? state.projects[0].id : '';
     }
     const isAdmin = state.me && (state.me.role === 'super_admin' || state.me.role === 'admin');
-    if (!isAdmin && ['nodes', 'templates', 'plans', 'tether', 'users', 'audit'].includes(state.tab)) {
+    if (!isAdmin && ['nodes', 'templates', 'plans', 'admin_dns', 'tether', 'users', 'audit'].includes(state.tab)) {
       state.tab = 'computing';
     }
     await loadTab(state.tab);
@@ -283,6 +289,7 @@ async function loadTab(tab) {
     plans: '/api/v1/plans?all=1',
     computing: '/api/v1/containers',
     dns: '/api/v1/dns/zones',
+    admin_dns: '/api/v1/admin/dns-service',
     applications: '/api/v1/proxies',
     databases: '/api/v1/services',
     cache: '/api/v1/services',
@@ -304,6 +311,9 @@ async function loadTab(tab) {
     } else if (tab === 'storage') {
       state.data.storage = (raw || []).filter(s => s.category === 'object_storage');
       state.data.recipes = await api('GET', '/api/v1/recipes').catch(() => []);
+    } else if (tab === 'admin_dns') {
+      state.data.adminDns = raw;
+      state.data.nodes = await api('GET', '/api/v1/nodes').catch(() => []);
     } else {
       state.data[tab] = raw;
     }
@@ -874,6 +884,60 @@ async function previewZonefile(zoneId, domain) {
   } catch (e) { notify(e.message, true); }
 }
 
+async function verifyDnsZone(zoneId) {
+  try {
+    await api('POST', '/api/v1/dns/zones/' + encodeURIComponent(zoneId) + '/verify', {});
+    await loadTab('dns');
+    notify('DNS zone verified and activated.');
+  } catch (e) { notify(e.message, true); }
+}
+
+async function submitBindImport() {
+  try {
+    const r = await api('POST', '/api/v1/dns/zones/' + encodeURIComponent(state.data.activeZoneId) + '/import-bind', {
+      zonefile: document.getElementById('bi_text').value
+    });
+    closeModal();
+    await loadTab('dns');
+    notify(`Imported ${r.imported} DNS record(s) from BIND zonefile.`);
+  } catch (e) { showModalError(e.message); }
+}
+
+async function submitAdminDnsConfig() {
+  try {
+    const en = document.getElementById('ad_en').value === '1';
+    const base = document.getElementById('ad_base').value;
+    await api('PUT', '/api/v1/admin/dns-service', { dns_enabled: en, dns_base_domain: base });
+    state.features.dns_enabled = en;
+    state.features.dns_base_domain = base;
+    await loadTab('admin_dns');
+    notify('DNS Service settings saved.');
+  } catch (e) { notify(e.message, true); }
+}
+
+async function submitAdminDnsNs() {
+  try {
+    await api('POST', '/api/v1/admin/dns-service/nameservers', {
+      label: document.getElementById('ns_label').value,
+      node_id: document.getElementById('ns_node').value,
+      public_ip: document.getElementById('ns_ip').value
+    });
+    closeModal();
+    await loadTab('admin_dns');
+    notify('Nameserver added to DNS cluster.');
+  } catch (e) { showModalError(e.message); }
+}
+
+async function deleteAdminDnsNs(id) {
+  openConfirm('Remove Nameserver', 'Remove this nameserver from the managed DNS cluster?', 'Remove', async () => {
+    try {
+      await api('DELETE', '/api/v1/admin/dns-service/nameservers/' + encodeURIComponent(id));
+      await loadTab('admin_dns');
+      notify('Nameserver removed.');
+    } catch (e) { notify(e.message, true); }
+  });
+}
+
 async function submitService(tab) {
   try {
     const topo = document.getElementById('sv_topo').value;
@@ -948,6 +1012,7 @@ const TAB_LABELS = {
   plans: ['Platform Admin', 'Plans & Pricing'],
   computing: ['Infrastructure', 'Cloud Servers'],
   dns: ['Infrastructure', 'DNS'],
+  admin_dns: ['Platform Admin', 'DNS Service'],
   applications: ['Platform', 'Applications'],
   databases: ['Platform', 'Databases'],
   cache: ['Platform', 'Cache & Events'],
@@ -961,11 +1026,13 @@ const TAB_LABELS = {
 
 function renderShell() {
   const isAdmin = state.me && (state.me.role === 'super_admin' || state.me.role === 'admin');
+  const infraItems = [['computing', 'Servers']];
+  if (state.features && state.features.dns_enabled) infraItems.push(['dns', 'DNS']);
   const nav = [
-    ['Infrastructure', [['computing', 'Servers'], ['dns', 'DNS']]],
+    ['Infrastructure', infraItems],
     ['Platform', [['applications', 'Applications'], ['databases', 'Databases'], ['cache', 'Cache & Events'], ['storage', 'Object Storage'], ['certificates', 'Certificates']]],
     ['Access', [['orgs', 'Organizations']]],
-    ...(isAdmin ? [['Platform Admin', [['nodes', 'Nodes & Telemetry'], ['plans', 'Plans & Pricing'], ['templates', 'Templates'], ['tether', 'Tether'], ['users', 'Users'], ['audit', 'Audit Log']]]] : [])
+    ...(isAdmin ? [['Platform Admin', [['nodes', 'Nodes & Telemetry'], ['plans', 'Plans & Pricing'], ['templates', 'Templates'], ['admin_dns', 'DNS Service'], ['tether', 'Tether'], ['users', 'Users'], ['audit', 'Audit Log']]]] : [])
   ];
 
   const sidebarGroups = nav.map(([group, items]) => `
@@ -1355,30 +1422,71 @@ function renderTabBody() {
     </div>`;
   }
 
+  if (state.tab === 'admin_dns') {
+    const cfg = state.data.adminDns || { dns_enabled: false, dns_base_domain: 'ns.airsailer.io', nameservers: [] };
+    const nss = cfg.nameservers || [];
+    return `<div class="card">
+      <div class="card-header">
+        <div class="card-title">Managed DNS Service Configuration</div>
+        <div class="card-description">Enable or disable the optional authoritative DNS service for platform users and configure the base nameserver domain</div>
+      </div>
+      <div class="card-content">
+        <div class="as-grid-2" style="margin-bottom: 0.75rem">
+          <div class="field"><label class="label" for="ad_en">DNS Service Status</label><select class="select" id="ad_en"><option value="0" ${!cfg.dns_enabled ? 'selected' : ''}>Disabled (Hidden from users)</option><option value="1" ${cfg.dns_enabled ? 'selected' : ''}>Enabled (Visible to users)</option></select></div>
+          <div class="field"><label class="label" for="ad_base">Base Nameserver Domain</label><input class="input as-mono" id="ad_base" value="${esc(cfg.dns_base_domain || 'ns.airsailer.io')}" placeholder="ns.airsailer.io"></div>
+        </div>
+        <button class="button button-sm" type="button" data-action="submit-admin-dns-cfg">Save Configuration</button>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-header">
+        <div class="card-title">DNS Cluster Nameservers</div>
+        <div class="card-description">Assign named nameserver hostnames (e.g. mountain.ns.airsailer.io, flowers.ns.airsailer.io) to nodes serving authoritative DNS</div>
+        <div class="card-action"><button class="button button-sm" type="button" data-action="open-modal" data-modal="admin_dns_ns">+ Add Nameserver</button></div>
+      </div>
+      <div class="card-content">
+        <div class="table-wrap">
+          <table class="table">
+            <thead><tr><th>Label</th><th>FQDN</th><th>Public IP</th><th>Node</th><th>Actions</th></tr></thead>
+            <tbody>${nss.map(ns => `<tr>
+              <td><strong>${esc(ns.label)}</strong></td>
+              <td class="as-mono">${esc(ns.fqdn)}</td>
+              <td class="as-mono">${esc(ns.public_ip || '—')}</td>
+              <td class="as-mono">${esc(ns.node_id || '—')}</td>
+              <td><button class="button button-destructive button-sm" type="button" data-action="delete-admin-dns-ns" data-id="${esc(ns.id)}">Remove</button></td>
+            </tr>`).join('') || '<tr><td colspan="5" style="text-align: center; color: var(--muted-foreground)">No nameservers registered yet</td></tr>'}</tbody>
+          </table>
+        </div>
+      </div>
+    </div>`;
+  }
+
   if (state.tab === 'dns') {
     const zones = state.data.dns || [];
     const activeZone = zones.find(z => z.id === state.data.activeZoneId) || null;
     const records = state.data.dnsRecords || [];
     return `<div class="card">
       <div class="card-header">
-        <div class="card-title">Managed DNS Zones (NSD)</div>
-        <div class="card-description">Authoritative RFC 1035 zones with automatic ACME DNS-01 and PaaS record synchronization</div>
+        <div class="card-title">DNS Zones</div>
+        <div class="card-description">Authoritative domains with nameserver ownership verification and automatic service records</div>
         <div class="card-action"><button class="button button-sm" type="button" data-action="open-modal" data-modal="dns_zone">+ New Zone</button></div>
       </div>
       <div class="card-content">
         <div class="table-wrap">
           <table class="table">
-            <thead><tr><th>Domain</th><th>Provider</th><th>SOA Serial</th><th>Actions</th></tr></thead>
+            <thead><tr><th>Domain</th><th>Status</th><th>Assigned Nameservers</th><th>Serial</th><th>Actions</th></tr></thead>
             <tbody>${zones.map(z => `<tr>
               <td><strong>${esc(z.domain)}</strong> ${z.id === state.data.activeZoneId ? '<span class="badge badge-secondary">Selected</span>' : ''}</td>
-              <td><span class="badge badge-outline">${esc(z.provider)}</span></td>
+              <td><span class="badge ${z.status === 'active' ? 'badge-secondary' : 'badge-outline'}">${z.status === 'active' ? 'Active' : 'Pending NS'}</span></td>
+              <td class="as-mono">${esc(z.assigned_ns_json || '[]')}</td>
               <td class="as-mono">${esc(z.serial)}</td>
               <td><div class="cluster" style="--cluster-gap: 0.25rem">
                 <button class="button button-outline button-sm" type="button" data-action="select-dns-zone" data-id="${esc(z.id)}">Records</button>
+                ${z.status !== 'active' ? `<button class="button button-outline button-sm" type="button" data-action="verify-dns-zone" data-id="${esc(z.id)}">Verify NS</button>` : ''}
                 <button class="button button-ghost button-sm" type="button" data-action="preview-zonefile" data-id="${esc(z.id)}" data-domain="${esc(z.domain)}">Zonefile</button>
                 <button class="button button-destructive button-sm" type="button" data-action="delete-dns-zone" data-id="${esc(z.id)}">Delete</button>
               </div></td>
-            </tr>`).join('') || '<tr><td colspan="4" style="text-align: center; color: var(--muted-foreground)">No DNS zones configured yet</td></tr>'}</tbody>
+            </tr>`).join('') || '<tr><td colspan="5" style="text-align: center; color: var(--muted-foreground)">No DNS zones configured yet</td></tr>'}</tbody>
           </table>
         </div>
       </div>
@@ -1386,8 +1494,11 @@ function renderTabBody() {
     ${activeZone ? `<div class="card">
       <div class="card-header">
         <div class="card-title">Records — ${esc(activeZone.domain)}</div>
-        <div class="card-description">Auto-managed PaaS records are protected against accidental deletion</div>
-        <div class="card-action"><button class="button button-sm" type="button" data-action="open-modal" data-modal="dns_record">+ Add Record</button></div>
+        <div class="card-description">${activeZone.status === 'active' ? 'Zone is active and propagating.' : 'Pending nameserver verification — records can be pre-configured or imported from BIND, and will propagate once NS records match.'}</div>
+        <div class="card-action"><div class="cluster" style="--cluster-gap: 0.375rem">
+          <button class="button button-outline button-sm" type="button" data-action="open-modal" data-modal="dns_bind_import">Import BIND</button>
+          <button class="button button-sm" type="button" data-action="open-modal" data-modal="dns_record">+ Add Record</button>
+        </div></div>
       </div>
       <div class="card-content">
         <div class="table-wrap">
@@ -1934,6 +2045,31 @@ function renderModal() {
         <button class="button button-outline" type="button" data-action="close-modal">Cancel</button>
       </div>
     </div>`;
+  } else if (m.kind === 'dns_bind_import') {
+    title = 'Import BIND Zonefile';
+    desc = 'Paste standard BIND records (A, AAAA, CNAME, MX, TXT, SRV, CAA). SOA/NS boilerplate is ignored.';
+    body = `<div class="field-group">
+      <div class="field"><label class="label" for="bi_text">BIND Text</label><textarea class="textarea as-mono" id="bi_text" rows="8" placeholder="$TTL 300\n@ IN A 203.0.113.10\nwww IN CNAME example.com."></textarea></div>
+      <div class="cluster" style="--cluster-gap: 0.5rem">
+        <button class="button" type="button" data-action="submit-bind-import">Import Records</button>
+        <button class="button button-outline" type="button" data-action="close-modal">Cancel</button>
+      </div>
+    </div>`;
+  } else if (m.kind === 'admin_dns_ns') {
+    const nodeOpts = `<option value="">Standalone / Unbound</option>` + (state.data.nodes || []).map(n => `<option value="${esc(n.id)}">${esc(n.name)} (${esc(n.public_ip || '—')})</option>`).join('');
+    title = 'Add DNS Cluster Nameserver';
+    desc = 'Creates <label>.<base_domain> (e.g. mountain.ns.airsailer.io).';
+    body = `<div class="field-group">
+      <div class="as-grid-2">
+        <div class="field"><label class="label" for="ns_label">Nameserver Label</label><input class="input as-mono" id="ns_label" placeholder="mountain"></div>
+        <div class="field"><label class="label" for="ns_ip">Public IP</label><input class="input as-mono" id="ns_ip" placeholder="147.135.39.208"></div>
+      </div>
+      <div class="field"><label class="label" for="ns_node">Host Node (optional)</label><select class="select" id="ns_node">${nodeOpts}</select></div>
+      <div class="cluster" style="--cluster-gap: 0.5rem">
+        <button class="button" type="button" data-action="submit-admin-dns-ns">Add Nameserver</button>
+        <button class="button button-outline" type="button" data-action="close-modal">Cancel</button>
+      </div>
+    </div>`;
   } else if (m.kind === 'dns_zonefile') {
     title = `RFC 1035 Zonefile — ${m.domain}`;
     desc = 'Rendered deterministically for NSD (nsd-checkzone validated).';
@@ -2106,6 +2242,11 @@ document.addEventListener('click', (e) => {
   else if (act === 'submit-plan') submitPlan();
   else if (act === 'delete-plan') deletePlan(btn.dataset.id);
   else if (act === 'submit-flex-pricing') submitFlexiblePricing();
+  else if (act === 'verify-dns-zone') verifyDnsZone(btn.dataset.id);
+  else if (act === 'submit-bind-import') submitBindImport();
+  else if (act === 'submit-admin-dns-cfg') submitAdminDnsConfig();
+  else if (act === 'submit-admin-dns-ns') submitAdminDnsNs();
+  else if (act === 'delete-admin-dns-ns') deleteAdminDnsNs(btn.dataset.id);
   else if (act === 'confirm-yes') runConfirmedAction();
 });
 

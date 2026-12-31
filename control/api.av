@@ -34,6 +34,7 @@ import control.db {
   ContainerRow,
   ContainerTemplateRow,
   ControlDb,
+  DnsNameserverRow,
   DnsRecordRow,
   DnsZoneRow,
   FlexiblePricing,
@@ -51,7 +52,14 @@ import control.db {
   UserRow
 }
 import control.scheduler { SchedulerNode, select_placement_nodes }
-import control.dns_nsd { render_nsd_zonefile, validate_dns_record }
+import control.dns_nsd {
+  ParsedBindRecord,
+  parse_bind_zonefile_records,
+  query_live_ns_records,
+  render_nsd_zonefile,
+  validate_dns_record,
+  verify_ns_match
+}
 import control.join_firewall { JoinFirewall }
 import control.join_service { JoinService }
 import control.recipes {
@@ -342,7 +350,37 @@ pub class ControlApi {
       }
     }
 
+    // Platform feature toggles & Admin DNS Service management
+    if method == "GET" && path == "/api/v1/features" {
+      return self.handle_get_features(cdb)
+    }
+    if path == "/api/v1/admin/dns-service" {
+      if !is_admin(sess) { return err_resp(403, "admin role required") }
+      if method == "GET" { return self.handle_get_admin_dns_service(cdb) }
+      if method == "PUT" { return self.handle_update_admin_dns_service(cdb, sess, body) }
+    }
+    if path == "/api/v1/admin/dns-service/nameservers" && method == "POST" {
+      if !is_admin(sess) { return err_resp(403, "admin role required") }
+      return self.handle_create_dns_nameserver(cdb, sess, body)
+    }
+    if path.starts_with("/api/v1/admin/dns-service/nameservers/") && method == "DELETE" {
+      if !is_admin(sess) { return err_resp(403, "admin role required") }
+      nsid = path.slice(38, path.size)
+      if !nsid.contains("/") && nsid.size > 0 {
+        return self.handle_delete_dns_nameserver(cdb, sess, nsid)
+      }
+    }
+
     // Managed DNS (Infrastructure -> DNS)
+    if path == "/api/v1/dns/zones" || path.starts_with("/api/v1/dns/zones/") {
+      dns_on = (switch cdb.get_setting("dns_enabled", "0") {
+        case s: String { s }
+        case ControlError { "0" }
+      }) == "1"
+      if !dns_on && !is_admin(sess) {
+        return err_resp(403, "managed DNS service is disabled on this platform")
+      }
+    }
     if path == "/api/v1/dns/zones" {
       if method == "GET" { return self.handle_list_dns_zones(cdb, sess) }
       if method == "POST" { return self.handle_create_dns_zone(cdb, sess, body) }
@@ -355,6 +393,12 @@ pub class ControlApi {
       }
       if parts.size == 2 && parts[1] == "zonefile" && method == "GET" {
         return self.handle_dns_zonefile(cdb, sess, parts[0])
+      }
+      if parts.size == 2 && parts[1] == "verify" && method == "POST" {
+        return self.handle_verify_dns_zone(cdb, sess, parts[0], body)
+      }
+      if parts.size == 2 && parts[1] == "import-bind" && method == "POST" {
+        return self.handle_import_bind_zone(cdb, sess, parts[0], body)
       }
       if parts.size == 2 && parts[1] == "records" {
         if method == "GET" { return self.handle_list_dns_records(cdb, sess, parts[0]) }
@@ -2335,6 +2379,8 @@ pub class ControlApi {
       b.set("domain", z.domain)
       b.set("provider", z.provider)
       b.set("serial", z.serial)
+      b.set("status", z.status)
+      b.set("assigned_ns_json", z.assigned_ns_json)
       parts.push(b.end().to_s())
     }
     ok_json("[${parts.join(",")}]")
@@ -2361,17 +2407,34 @@ pub class ControlApi {
       return err_resp(400, "invalid DNS zone domain '${domain}'")
     }
     provider = (doc.str("provider") ?? "nsd").strip()
-    z = switch cdb.create_dns_zone(pid, domain, provider) {
+    base_ns = switch cdb.get_setting("dns_base_domain", "ns.airsailer.io") {
+      case s: String { if s.size > 0 { s } else { "ns.airsailer.io" } }
+      case ControlError { "ns.airsailer.io" }
+    }
+    ns_list = switch cdb.list_dns_nameservers(true) {
+      case xs: Array(DnsNameserverRow) { xs }
+      case ControlError {
+        empty: Array(DnsNameserverRow) = []
+        empty
+      }
+    }
+    ns_a = if ns_list.size >= 1 { ns_list[0].fqdn } else { "mountain.${base_ns}" }
+    ns_b = if ns_list.size >= 2 { ns_list[1].fqdn } else { "flowers.${base_ns}" }
+    assigned_json = "[\"${ns_a}\",\"${ns_b}\"]"
+    init_status = if is_admin(sess) && (doc.bool("skip_verification") ?? false) { "active" } else { "pending_verification" }
+    z = switch cdb.create_dns_zone(pid, domain, provider, init_status, assigned_json) {
       case row: DnsZoneRow { row }
       case err: ControlError { return err_resp(400, err.message()) }
     }
-    _ = cdb.record_audit(sess.user_id, "dns.zone_create", "${z.id}:${z.domain}")
+    _ = cdb.record_audit(sess.user_id, "dns.zone_create", "${z.id}:${z.domain}:${z.status}")
     b = json.Json.object()
     b.set("id", z.id)
     b.set("project_id", z.project_id)
     b.set("domain", z.domain)
     b.set("provider", z.provider)
     b.set("serial", z.serial)
+    b.set("status", z.status)
+    b.set("assigned_ns_json", z.assigned_ns_json)
     http.Response.json(b.end().to_s(), 201).header("Cache-Control", "no-store")
   }
 
@@ -2495,6 +2558,201 @@ pub class ControlApi {
       case err: ControlError { return err_resp(400, err.message()) }
     }
     http.Response.text(zf, 200).header("Content-Type", "text/plain; charset=utf-8").header("Cache-Control", "no-store")
+  }
+
+  fn handle_verify_dns_zone(cdb: ControlDb, sess: SessionRow, zone_id: String, body: String): http.Response {
+    z = switch cdb.get_dns_zone(zone_id) {
+      case row: DnsZoneRow { row }
+      case nil { return err_resp(404, "DNS zone not found") }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    if !self.can_write_project(cdb, sess, z.project_id) {
+      return err_resp(403, "access denied to DNS zone")
+    }
+    force_admin = false
+    if body.strip().size > 0 {
+      if doc = json.Json.parse(body) {
+        if (doc.bool("force") ?? false) && is_admin(sess) {
+          force_admin = true
+        }
+      }
+    }
+    if !force_admin {
+      assigned: Array(String) = []
+      if ndoc = json.Json.parse(z.assigned_ns_json) {
+        if arr = ndoc.arr() {
+          for item in arr {
+            if s = item.str() { assigned.push(s) }
+          }
+        }
+      }
+      observed = query_live_ns_records(z.domain)
+      if !verify_ns_match(observed, assigned) {
+        return err_resp(409, "NS records for '${z.domain}' do not yet match assigned nameservers ${z.assigned_ns_json}")
+      }
+    }
+    _ = switch cdb.update_dns_zone_status(z.id, "active") {
+      case ok: Bool { ok }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    _ = cdb.record_audit(sess.user_id, "dns.zone_verify", "${z.id}:${z.domain}")
+    ok_json("{\"verified\":true,\"status\":\"active\"}")
+  }
+
+  fn handle_import_bind_zone(cdb: ControlDb, sess: SessionRow, zone_id: String, body: String): http.Response {
+    z = switch cdb.get_dns_zone(zone_id) {
+      case row: DnsZoneRow { row }
+      case nil { return err_resp(404, "DNS zone not found") }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    if !self.can_write_project(cdb, sess, z.project_id) {
+      return err_resp(403, "access denied to DNS zone")
+    }
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return err_resp(400, "invalid JSON: ${err.message}") }
+    }
+    bind_text = doc.str("zonefile") ?? ""
+    parsed = switch parse_bind_zonefile_records(bind_text, z.domain) {
+      case rs: Array(ParsedBindRecord) { rs }
+      case err: ControlError { return err_resp(400, err.message()) }
+    }
+    names: Array(String) = []
+    rtypes: Array(String) = []
+    values: Array(String) = []
+    ttls: Array(Int) = []
+    prios: Array(Int) = []
+    for r in parsed {
+      names.push(r.name)
+      rtypes.push(r.rtype)
+      values.push(r.value)
+      ttls.push(r.ttl)
+      prios.push(r.priority)
+    }
+    imported = switch cdb.create_dns_records_batch(z.id, names, rtypes, values, ttls, prios) {
+      case n: Int { n }
+      case err: ControlError { return err_resp(400, err.message()) }
+    }
+    _ = cdb.record_audit(sess.user_id, "dns.bind_import", "${z.domain}:count=${imported}")
+    b = json.Json.object()
+    b.set("imported", imported)
+    ok_json(b.end().to_s())
+  }
+
+  fn handle_get_features(cdb: ControlDb): http.Response {
+    dns_en = (switch cdb.get_setting("dns_enabled", "0") {
+      case s: String { s }
+      case ControlError { "0" }
+    }) == "1"
+    sup_en = (switch cdb.get_setting("support_enabled", "0") {
+      case s: String { s }
+      case ControlError { "0" }
+    }) == "1"
+    base_ns = switch cdb.get_setting("dns_base_domain", "ns.airsailer.io") {
+      case s: String { s }
+      case ControlError { "ns.airsailer.io" }
+    }
+    b = json.Json.object()
+    b.set("dns_enabled", dns_en)
+    b.set("dns_base_domain", base_ns)
+    b.set("support_enabled", sup_en)
+    ok_json(b.end().to_s())
+  }
+
+  fn handle_get_admin_dns_service(cdb: ControlDb): http.Response {
+    dns_en = (switch cdb.get_setting("dns_enabled", "0") {
+      case s: String { s }
+      case ControlError { "0" }
+    }) == "1"
+    base_ns = switch cdb.get_setting("dns_base_domain", "ns.airsailer.io") {
+      case s: String { s }
+      case ControlError { "ns.airsailer.io" }
+    }
+    nss = switch cdb.list_dns_nameservers(false) {
+      case xs: Array(DnsNameserverRow) { xs }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    b = json.Json.object()
+    b.set("dns_enabled", dns_en)
+    b.set("dns_base_domain", base_ns)
+    _ = b.key("nameservers").arr()
+    for ns in nss {
+      _ = b.obj()
+      b.set("id", ns.id)
+      b.set("node_id", ns.node_id)
+      b.set("label", ns.label)
+      b.set("fqdn", ns.fqdn)
+      b.set("public_ip", ns.public_ip)
+      b.set("enabled", ns.enabled)
+      _ = b.end()
+    }
+    _ = b.end()
+    ok_json(b.end().to_s())
+  }
+
+  fn handle_update_admin_dns_service(cdb: ControlDb, sess: SessionRow, body: String): http.Response {
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return err_resp(400, "invalid JSON: ${err.message}") }
+    }
+    en = doc.bool("dns_enabled") ?? false
+    base = (doc.str("dns_base_domain") ?? "ns.airsailer.io").strip().to_lower()
+    if !is_valid_cert_domain(base) || base.starts_with("*.") {
+      return err_resp(400, "invalid dns_base_domain '${base}'")
+    }
+    switch cdb.set_setting("dns_enabled", if en { "1" } else { "0" }) {
+      case err: ControlError { return err_resp(500, err.message()) }
+      else { }
+    }
+    switch cdb.set_setting("dns_base_domain", base) {
+      case err: ControlError { return err_resp(500, err.message()) }
+      else { }
+    }
+    _ = cdb.record_audit(sess.user_id, "admin.dns_service_update", "enabled=${en}:base=${base}")
+    ok_json("{\"ok\":true}")
+  }
+
+  fn handle_create_dns_nameserver(cdb: ControlDb, sess: SessionRow, body: String): http.Response {
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return err_resp(400, "invalid JSON: ${err.message}") }
+    }
+    label = (doc.str("label") ?? "").strip().to_lower()
+    node_id = (doc.str("node_id") ?? "").strip()
+    pub_ip = (doc.str("public_ip") ?? "").strip()
+    if !is_valid_lan_group(label) || label.size == 0 {
+      return err_resp(400, "invalid nameserver label '${label}'")
+    }
+    if pub_ip.size > 0 && !is_valid_canonical_ip(pub_ip) {
+      return err_resp(400, "invalid public_ip '${pub_ip}'")
+    }
+    base = switch cdb.get_setting("dns_base_domain", "ns.airsailer.io") {
+      case s: String { if s.size > 0 { s } else { "ns.airsailer.io" } }
+      case ControlError { "ns.airsailer.io" }
+    }
+    fqdn = "${label}.${base}"
+    if !is_valid_cert_domain(fqdn) || fqdn.starts_with("*.") {
+      return err_resp(400, "invalid nameserver FQDN '${fqdn}'")
+    }
+    ns = switch cdb.create_dns_nameserver(node_id, label, fqdn, pub_ip) {
+      case row: DnsNameserverRow { row }
+      case err: ControlError { return err_resp(400, err.message()) }
+    }
+    _ = cdb.record_audit(sess.user_id, "admin.dns_ns_add", "${ns.fqdn}:${ns.public_ip}")
+    b = json.Json.object()
+    b.set("id", ns.id)
+    b.set("fqdn", ns.fqdn)
+    http.Response.json(b.end().to_s(), 201).header("Cache-Control", "no-store")
+  }
+
+  fn handle_delete_dns_nameserver(cdb: ControlDb, sess: SessionRow, nsid: String): http.Response {
+    ok = switch cdb.delete_dns_nameserver(nsid) {
+      case b: Bool { b }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    if !ok { return err_resp(404, "nameserver not found") }
+    _ = cdb.record_audit(sess.user_id, "admin.dns_ns_delete", nsid)
+    ok_json("{\"deleted\":true}")
   }
 
   // --- PaaS Recipe Engine & Managed Services ---

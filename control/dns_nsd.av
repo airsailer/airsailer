@@ -257,6 +257,9 @@ pub class NsdZoneManager {
   }
 
   pub fn sync_zone(zone: DnsZoneRow, records: Array(DnsRecordRow)): Void | ControlError {
+    if zone.status != "active" {
+      return ControlError.new_err("refusing to sync unverified DNS zone '${zone.domain}' (status='${zone.status}')")
+    }
     dom = zone.domain.strip().to_lower()
     norm_zone = DnsZoneRow {
       id: zone.id,
@@ -264,6 +267,8 @@ pub class NsdZoneManager {
       domain: dom,
       provider: zone.provider,
       serial: zone.serial,
+      status: zone.status,
+      assigned_ns_json: zone.assigned_ns_json,
       created_at: zone.created_at
     }
     zone_txt = render_nsd_zonefile(norm_zone, records)?
@@ -301,6 +306,9 @@ pub fn local_nsd_dns_provider(cdb: ControlDb, nsd: NsdZoneManager, zone_id: Stri
       z = switch cdb.get_dns_zone(zone_id)? {
         case row: DnsZoneRow { row }
         case nil { return ControlError.new_err("DNS zone '${zone_id}' not found") }
+      }
+      if z.status != "active" {
+        return ControlError.new_err("DNS zone '${z.domain}' is not active (status='${z.status}')")
       }
       clean = if domain.starts_with("*.") { domain.slice(2, domain.size) } else { domain }
       rel = if clean == z.domain {
@@ -353,9 +361,186 @@ pub fn sync_service_dns_records(
   }
   if mgr = nsd {
     if z = cdb.get_dns_zone(zone_id)? {
-      all = cdb.list_dns_records(zone_id)?
-      mgr.sync_zone(z, all)?
+      if z.status == "active" {
+        all = cdb.list_dns_records(zone_id)?
+        mgr.sync_zone(z, all)?
+      }
     }
   }
   added
+}
+
+pub struct ParsedBindRecord {
+  pub name: String
+  pub rtype: String
+  pub value: String
+  pub ttl: Int
+  pub priority: Int
+}
+
+fn split_ws_tokens(line: String): Array(String) {
+  out: Array(String) = []
+  cur = Buf.new()
+  in_quote = false
+  bs = line.bytes
+  for i in 0..bs.size {
+    b = bs[i]
+    if b == 34 {
+      in_quote = !in_quote
+      cur.push_byte(b)
+    } else if !in_quote && (b == 32 || b == 9) {
+      if cur.size > 0 {
+        out.push(cur.to_s())
+        cur = Buf.new()
+      }
+    } else if !in_quote && b == 59 {
+      // ';' starts a BIND comment outside quotes
+      break
+    } else {
+      cur.push_byte(b)
+    }
+  }
+  if cur.size > 0 { out.push(cur.to_s()) }
+  out
+}
+
+// Parses standard BIND text zonefile records (A, AAAA, CNAME, MX, TXT, SRV, CAA)
+// while skipping SOA/NS/comments/$ORIGIN and validating every record strictly.
+pub fn parse_bind_zonefile_records(raw: String, zone_domain: String): Array(ParsedBindRecord) | ControlError {
+  if raw.size > 262144 {
+    return ControlError.new_err("BIND zonefile exceeds 256 KiB limit")
+  }
+  default_ttl = 300
+  dom_dot = "${zone_domain.strip().to_lower()}."
+  out: Array(ParsedBindRecord) = []
+  in_paren = false
+  last_name = "@"
+  for raw_ln in raw.split("\n") {
+    ln = raw_ln.strip()
+    if ln.size == 0 || ln.starts_with(";") { continue }
+    if in_paren {
+      if ln.contains(")") { in_paren = false }
+      continue
+    }
+    if ln.starts_with("$TTL") {
+      toks = split_ws_tokens(ln)
+      if toks.size >= 2 {
+        if t = toks[1].to_i() {
+          if t >= 30 && t <= 86400 { default_ttl = t }
+        }
+      }
+      continue
+    }
+    if ln.starts_with("$") { continue }
+    indented = raw_ln.bytes.size > 0 && (raw_ln.bytes[0] == 32 || raw_ln.bytes[0] == 9)
+    toks = split_ws_tokens(ln)
+    if toks.size < 2 { continue }
+    raw_name = ""
+    idx = 0
+    if indented {
+      raw_name = last_name
+    } else {
+      raw_name = toks[0]
+      idx = 1
+    }
+    ttl = default_ttl
+    if idx < toks.size {
+      if t = toks[idx].to_i() {
+        ttl = t
+        idx = idx + 1
+      }
+    }
+    if idx < toks.size && toks[idx].eq_ignore_ascii_case("IN") {
+      idx = idx + 1
+    }
+    if idx >= toks.size { continue }
+    rtype = toks[idx].to_upper()
+    idx = idx + 1
+    if rtype == "SOA" || rtype == "NS" {
+      if ln.contains("(") && !ln.contains(")") { in_paren = true }
+      continue
+    }
+    if idx >= toks.size { continue }
+
+    name = if raw_name == "@" || raw_name.to_lower() == dom_dot {
+      "@"
+    } else if raw_name.to_lower().ends_with(".${dom_dot}") {
+      raw_name.slice(0, raw_name.size - dom_dot.size - 1)
+    } else if raw_name.ends_with(".") {
+      raw_name.slice(0, raw_name.size - 1)
+    } else {
+      raw_name
+    }
+    last_name = name
+
+    prio = 0
+    val = ""
+    if rtype == "MX" || rtype == "SRV" {
+      if idx + 1 >= toks.size {
+        return ControlError.new_err("malformed ${rtype} record in BIND import")
+      }
+      prio = toks[idx].to_i() ?? -1
+      idx = idx + 1
+      rem: Array(String) = []
+      for k in idx..toks.size { rem.push(toks[k]) }
+      val = rem.join(" ")
+    } else if rtype == "TXT" {
+      rem: Array(String) = []
+      for k in idx..toks.size {
+        tk = toks[k]
+        if tk.size >= 2 && tk.starts_with("\"") && tk.ends_with("\"") {
+          rem.push(tk.slice(1, tk.size - 1))
+        } else {
+          rem.push(tk)
+        }
+      }
+      val = rem.join("")
+    } else {
+      rem: Array(String) = []
+      for k in idx..toks.size { rem.push(toks[k]) }
+      val = rem.join(" ")
+    }
+
+    validate_dns_record(rtype, name, val, ttl, prio)?
+    out.push(ParsedBindRecord { name: name, rtype: rtype, value: val, ttl: ttl, priority: prio })
+    if out.size > 500 {
+      return ControlError.new_err("BIND import exceeds maximum of 500 records per request")
+    }
+  }
+  out
+}
+
+// Verifies whether a domain's live authoritative NS set contains all assigned nameservers.
+pub fn verify_ns_match(observed_ns: Array(String), assigned_ns: Array(String)): Bool {
+  if assigned_ns.size == 0 || observed_ns.size == 0 { return false }
+  norm_obs = Hash(String, Bool).new()
+  for ns in observed_ns {
+    t = ns.strip().to_lower()
+    if t.ends_with(".") { t = t.slice(0, t.size - 1) }
+    if t.size > 0 { norm_obs[t] = true }
+  }
+  for req in assigned_ns {
+    t = req.strip().to_lower()
+    if t.ends_with(".") { t = t.slice(0, t.size - 1) }
+    if !norm_obs.has(t) { return false }
+  }
+  true
+}
+
+// Queries live NS records for `domain` using `dig +short NS` (shell-free).
+pub fn query_live_ns_records(domain: String): Array(String) {
+  out: Array(String) = []
+  if !is_valid_cert_domain(domain) { return out }
+  switch process.output("dig", ["+short", "+time=3", "+tries=1", "NS", domain]) {
+    case o: process.Output {
+      if o.status == 0 {
+        for ln in o.stdout.split("\n") {
+          t = ln.strip().to_lower()
+          if t.size > 0 { out.push(t) }
+        }
+      }
+    }
+    case ProcessError { }
+  }
+  out
 }

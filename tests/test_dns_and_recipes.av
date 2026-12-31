@@ -17,7 +17,8 @@ import control.dns_nsd {
   local_nsd_dns_provider,
   render_nsd_zonefile,
   sync_service_dns_records,
-  validate_dns_record
+  validate_dns_record,
+  verify_ns_match
 }
 import control.join_firewall { JoinFirewall, NftExecResult }
 import control.join_service { JoinService }
@@ -164,7 +165,7 @@ fn test_dns_nsd_and_services_api {
   // Create DNS zone + A record + render RFC 1035 zonefile via API
   r_zn = api.handle(http.Request.build("POST", "/api/v1/dns/zones", [
     http.Header { name: "Authorization", value: "Bearer ${tok}" }
-  ], "{\"domain\":\"airsailer.example\",\"provider\":\"nsd\"}".bytes))
+  ], "{\"domain\":\"airsailer.example\",\"provider\":\"nsd\",\"skip_verification\":true}".bytes))
   assert_true(r_zn.status == 201, "POST /api/v1/dns/zones creates zone")
   zid = switch json.Json.parse(r_zn.body_text() ?? "") {
     case v: json.Json { v.str("id") ?? "" }
@@ -283,6 +284,32 @@ fn test_dns_nsd_and_services_api {
   assert_true(api.handle(http.Request.build("DELETE", "/api/v1/services/${sid}", [
     http.Header { name: "Authorization", value: "Bearer ${tok}" }
   ])).status == 200, "DELETE /api/v1/services/:id deletes managed service")
+
+  // Batch C: Admin DNS Service toggle, nameserver cluster, BIND import, & NS verification
+  r_feat0 = api.handle(http.Request.build("GET", "/api/v1/features", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ]))
+  assert_true(r_feat0.status == 200 && (r_feat0.body_text() ?? "").contains("\"dns_enabled\":false"), "DNS service is disabled by default in /api/v1/features")
+  assert_true(api.handle(http.Request.build("PUT", "/api/v1/admin/dns-service", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"dns_enabled\":true,\"dns_base_domain\":\"ns.airsailer.io\"}".bytes)).status == 200, "admin can enable DNS service")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/admin/dns-service/nameservers", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"label\":\"mountain\",\"public_ip\":\"147.135.39.208\"}".bytes)).status == 201, "admin can add mountain.ns.airsailer.io")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/admin/dns-service/nameservers", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"label\":\"flowers\",\"public_ip\":\"147.135.39.204\"}".bytes)).status == 201, "admin can add flowers.ns.airsailer.io")
+
+  bind_payload = "{\"zonefile\":\"$TTL 600\\n@ IN A 203.0.113.10\\nwww IN CNAME airsailer.example.\\n@ IN MX 10 mail.airsailer.example.\\n_dmarc IN TXT \\\"v=DMARC1; p=reject\\\"\\n\"}"
+  r_imp = api.handle(http.Request.build("POST", "/api/v1/dns/zones/${zid}/import-bind", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], bind_payload.bytes))
+  assert_true(r_imp.status == 200 && (r_imp.body_text() ?? "").contains("\"imported\":4"), "POST /api/v1/dns/zones/:id/import-bind parses and imports 4 BIND records")
+  assert_true(verify_ns_match(["flowers.ns.airsailer.io.", "mountain.ns.airsailer.io."], ["mountain.ns.airsailer.io", "flowers.ns.airsailer.io"]), "verify_ns_match matches assigned NS pair case-insensitively")
+  assert_true(!verify_ns_match(["ns1.other.com."], ["mountain.ns.airsailer.io", "flowers.ns.airsailer.io"]), "verify_ns_match rejects mismatched NS records")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/dns/zones/${zid}/verify", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"force\":true}".bytes)).status == 200, "admin can verify DNS zone")
 }
 
 fn main {

@@ -215,6 +215,18 @@ pub struct DnsZoneRow {
   pub domain: String
   pub provider: String
   pub serial: Int
+  pub status: String
+  pub assigned_ns_json: String
+  pub created_at: Int
+}
+
+pub struct DnsNameserverRow {
+  pub id: String
+  pub node_id: String
+  pub label: String
+  pub fqdn: String
+  pub public_ip: String
+  pub enabled: Bool
   pub created_at: Int
 }
 
@@ -444,7 +456,12 @@ pub class ControlDb {
     _ = self.exec_sql("ALTER TABLE nodes ADD COLUMN total_storage_gb INTEGER NOT NULL DEFAULT 0;")
     _ = self.exec_sql("ALTER TABLE nodes ADD COLUMN used_storage_gb INTEGER NOT NULL DEFAULT 0;")
 
-    self.exec_sql("CREATE TABLE IF NOT EXISTS dns_zones (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, domain TEXT NOT NULL UNIQUE, provider TEXT NOT NULL DEFAULT 'nsd' CHECK(provider IN ('nsd', 'cloudflare')), serial INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL);")?
+    self.exec_sql("CREATE TABLE IF NOT EXISTS dns_zones (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, domain TEXT NOT NULL, provider TEXT NOT NULL DEFAULT 'nsd' CHECK(provider IN ('nsd', 'cloudflare')), serial INTEGER NOT NULL DEFAULT 1, status TEXT NOT NULL DEFAULT 'active', assigned_ns_json TEXT NOT NULL DEFAULT '[]', created_at INTEGER NOT NULL, UNIQUE(project_id, domain));")?
+    _ = self.exec_sql("ALTER TABLE dns_zones ADD COLUMN status TEXT NOT NULL DEFAULT 'active';")
+    _ = self.exec_sql("ALTER TABLE dns_zones ADD COLUMN assigned_ns_json TEXT NOT NULL DEFAULT '[]';")
+    _ = self.exec_sql("CREATE UNIQUE INDEX IF NOT EXISTS idx_dns_zones_active_domain ON dns_zones(domain) WHERE status = 'active';")
+
+    self.exec_sql("CREATE TABLE IF NOT EXISTS dns_nameservers (id TEXT PRIMARY KEY, node_id TEXT NOT NULL DEFAULT '', label TEXT NOT NULL, fqdn TEXT NOT NULL UNIQUE, public_ip TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL);")?
 
     self.exec_sql("CREATE TABLE IF NOT EXISTS dns_records (id TEXT PRIMARY KEY, zone_id TEXT NOT NULL REFERENCES dns_zones(id) ON DELETE CASCADE, name TEXT NOT NULL, rtype TEXT NOT NULL CHECK(rtype IN ('A', 'AAAA', 'CNAME', 'TXT', 'MX', 'SRV', 'CAA')), value TEXT NOT NULL, ttl INTEGER NOT NULL DEFAULT 300, priority INTEGER NOT NULL DEFAULT 0, managed_by_service_id TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL);")?
 
@@ -3077,7 +3094,13 @@ pub class ControlDb {
 
   // --- Managed DNS Zones & Records ---
 
-  pub fn create_dns_zone(project_id: String, domain: String, provider: String = "nsd"): DnsZoneRow | ControlError {
+  pub fn create_dns_zone(
+    project_id: String,
+    domain: String,
+    provider: String = "nsd",
+    status: String = "active",
+    assigned_ns_json: String = "[]"
+  ): DnsZoneRow | ControlError {
     d = domain.strip().to_lower()
     if d.size == 0 || d.size > 253 {
       return ControlError.new_err("invalid DNS zone domain")
@@ -3087,24 +3110,148 @@ pub class ControlDb {
     }
     zid = "zn_${random_token_hex(8)}"
     ts = time.now().unix_ms()
-    st = self.prep("INSERT INTO dns_zones (id, project_id, domain, provider, serial, created_at) VALUES (?1, ?2, ?3, ?4, 1, ?5)")?
+    st = self.prep("INSERT INTO dns_zones (id, project_id, domain, provider, serial, status, assigned_ns_json, created_at) VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6, ?7)")?
     defer { _ = st.close() }
     bind_t(st, 1, zid)?
     bind_t(st, 2, project_id)?
     bind_t(st, 3, d)?
     bind_t(st, 4, provider)?
-    bind_i(st, 5, ts)?
+    bind_t(st, 5, status)?
+    bind_t(st, 6, assigned_ns_json)?
+    bind_i(st, 7, ts)?
     _ = step_checked(st)?
-    DnsZoneRow { id: zid, project_id: project_id, domain: d, provider: provider, serial: 1, created_at: ts }
+    DnsZoneRow { id: zid, project_id: project_id, domain: d, provider: provider, serial: 1, status: status, assigned_ns_json: assigned_ns_json, created_at: ts }
+  }
+
+  pub fn update_dns_zone_status(zone_id: String, status: String): Bool | ControlError {
+    self.exec_sql("BEGIN IMMEDIATE;")?
+    committed = false
+    defer {
+      if !committed { _ = self.exec_sql("ROLLBACK;") }
+    }
+    st_chk = self.prep("SELECT domain FROM dns_zones WHERE id = ?1")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, zone_id)?
+    if !step_checked(st_chk)? {
+      self.exec_sql("COMMIT;")?
+      committed = true
+      return false
+    }
+    dom = st_chk.col_text(0)
+    if status == "active" {
+      // Demote any previous active owner of this domain before activating the newly verified owner.
+      st_dem = self.prep("UPDATE dns_zones SET status = 'superseded' WHERE domain = ?1 AND status = 'active' AND id != ?2")?
+      defer { _ = st_dem.close() }
+      bind_t(st_dem, 1, dom)?
+      bind_t(st_dem, 2, zone_id)?
+      _ = step_checked(st_dem)?
+    }
+    st = self.prep("UPDATE dns_zones SET status = ?1 WHERE id = ?2")?
+    defer { _ = st.close() }
+    bind_t(st, 1, status)?
+    bind_t(st, 2, zone_id)?
+    _ = step_checked(st)?
+    self.exec_sql("COMMIT;")?
+    committed = true
+    true
+  }
+
+  pub fn create_dns_records_batch(
+    zone_id: String,
+    names: Array(String),
+    rtypes: Array(String),
+    values: Array(String),
+    ttls: Array(Int),
+    priorities: Array(Int)
+  ): Int | ControlError {
+    self.exec_sql("BEGIN IMMEDIATE;")?
+    committed = false
+    defer {
+      if !committed { _ = self.exec_sql("ROLLBACK;") }
+    }
+    ts = time.now().unix_ms()
+    count = 0
+    for i in 0..names.size {
+      rid = "rec_${random_token_hex(8)}"
+      eff_ttl = if ttls[i] < 30 { 30 } else if ttls[i] > 86400 { 86400 } else { ttls[i] }
+      st = self.prep("INSERT INTO dns_records (id, zone_id, name, rtype, value, ttl, priority, managed_by_service_id, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, '', ?8)")?
+      defer { _ = st.close() }
+      bind_t(st, 1, rid)?
+      bind_t(st, 2, zone_id)?
+      bind_t(st, 3, names[i].strip())?
+      bind_t(st, 4, rtypes[i].strip())?
+      bind_t(st, 5, values[i].strip())?
+      bind_i(st, 6, eff_ttl)?
+      bind_i(st, 7, priorities[i])?
+      bind_i(st, 8, ts)?
+      _ = step_checked(st)?
+      count = count + 1
+    }
+    if count > 0 {
+      _ = self.bump_dns_zone_serial(zone_id)?
+    }
+    self.exec_sql("COMMIT;")?
+    committed = true
+    count
+  }
+
+  pub fn list_dns_nameservers(only_enabled: Bool = true): Array(DnsNameserverRow) | ControlError {
+    sql = if only_enabled {
+      "SELECT id, node_id, label, fqdn, public_ip, enabled, created_at FROM dns_nameservers WHERE enabled = 1 ORDER BY label ASC"
+    } else {
+      "SELECT id, node_id, label, fqdn, public_ip, enabled, created_at FROM dns_nameservers ORDER BY label ASC"
+    }
+    st = self.prep(sql)?
+    defer { _ = st.close() }
+    out: Array(DnsNameserverRow) = []
+    while step_checked(st)? {
+      out.push(DnsNameserverRow {
+        id: st.col_text(0),
+        node_id: st.col_text(1),
+        label: st.col_text(2),
+        fqdn: st.col_text(3),
+        public_ip: st.col_text(4),
+        enabled: st.col_int(5) == 1,
+        created_at: st.col_int(6)
+      })
+    }
+    out
+  }
+
+  pub fn create_dns_nameserver(node_id: String, label: String, fqdn: String, public_ip: String): DnsNameserverRow | ControlError {
+    id = "ns_${random_token_hex(8)}"
+    ts = time.now().unix_ms()
+    st = self.prep("INSERT INTO dns_nameservers (id, node_id, label, fqdn, public_ip, enabled, created_at) VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6)")?
+    defer { _ = st.close() }
+    bind_t(st, 1, id)?
+    bind_t(st, 2, node_id.strip())?
+    bind_t(st, 3, label.strip().to_lower())?
+    bind_t(st, 4, fqdn.strip().to_lower())?
+    bind_t(st, 5, public_ip.strip())?
+    bind_i(st, 6, ts)?
+    _ = step_checked(st)?
+    DnsNameserverRow { id: id, node_id: node_id.strip(), label: label.strip().to_lower(), fqdn: fqdn.strip().to_lower(), public_ip: public_ip.strip(), enabled: true, created_at: ts }
+  }
+
+  pub fn delete_dns_nameserver(id: String): Bool | ControlError {
+    st_chk = self.prep("SELECT 1 FROM dns_nameservers WHERE id = ?1")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, id)?
+    if !step_checked(st_chk)? { return false }
+    st = self.prep("DELETE FROM dns_nameservers WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, id)?
+    _ = step_checked(st)?
+    true
   }
 
   pub fn list_dns_zones(project_id: String = ""): Array(DnsZoneRow) | ControlError {
     st = if project_id.size > 0 {
-      s = self.prep("SELECT id, project_id, domain, provider, serial, created_at FROM dns_zones WHERE project_id = ?1 ORDER BY domain ASC")?
+      s = self.prep("SELECT id, project_id, domain, provider, serial, status, assigned_ns_json, created_at FROM dns_zones WHERE project_id = ?1 ORDER BY domain ASC")?
       bind_t(s, 1, project_id)?
       s
     } else {
-      self.prep("SELECT id, project_id, domain, provider, serial, created_at FROM dns_zones ORDER BY domain ASC")?
+      self.prep("SELECT id, project_id, domain, provider, serial, status, assigned_ns_json, created_at FROM dns_zones ORDER BY domain ASC")?
     }
     defer { _ = st.close() }
     out: Array(DnsZoneRow) = []
@@ -3115,14 +3262,16 @@ pub class ControlDb {
         domain: st.col_text(2),
         provider: st.col_text(3),
         serial: st.col_int(4),
-        created_at: st.col_int(5)
+        status: st.col_text(5),
+        assigned_ns_json: st.col_text(6),
+        created_at: st.col_int(7)
       })
     }
     out
   }
 
   pub fn get_dns_zone(id: String): DnsZoneRow? | ControlError {
-    st = self.prep("SELECT id, project_id, domain, provider, serial, created_at FROM dns_zones WHERE id = ?1")?
+    st = self.prep("SELECT id, project_id, domain, provider, serial, status, assigned_ns_json, created_at FROM dns_zones WHERE id = ?1")?
     defer { _ = st.close() }
     bind_t(st, 1, id)?
     if step_checked(st)? {
@@ -3132,14 +3281,16 @@ pub class ControlDb {
         domain: st.col_text(2),
         provider: st.col_text(3),
         serial: st.col_int(4),
-        created_at: st.col_int(5)
+        status: st.col_text(5),
+        assigned_ns_json: st.col_text(6),
+        created_at: st.col_int(7)
       }
     }
     nil
   }
 
   pub fn get_dns_zone_by_domain(domain: String): DnsZoneRow? | ControlError {
-    st = self.prep("SELECT id, project_id, domain, provider, serial, created_at FROM dns_zones WHERE domain = ?1")?
+    st = self.prep("SELECT id, project_id, domain, provider, serial, status, assigned_ns_json, created_at FROM dns_zones WHERE domain = ?1")?
     defer { _ = st.close() }
     bind_t(st, 1, domain.strip().to_lower())?
     if step_checked(st)? {
@@ -3149,7 +3300,9 @@ pub class ControlDb {
         domain: st.col_text(2),
         provider: st.col_text(3),
         serial: st.col_int(4),
-        created_at: st.col_int(5)
+        status: st.col_text(5),
+        assigned_ns_json: st.col_text(6),
+        created_at: st.col_int(7)
       }
     }
     nil
