@@ -12,6 +12,10 @@ const state = {
   tab: 'nodes',
   data: {
     nodes: [],
+    clusters: [],
+    activeClusterId: '',
+    plans: [],
+    flexPricing: null,
     telemetry: [],
     tickets: [],
     ca: null,
@@ -119,6 +123,7 @@ const ICONS = {
   brand: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M2 20h20"/><path d="M5 17 12 4l7 13H5Z"/></svg>',
   nodes: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="2" y="3" width="20" height="7" rx="1"/><rect x="2" y="14" width="20" height="7" rx="1"/><line x1="6" x2="6.01" y1="6.5" y2="6.5"/><line x1="6" x2="6.01" y1="17.5" y2="17.5"/></svg>',
   templates: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>',
+  plans: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" x2="22" y1="10" y2="10"/></svg>',
   computing: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg>',
   dns: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><path d="M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>',
   applications: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18"/></svg>',
@@ -148,7 +153,7 @@ async function boot() {
       state.activeProject = state.projects.length ? state.projects[0].id : '';
     }
     const isAdmin = state.me && (state.me.role === 'super_admin' || state.me.role === 'admin');
-    if (!isAdmin && ['nodes', 'templates', 'tether', 'users', 'audit'].includes(state.tab)) {
+    if (!isAdmin && ['nodes', 'templates', 'plans', 'tether', 'users', 'audit'].includes(state.tab)) {
       state.tab = 'computing';
     }
     await loadTab(state.tab);
@@ -254,7 +259,7 @@ async function doLogout() {
   state.activeProject = '';
   state.tab = 'nodes';
   state.data = {
-    nodes: [], telemetry: [], tickets: [], ca: null, templates: [], computing: [],
+    nodes: [], clusters: [], activeClusterId: '', plans: [], flexPricing: null, telemetry: [], tickets: [], ca: null, templates: [], computing: [],
     dns: [], dnsRecords: [], activeZoneId: '',
     applications: [], databases: [], cache: [], storage: [], recipes: [],
     certificates: [], expiring: [], tether: [],
@@ -275,6 +280,7 @@ async function loadTab(tab) {
   const ep = {
     nodes: '/api/v1/nodes',
     templates: '/api/v1/templates?all=1',
+    plans: '/api/v1/plans?all=1',
     computing: '/api/v1/containers',
     dns: '/api/v1/dns/zones',
     applications: '/api/v1/proxies',
@@ -302,23 +308,35 @@ async function loadTab(tab) {
       state.data[tab] = raw;
     }
     if (tab === 'nodes') {
-      const [tel, ct, ca, tkts] = await Promise.all([
+      const [tel, ct, ca, tkts, cls] = await Promise.all([
         isAdmin ? api('GET', '/api/v1/nodes/telemetry').catch(() => []) : Promise.resolve([]),
         api('GET', '/api/v1/containers').catch(() => []),
         isAdmin ? api('GET', '/api/v1/cluster/ca').catch(() => null) : Promise.resolve(null),
-        isAdmin ? api('GET', '/api/v1/nodes/join-tickets').catch(() => []) : Promise.resolve([])
+        isAdmin ? api('GET', '/api/v1/nodes/join-tickets').catch(() => []) : Promise.resolve([]),
+        api('GET', '/api/v1/clusters?all=1').catch(() => [])
       ]);
       state.data.telemetry = tel;
       state.data.computing = ct;
       state.data.ca = ca;
       state.data.tickets = tkts;
+      state.data.clusters = cls;
+    } else if (tab === 'plans') {
+      state.data.flexPricing = await api('GET', '/api/v1/pricing/flexible').catch(() => null);
     } else if (tab === 'computing' || tab === 'applications') {
-      const [nd, tp] = await Promise.all([
+      const [nd, tp, cls, pls, fp] = await Promise.all([
         api('GET', '/api/v1/nodes').catch(() => []),
-        tab === 'computing' ? api('GET', '/api/v1/templates').catch(() => []) : Promise.resolve(state.data.templates || [])
+        tab === 'computing' ? api('GET', '/api/v1/templates').catch(() => []) : Promise.resolve(state.data.templates || []),
+        tab === 'computing' ? api('GET', '/api/v1/clusters').catch(() => []) : Promise.resolve(state.data.clusters || []),
+        tab === 'computing' ? api('GET', '/api/v1/plans').catch(() => []) : Promise.resolve(state.data.plans || []),
+        tab === 'computing' ? api('GET', '/api/v1/pricing/flexible').catch(() => null) : Promise.resolve(state.data.flexPricing)
       ]);
       state.data.nodes = nd;
-      if (tab === 'computing') state.data.templates = tp;
+      if (tab === 'computing') {
+        state.data.templates = tp;
+        state.data.clusters = cls;
+        state.data.plans = pls;
+        state.data.flexPricing = fp;
+      }
       if (tab === 'applications') {
         state.data.certificates = await api('GET', '/api/v1/certificates').catch(() => []);
       }
@@ -506,28 +524,122 @@ async function deleteTemplate(id) {
   });
 }
 
+function fmtMoney(cents) {
+  return '$' + ((Number(cents) || 0) / 100).toFixed(2);
+}
+
+function clusterNodeOptionsForRecipe(rid) {
+  if (rid === 'mongodb' || rid === 'garage' || rid === 'nats') return [3, 5];
+  if (rid === 'valkey' || rid === 'garnet') return [6, 9];
+  return [2, 3];
+}
+
+function computeFlexiblePriceText() {
+  const fp = state.data.flexPricing || { cpu_cents_mo: 800, ram_gb_cents_mo: 400, ssd_gb_cents_mo: 20, hdd_gb_cents_mo: 5 };
+  const vcpus = Math.max(1, Number(document.getElementById('c_vcpus')?.value) || 2);
+  const ramGb = Math.max(1, Math.ceil((Number(document.getElementById('c_ram')?.value) || 4096) / 1024));
+  const diskGb = Math.max(1, Number(document.getElementById('c_disk')?.value) || 40);
+  const tier = document.getElementById('c_flex_tier')?.value || 'ssd';
+  const gbRate = tier === 'hdd' ? fp.hdd_gb_cents_mo : fp.ssd_gb_cents_mo;
+  const total = vcpus * fp.cpu_cents_mo + ramGb * fp.ram_gb_cents_mo + diskGb * gbRate;
+  return `Estimated dedicated price: ${fmtMoney(total)} / mo (${vcpus} excl CPU, ${ramGb} GiB RAM, ${diskGb} GiB ${tier.toUpperCase()})`;
+}
+
+async function submitCluster() {
+  try {
+    await api('POST', '/api/v1/clusters', {
+      code: document.getElementById('cl_code').value,
+      display_name: document.getElementById('cl_dname').value,
+      country: document.getElementById('cl_country').value,
+      city: document.getElementById('cl_city').value,
+      wg_cidr: document.getElementById('cl_wg').value,
+      container_cidr: document.getElementById('cl_ct').value
+    });
+    closeModal();
+    await loadTab('nodes');
+    notify('Region / cluster created.');
+  } catch (e) { showModalError(e.message); }
+}
+
+async function toggleNodeCordon(id, currentlyCordoned) {
+  try {
+    await api('POST', '/api/v1/nodes/' + encodeURIComponent(id) + '/cordon', { cordoned: !currentlyCordoned });
+    await loadTab('nodes');
+    notify(!currentlyCordoned ? 'Node cordoned for maintenance.' : 'Node uncordoned and active.');
+  } catch (e) { notify(e.message, true); }
+}
+
+async function submitPlan() {
+  try {
+    await api('POST', '/api/v1/plans', {
+      name: document.getElementById('pl_name').value,
+      storage_tier: document.getElementById('pl_tier').value,
+      vcpus: Number(document.getElementById('pl_cpu').value) || 1,
+      cpu_share_pct: Number(document.getElementById('pl_share').value) || 25,
+      ram_mb: Number(document.getElementById('pl_ram').value) || 2048,
+      disk_gb: Number(document.getElementById('pl_disk').value) || 50,
+      price_cents_mo: Math.round((Number.isFinite(Number(document.getElementById('pl_price').value)) ? Number(document.getElementById('pl_price').value) : 10) * 100)
+    });
+    closeModal();
+    await loadTab('plans');
+    notify('Server plan added.');
+  } catch (e) { showModalError(e.message); }
+}
+
+async function deletePlan(id) {
+  openConfirm('Delete Server Plan', 'Remove this pre-configured server plan from the catalog?', 'Delete Plan', async () => {
+    try {
+      await api('DELETE', '/api/v1/plans/' + encodeURIComponent(id));
+      await loadTab('plans');
+      notify('Server plan deleted.');
+    } catch (e) { notify(e.message, true); }
+  });
+}
+
+async function submitFlexiblePricing() {
+  try {
+    const numOr = (id, def) => {
+      const v = Number(document.getElementById(id).value);
+      return Number.isFinite(v) ? v : def;
+    };
+    await api('PUT', '/api/v1/pricing/flexible', {
+      cpu_cents_mo: Math.round(numOr('fp_cpu', 8) * 100),
+      ram_gb_cents_mo: Math.round(numOr('fp_ram', 4) * 100),
+      ssd_gb_cents_mo: Math.round(numOr('fp_ssd', 0.2) * 100),
+      hdd_gb_cents_mo: Math.round(numOr('fp_hdd', 0.05) * 100)
+    });
+    await loadTab('plans');
+    notify('Flexible dedicated pricing updated.');
+  } catch (e) { notify(e.message, true); }
+}
+
 async function submitContainer() {
   try {
-    const vcpus = Math.max(1, Number(document.getElementById('c_vcpus').value) || 1);
-    const mode = document.getElementById('c_cpu_mode').value;
-    const shared_cpu = mode === 'shared';
-    const sharePct = shared_cpu ? (Number(document.getElementById('c_cpu_share').value) || 25) : 100;
-    const millicores = shared_cpu ? (vcpus * (sharePct === 50 ? 500 : 250)) : (vcpus * 1000);
-
-    await api('POST', '/api/v1/containers', {
+    const sizing = document.getElementById('c_sizing_mode')?.value || 'flexible';
+    const payload = {
       project_id: state.activeProject,
-      node_id: document.getElementById('c_node').value,
+      cluster_id: document.getElementById('c_cluster')?.value || '',
+      node_id: document.getElementById('c_node')?.value || '',
       name: document.getElementById('c_name').value,
       template: document.getElementById('c_tpl').value,
       distro_release: document.getElementById('c_rel').value,
-      vcpus, millicores, shared_cpu,
-      ram_mb: Number(document.getElementById('c_ram').value) || 512,
-      disk_gb: Number(document.getElementById('c_disk').value) || 10,
       primary_ip: document.getElementById('c_ip').value
-    });
+    };
+    if (sizing === 'plan') {
+      payload.plan_id = document.getElementById('c_plan').value;
+    } else {
+      const vcpus = Math.max(1, Number(document.getElementById('c_vcpus').value) || 1);
+      payload.vcpus = vcpus;
+      payload.millicores = vcpus * 1000;
+      payload.shared_cpu = false;
+      payload.ram_mb = Number(document.getElementById('c_ram').value) || 4096;
+      payload.disk_gb = Number(document.getElementById('c_disk').value) || 40;
+      payload.storage_tier = document.getElementById('c_flex_tier')?.value || 'ssd';
+    }
+    await api('POST', '/api/v1/containers', payload);
     closeModal();
     await loadTab('computing');
-    notify('Container provisioned.');
+    notify('Cloud server provisioned.');
   } catch (e) { showModalError(e.message); }
 }
 
@@ -764,11 +876,14 @@ async function previewZonefile(zoneId, domain) {
 
 async function submitService(tab) {
   try {
+    const topo = document.getElementById('sv_topo').value;
+    const cnodes = topo === 'cluster' ? (Number(document.getElementById('sv_cnodes')?.value) || 0) : 0;
     await api('POST', '/api/v1/services', {
       project_id: state.activeProject,
       recipe: document.getElementById('sv_recipe').value,
       name: document.getElementById('sv_name').value,
-      topology: document.getElementById('sv_topo').value,
+      topology: topo,
+      cluster_nodes: cnodes,
       vcpus: Number(document.getElementById('sv_cpu').value) || 0,
       ram_mb: Number(document.getElementById('sv_ram').value) || 0,
       disk_gb: Number(document.getElementById('sv_disk').value) || 0
@@ -830,6 +945,7 @@ async function removeOrgMember(orgId, userId) {
 const TAB_LABELS = {
   nodes: ['Platform Admin', 'Nodes & Telemetry'],
   templates: ['Platform Admin', 'Templates'],
+  plans: ['Platform Admin', 'Plans & Pricing'],
   computing: ['Infrastructure', 'Cloud Servers'],
   dns: ['Infrastructure', 'DNS'],
   applications: ['Platform', 'Applications'],
@@ -849,7 +965,7 @@ function renderShell() {
     ['Infrastructure', [['computing', 'Servers'], ['dns', 'DNS']]],
     ['Platform', [['applications', 'Applications'], ['databases', 'Databases'], ['cache', 'Cache & Events'], ['storage', 'Object Storage'], ['certificates', 'Certificates']]],
     ['Access', [['orgs', 'Organizations']]],
-    ...(isAdmin ? [['Platform Admin', [['nodes', 'Nodes & Telemetry'], ['templates', 'Templates'], ['tether', 'Tether'], ['users', 'Users'], ['audit', 'Audit Log']]]] : [])
+    ...(isAdmin ? [['Platform Admin', [['nodes', 'Nodes & Telemetry'], ['plans', 'Plans & Pricing'], ['templates', 'Templates'], ['tether', 'Tether'], ['users', 'Users'], ['audit', 'Audit Log']]]] : [])
   ];
 
   const sidebarGroups = nav.map(([group, items]) => `
@@ -948,16 +1064,20 @@ function renderShell() {
 }
 
 function renderNodesTab(isAdmin) {
-  const nodes = state.data.nodes || [];
+  const allNodes = state.data.nodes || [];
+  const clusters = state.data.clusters || [];
+  const activeCls = state.data.activeClusterId || '';
+  const nodes = activeCls ? allNodes.filter(n => (n.cluster_id || 'cls_hil1') === activeCls) : allNodes;
   const telMap = {};
   for (const t of (state.data.telemetry || [])) telMap[t.node_id] = t;
   const onlineCount = nodes.filter(n => (telMap[n.id]?.status || n.status) === 'online').length;
-  const totalCores = (state.data.telemetry || []).reduce((a, t) => a + (Number(t.total_cores) || 0), 0);
-  const usedCores = (state.data.telemetry || []).reduce((a, t) => a + (Number(t.used_cores) || 0), 0);
-  const totalRam = (state.data.telemetry || []).reduce((a, t) => a + (Number(t.total_ram_mb) || 0), 0);
-  const usedRam = (state.data.telemetry || []).reduce((a, t) => a + (Number(t.used_ram_mb) || 0), 0);
-  const totalStor = (state.data.telemetry || []).reduce((a, t) => a + (Number(t.total_storage_gb) || 0), 0);
-  const usedStor = (state.data.telemetry || []).reduce((a, t) => a + (Number(t.used_storage_gb) || 0), 0);
+  const filteredTels = nodes.map(n => telMap[n.id]).filter(Boolean);
+  const totalCores = filteredTels.reduce((a, t) => a + (Number(t.total_cores) || 0), 0);
+  const usedCores = filteredTels.reduce((a, t) => a + (Number(t.used_cores) || 0), 0);
+  const totalRam = filteredTels.reduce((a, t) => a + (Number(t.total_ram_mb) || 0), 0);
+  const usedRam = filteredTels.reduce((a, t) => a + (Number(t.used_ram_mb) || 0), 0);
+  const totalStor = filteredTels.reduce((a, t) => a + (Number(t.total_storage_gb) || 0), 0);
+  const usedStor = filteredTels.reduce((a, t) => a + (Number(t.used_storage_gb) || 0), 0);
   const nodesPct = pctOf(onlineCount, nodes.length);
   const cpuPct = pctOf(usedCores, totalCores);
   const ramPct = pctOf(usedRam, totalRam);
@@ -1049,7 +1169,11 @@ function renderNodesTab(isAdmin) {
             <div class="as-kv-row"><span>Server Subnet</span><span class="as-mono">${esc(n.container_subnet || '—')}</span></div>
             <div class="as-kv-row"><span>Thin-Pool Meta</span><span class="badge ${tpAlert === 'critical' ? 'badge-destructive' : 'badge-secondary'}">${Number(t.thinpool_metadata_percent || 0).toFixed(1)}% (${esc(tpAlert)})</span></div>
             <div class="as-kv-row"><span>LXCFS</span><span class="badge ${n.lxcfs_healthy ? 'badge-secondary' : 'badge-destructive'}">${n.lxcfs_healthy ? 'healthy' : 'unhealthy'}</span></div>
-            ${isAdmin ? `<hr class="separator" style="margin: 0.375rem 0"><button class="button button-destructive button-sm" type="button" data-action="revoke-node-cert" data-id="${esc(n.id)}">Revoke Certificate</button>` : ''}
+            <div class="as-kv-row"><span>Scheduling</span><span class="badge ${n.cordoned ? 'badge-destructive' : 'badge-secondary'}">${n.cordoned ? 'Cordoned' : 'Active'}</span></div>
+            ${isAdmin ? `<hr class="separator" style="margin: 0.375rem 0"><div class="cluster" style="--cluster-gap: 0.375rem">
+              <button class="button button-outline button-sm" type="button" data-action="toggle-cordon" data-id="${esc(n.id)}" data-cordoned="${n.cordoned ? '1' : '0'}">${n.cordoned ? 'Uncordon' : 'Drain / Cordon'}</button>
+              <button class="button button-destructive button-sm" type="button" data-action="revoke-node-cert" data-id="${esc(n.id)}">Revoke Cert</button>
+            </div>` : ''}
           </div>
         </div>
       </td>
@@ -1090,7 +1214,16 @@ function renderNodesTab(isAdmin) {
       </div>
     </div>` : '';
 
-  return `${attentionBanner}${statsHtml}
+  const regionBar = `
+    <div class="cluster" style="--cluster-gap: 0.5rem; align-items: center">
+      <select class="select" id="cluster_filter" style="max-width: 18rem">
+        <option value="" ${!activeCls ? 'selected' : ''}>All Regions (${clusters.length})</option>
+        ${clusters.map(c => `<option value="${esc(c.id)}" ${c.id === activeCls ? 'selected' : ''}>${esc(c.display_name)} (${esc(c.code)})</option>`).join('')}
+      </select>
+      ${isAdmin ? `<button class="button button-outline button-sm" type="button" data-action="open-modal" data-modal="cluster_create">+ New Region</button>` : ''}
+    </div>`;
+
+  return `${regionBar}${attentionBanner}${statsHtml}
     <div class="card">
       <div class="card-header">
         <div class="card-title">Cluster Nodes</div>
@@ -1117,6 +1250,49 @@ function renderTabBody() {
   const rows = state.data[state.tab] || [];
   const isAdmin = state.me && (state.me.role === 'super_admin' || state.me.role === 'admin');
   if (state.tab === 'nodes') return renderNodesTab(isAdmin);
+
+  if (state.tab === 'plans') {
+    const fp = state.data.flexPricing || { cpu_cents_mo: 800, ram_gb_cents_mo: 400, ssd_gb_cents_mo: 20, hdd_gb_cents_mo: 5 };
+    return `<div class="card">
+      <div class="card-header">
+        <div class="card-title">Pre-Configured Server Plans</div>
+        <div class="card-description">Fixed packages with SSD/NVMe or HDD storage tiers. Internal CPU share % is hidden from regular users.</div>
+        <div class="card-action"><button class="button button-sm" type="button" data-action="open-modal" data-modal="plan_create">+ Add Plan</button></div>
+      </div>
+      <div class="card-content">
+        <div class="table-wrap">
+          <table class="table">
+            <thead><tr><th>Plan</th><th>Storage Tier</th><th>vCPUs</th><th>Internal CPU Share</th><th>RAM</th><th>Disk</th><th>Price / mo</th><th>Actions</th></tr></thead>
+            <tbody>${rows.map(p => `<tr>
+              <td><strong>${esc(p.name)}</strong></td>
+              <td><span class="badge ${p.storage_tier === 'ssd' ? 'badge-secondary' : 'badge-outline'}">${esc(p.storage_tier.toUpperCase())}</span></td>
+              <td class="as-mono">${esc(p.vcpus)}</td>
+              <td class="as-mono"><span class="badge badge-outline">${esc(p.cpu_share_pct ?? 100)}%</span></td>
+              <td>${esc(fmtRam(p.ram_mb))}</td>
+              <td>${esc(p.disk_gb)} GiB</td>
+              <td class="as-mono">${esc(fmtMoney(p.price_cents_mo))}</td>
+              <td><button class="button button-destructive button-sm" type="button" data-action="delete-plan" data-id="${esc(p.id)}">Delete</button></td>
+            </tr>`).join('') || '<tr><td colspan="8" style="text-align: center; color: var(--muted-foreground)">No plans configured</td></tr>'}</tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-header">
+        <div class="card-title">Flexible Dedicated Pricing</div>
+        <div class="card-description">Per-unit monthly pricing for custom 100%-dedicated Cloud Servers</div>
+      </div>
+      <div class="card-content">
+        <div class="as-grid-2" style="margin-bottom: 0.75rem">
+          <div class="field"><label class="label" for="fp_cpu">USD / Exclusive CPU / mo</label><input class="input" id="fp_cpu" type="number" step="0.01" value="${(fp.cpu_cents_mo / 100).toFixed(2)}"></div>
+          <div class="field"><label class="label" for="fp_ram">USD / GiB RAM / mo</label><input class="input" id="fp_ram" type="number" step="0.01" value="${(fp.ram_gb_cents_mo / 100).toFixed(2)}"></div>
+          <div class="field"><label class="label" for="fp_ssd">USD / GiB SSD-NVMe / mo</label><input class="input" id="fp_ssd" type="number" step="0.01" value="${(fp.ssd_gb_cents_mo / 100).toFixed(2)}"></div>
+          <div class="field"><label class="label" for="fp_hdd">USD / GiB HDD / mo</label><input class="input" id="fp_hdd" type="number" step="0.01" value="${(fp.hdd_gb_cents_mo / 100).toFixed(2)}"></div>
+        </div>
+        <button class="button button-sm" type="button" data-action="submit-flex-pricing">Save Flexible Pricing</button>
+      </div>
+    </div>`;
+  }
 
   if (state.tab === 'templates') {
     return `<div class="card">
@@ -1495,39 +1671,99 @@ function renderModal() {
       </div>
     </div>`;
   } else if (m.kind === 'container') {
+    const isAdmin = state.me && (state.me.role === 'super_admin' || state.me.role === 'admin');
+    const clusters = state.data.clusters || [];
     const nodes = state.data.nodes || [];
-    const firstNode = nodes[0] || null;
-    const maxCpu = firstNode && firstNode.total_cores > 0 ? firstNode.total_cores : 64;
-    const nodeOpts = nodes.map(n => `<option value="${esc(n.id)}">${esc(n.name)} (${esc(n.container_subnet)})</option>`).join('');
+    const plans = (state.data.plans || []).filter(p => p.enabled !== false);
+    const ssdPlans = plans.filter(p => p.storage_tier === 'ssd');
+    const activePlans = ssdPlans.length ? ssdPlans : plans;
+    const clsOpts = (clusters.length ? clusters : [{ id: 'cls_hil1', code: 'hil1', display_name: 'US West — Hillsboro 1' }])
+      .map(c => `<option value="${esc(c.id)}">${esc(c.display_name)} (${esc(c.code)})</option>`).join('');
+    const nodeOpts = `<option value="">Auto-place (Recommended)</option>` + nodes.map(n => `<option value="${esc(n.id)}">${esc(n.name)} (${esc(n.container_subnet)})</option>`).join('');
     const distros = getDistinctDistros();
     const firstDistro = distros[0];
     const releases = getReleasesForDistro(firstDistro);
     const distroOpts = distros.map(d => `<option value="${esc(d)}">${esc(d)}</option>`).join('');
     const relOpts = releases.map(t => `<option value="${esc(t.release)}">${esc(formatTemplateRelease(t))}</option>`).join('');
-    title = 'Provision LXC Container';
-    desc = 'Progressive zero-overprovisioning CPU allocation with dedicated RAM and LVM thin disk.';
+    const planOpts = activePlans.map(p => `<option value="${esc(p.id)}">${esc(p.name)} — ${esc(p.vcpus)} vCPU, ${esc(fmtRam(p.ram_mb))}, ${esc(p.disk_gb)} GiB ${esc(p.storage_tier.toUpperCase())} · ${esc(fmtMoney(p.price_cents_mo))}/mo</option>`).join('');
+    const fp = state.data.flexPricing || { cpu_cents_mo: 800, ram_gb_cents_mo: 400, ssd_gb_cents_mo: 20, hdd_gb_cents_mo: 5 };
+    const initFlexEst = fmtMoney(2 * fp.cpu_cents_mo + 4 * fp.ram_gb_cents_mo + 40 * fp.ssd_gb_cents_mo);
+    title = 'Create Cloud Server';
+    desc = 'Choose a pre-configured plan or customize dedicated exclusive resources.';
     body = `<div class="field-group">
       <div class="as-grid-2">
-        <div class="field"><label class="label" for="c_node">Node</label><select class="select" id="c_node">${nodeOpts}</select></div>
-        <div class="field"><label class="label" for="c_name">Container Name</label><input class="input" id="c_name" placeholder="api-01"></div>
+        <div class="field"><label class="label" for="c_cluster">Region</label><select class="select" id="c_cluster">${clsOpts}</select></div>
+        <div class="field"><label class="label" for="c_name">Server Name</label><input class="input" id="c_name" placeholder="api-01"></div>
       </div>
+      ${isAdmin ? `<div class="field"><label class="label" for="c_node">Placement Node (Admin Override)</label><select class="select" id="c_node">${nodeOpts}</select></div>` : `<input type="hidden" id="c_node" value="">`}
       <div class="as-grid-2">
         <div class="field"><label class="label" for="c_tpl">Distro</label><select class="select" id="c_tpl">${distroOpts}</select></div>
         <div class="field"><label class="label" for="c_rel">Release</label><select class="select" id="c_rel">${relOpts}</select></div>
       </div>
-      <div class="as-grid-3">
-        <div class="field"><label class="label" for="c_vcpus">CPUs</label><input class="input" id="c_vcpus" type="number" min="1" max="${esc(maxCpu)}" value="1"></div>
-        <div class="field"><label class="label" for="c_cpu_mode">CPU Mode</label><select class="select" id="c_cpu_mode"><option value="exclusive" selected>Exclusive</option><option value="shared">Shared</option></select></div>
-        <div class="field" id="c_cpu_share_wrap" style="display: none"><label class="label" for="c_cpu_share">Share per CPU</label><select class="select" id="c_cpu_share"><option value="25" selected>25% (0.25)</option><option value="50">50% (0.50)</option></select></div>
+      <div class="field"><label class="label" for="c_sizing_mode">Server Type</label><select class="select" id="c_sizing_mode"><option value="plan" selected>Pre-Configured Plan</option><option value="flexible">Flexible (100% Dedicated Resources)</option></select></div>
+      <div id="c_plan_box" class="stack" style="--stack-gap: 0.5rem">
+        <div class="as-grid-2">
+          <div class="field"><label class="label" for="c_plan_tier">Storage Tier</label><select class="select" id="c_plan_tier"><option value="ssd" selected>SSD / NVMe (Fast)</option><option value="hdd">HDD (High-Capacity)</option></select></div>
+          <div class="field"><label class="label" for="c_plan">Plan</label><select class="select" id="c_plan">${planOpts}</select></div>
+        </div>
       </div>
-      <div id="c_cpu_hint" style="font-size: var(--text-xs); color: var(--muted-foreground)">${esc(nodeCpuHintText(firstNode))}</div>
-      <div class="as-grid-2">
-        <div class="field"><label class="label" for="c_ram">RAM (MiB)</label><input class="input" id="c_ram" type="number" min="64" value="1024"></div>
-        <div class="field"><label class="label" for="c_disk">Disk (GiB)</label><input class="input" id="c_disk" type="number" min="1" value="20"></div>
+      <div id="c_flex_box" class="stack" style="--stack-gap: 0.5rem; display: none">
+        <div class="as-grid-2">
+          <div class="field"><label class="label" for="c_vcpus">Exclusive CPUs</label><input class="input" id="c_vcpus" type="number" min="1" max="24" value="2"></div>
+          <div class="field"><label class="label" for="c_ram">RAM (MiB)</label><input class="input" id="c_ram" type="number" min="64" step="512" value="4096"></div>
+        </div>
+        <div class="as-grid-2">
+          <div class="field"><label class="label" for="c_flex_tier">Storage Tier</label><select class="select" id="c_flex_tier"><option value="ssd" selected>SSD / NVMe (Fast)</option><option value="hdd">HDD (Cheap)</option></select></div>
+          <div class="field"><label class="label" for="c_disk">Disk (GiB)</label><input class="input" id="c_disk" type="number" min="1" value="40"></div>
+        </div>
+        <div id="c_flex_est" style="font-size: var(--text-xs); color: var(--muted-foreground)">Estimated dedicated price: ${esc(initFlexEst)} / mo</div>
       </div>
-      <div class="field"><label class="label" for="c_ip">Primary IP</label><input class="input as-mono" id="c_ip" placeholder="10.100.1.10"></div>
+      <div class="field"><label class="label" for="c_ip">Primary IP (optional)</label><input class="input as-mono" id="c_ip" placeholder="10.100.1.10"></div>
       <div class="cluster" style="--cluster-gap: 0.5rem">
-        <button class="button" type="button" data-action="submit-container">Create</button>
+        <button class="button" type="button" data-action="submit-container">Create Server</button>
+        <button class="button button-outline" type="button" data-action="close-modal">Cancel</button>
+      </div>
+    </div>`;
+  } else if (m.kind === 'cluster_create') {
+    title = 'Create Region / Cluster';
+    desc = 'Define a geographic region (e.g. hil2, ash1, gru1) with non-overlapping cluster CIDRs.';
+    body = `<div class="field-group">
+      <div class="as-grid-2">
+        <div class="field"><label class="label" for="cl_code">Region Code</label><input class="input as-mono" id="cl_code" placeholder="hil2"></div>
+        <div class="field"><label class="label" for="cl_dname">Display Name</label><input class="input" id="cl_dname" placeholder="US West — Hillsboro 2"></div>
+      </div>
+      <div class="as-grid-2">
+        <div class="field"><label class="label" for="cl_country">Country</label><input class="input" id="cl_country" placeholder="US"></div>
+        <div class="field"><label class="label" for="cl_city">City</label><input class="input" id="cl_city" placeholder="Hillsboro"></div>
+      </div>
+      <div class="as-grid-2">
+        <div class="field"><label class="label" for="cl_wg">WireGuard CIDR</label><input class="input as-mono" id="cl_wg" value="100.64.0.0/16"></div>
+        <div class="field"><label class="label" for="cl_ct">Container Pool CIDR</label><input class="input as-mono" id="cl_ct" value="10.101.0.0/16"></div>
+      </div>
+      <div class="cluster" style="--cluster-gap: 0.5rem">
+        <button class="button" type="button" data-action="submit-cluster">Create Region</button>
+        <button class="button button-outline" type="button" data-action="close-modal">Cancel</button>
+      </div>
+    </div>`;
+  } else if (m.kind === 'plan_create') {
+    title = 'Add Pre-Configured Plan';
+    desc = 'Internal CPU share % is used by the scheduler and never shown to regular users.';
+    body = `<div class="field-group">
+      <div class="as-grid-2">
+        <div class="field"><label class="label" for="pl_name">Plan Name</label><input class="input as-mono" id="pl_name" placeholder="cs.micro"></div>
+        <div class="field"><label class="label" for="pl_tier">Storage Tier</label><select class="select" id="pl_tier"><option value="ssd" selected>SSD / NVMe</option><option value="hdd">HDD</option></select></div>
+      </div>
+      <div class="as-grid-3">
+        <div class="field"><label class="label" for="pl_cpu">vCPUs</label><input class="input" id="pl_cpu" type="number" min="1" value="1"></div>
+        <div class="field"><label class="label" for="pl_share">Internal CPU %</label><select class="select" id="pl_share"><option value="25" selected>25%</option><option value="50">50%</option><option value="100">100% (Exclusive)</option></select></div>
+        <div class="field"><label class="label" for="pl_price">Price (USD/mo)</label><input class="input" id="pl_price" type="number" step="0.01" value="10.00"></div>
+      </div>
+      <div class="as-grid-2">
+        <div class="field"><label class="label" for="pl_ram">RAM (MiB)</label><input class="input" id="pl_ram" type="number" min="64" value="2048"></div>
+        <div class="field"><label class="label" for="pl_disk">Disk (GiB)</label><input class="input" id="pl_disk" type="number" min="1" value="50"></div>
+      </div>
+      <div class="cluster" style="--cluster-gap: 0.5rem">
+        <button class="button" type="button" data-action="submit-plan">Add Plan</button>
         <button class="button button-outline" type="button" data-action="close-modal">Cancel</button>
       </div>
     </div>`;
@@ -1707,14 +1943,17 @@ function renderModal() {
     </div>`;
   } else if (m.kind === 'service_create') {
     const recs = (state.data.recipes || []).filter(r => r.category === m.category);
+    const firstRec = recs[0] ? recs[0].id : 'mongodb';
     const recOpts = recs.map(r => `<option value="${esc(r.id)}">${esc(r.name)} (${esc(r.default_port)})</option>`).join('');
+    const cnodeOpts = clusterNodeOptionsForRecipe(firstRec).map(n => `<option value="${n}">${n} Nodes</option>`).join('');
     title = 'Deploy Managed Service';
-    desc = 'Compiles a declarative TOML recipe into isolated LXC containers and private HA proxy definitions.';
+    desc = 'Compiles a declarative recipe into isolated Cloud Servers and private HA proxy definitions.';
     body = `<div class="field-group">
       <div class="as-grid-2">
         <div class="field"><label class="label" for="sv_recipe">Engine / Recipe</label><select class="select" id="sv_recipe">${recOpts}</select></div>
         <div class="field"><label class="label" for="sv_topo">Topology</label><select class="select" id="sv_topo"><option value="single">Single Node</option><option value="cluster">HA Cluster</option></select></div>
       </div>
+      <div class="field" id="sv_cnodes_wrap" style="display: none"><label class="label" for="sv_cnodes">Cluster Size</label><select class="select" id="sv_cnodes">${cnodeOpts}</select></div>
       <div class="field"><label class="label" for="sv_name">Service Name</label><input class="input" id="sv_name" placeholder="orders-db"></div>
       <div class="as-grid-3">
         <div class="field"><label class="label" for="sv_cpu">vCPUs / node</label><input class="input" id="sv_cpu" type="number" value="2"></div>
@@ -1862,6 +2101,11 @@ document.addEventListener('click', (e) => {
   else if (act === 'open-edit-template') openModal('template_edit', { id: btn.dataset.id, distro: btn.dataset.distro, release: btn.dataset.release, ver: btn.dataset.ver, en: btn.dataset.en });
   else if (act === 'submit-edit-template') submitEditTemplate();
   else if (act === 'delete-template') deleteTemplate(btn.dataset.id);
+  else if (act === 'submit-cluster') submitCluster();
+  else if (act === 'toggle-cordon') toggleNodeCordon(btn.dataset.id, btn.dataset.cordoned === '1');
+  else if (act === 'submit-plan') submitPlan();
+  else if (act === 'delete-plan') deletePlan(btn.dataset.id);
+  else if (act === 'submit-flex-pricing') submitFlexiblePricing();
   else if (act === 'confirm-yes') runConfirmedAction();
 });
 
@@ -1904,25 +2148,38 @@ document.addEventListener('change', (e) => {
   if (!e.target) return;
   if (e.target.id === 'project_select') {
     state.activeProject = e.target.value;
+  } else if (e.target.id === 'cluster_filter') {
+    state.data.activeClusterId = e.target.value;
+    renderShell();
   } else if (e.target.id === 'c_tpl') {
     const relEl = document.getElementById('c_rel');
     if (relEl) {
       const releases = getReleasesForDistro(e.target.value);
       relEl.innerHTML = releases.map(t => `<option value="${esc(t.release)}">${esc(formatTemplateRelease(t))}</option>`).join('');
     }
-  } else if (e.target.id === 'c_node') {
-    const node = (state.data.nodes || []).find(n => n.id === e.target.value) || null;
-    const cpuEl = document.getElementById('c_vcpus');
-    const hintEl = document.getElementById('c_cpu_hint');
-    const maxCpu = node && node.total_cores > 0 ? node.total_cores : 64;
-    if (cpuEl) {
-      cpuEl.max = String(maxCpu);
-      if (Number(cpuEl.value) > maxCpu) cpuEl.value = String(maxCpu);
+  } else if (e.target.id === 'c_sizing_mode') {
+    const isPlan = e.target.value === 'plan';
+    const pb = document.getElementById('c_plan_box');
+    const fb = document.getElementById('c_flex_box');
+    if (pb) pb.style.display = isPlan ? '' : 'none';
+    if (fb) fb.style.display = isPlan ? 'none' : '';
+  } else if (e.target.id === 'c_plan_tier') {
+    const plEl = document.getElementById('c_plan');
+    if (plEl) {
+      const tier = e.target.value;
+      const list = (state.data.plans || []).filter(p => p.enabled !== false && p.storage_tier === tier);
+      plEl.innerHTML = list.map(p => `<option value="${esc(p.id)}">${esc(p.name)} — ${esc(p.vcpus)} vCPU, ${esc(fmtRam(p.ram_mb))}, ${esc(p.disk_gb)} GiB ${esc(p.storage_tier.toUpperCase())} · ${esc(fmtMoney(p.price_cents_mo))}/mo</option>`).join('');
     }
-    if (hintEl) hintEl.textContent = nodeCpuHintText(node);
-  } else if (e.target.id === 'c_cpu_mode') {
-    const wrap = document.getElementById('c_cpu_share_wrap');
-    if (wrap) wrap.style.display = e.target.value === 'shared' ? '' : 'none';
+  } else if (['c_vcpus', 'c_ram', 'c_disk', 'c_flex_tier'].includes(e.target.id)) {
+    const est = document.getElementById('c_flex_est');
+    if (est) est.textContent = computeFlexiblePriceText();
+  } else if (e.target.id === 'sv_topo' || e.target.id === 'sv_recipe') {
+    const topo = document.getElementById('sv_topo')?.value || 'single';
+    const rid = document.getElementById('sv_recipe')?.value || 'mongodb';
+    const wrap = document.getElementById('sv_cnodes_wrap');
+    const sel = document.getElementById('sv_cnodes');
+    if (wrap) wrap.style.display = topo === 'cluster' ? '' : 'none';
+    if (sel) sel.innerHTML = clusterNodeOptionsForRecipe(rid).map(n => `<option value="${n}">${n} Nodes</option>`).join('');
   }
 });
 

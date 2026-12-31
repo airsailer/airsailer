@@ -307,6 +307,42 @@ fn test_orgs_reserved_api_and_lan_subnets {
   assert_true(api.handle(http.Request.build("POST", "/api/v1/containers", [
     http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
   ], "{\"node_id\":\"${n1.id}\",\"name\":\"sh-over\",\"vcpus\":2,\"millicores\":1000,\"shared_cpu\":true,\"ram_mb\":512,\"disk_gb\":10}".bytes)).status == 409, "progressive CPU rejects 1000m shared when only 750m remains")
+
+  // Regions/Clusters, Server Plans (hiding internal cpu_share_pct from non-admins), Flexible Pricing, & Auto-Placement
+  r_cls = api.handle(http.Request.build("GET", "/api/v1/clusters", [
+    http.Header { name: "Authorization", value: "Bearer ${alice_tok}" }
+  ]))
+  assert_true(r_cls.status == 200 && (r_cls.body_text() ?? "").contains("\"hil1\""), "GET /api/v1/clusters returns seeded hil1 region")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/clusters", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"code\":\"ash1\",\"display_name\":\"US East — Ashburn 1\",\"country\":\"US\",\"city\":\"Ashburn\"}".bytes)).status == 201, "admin can create new region ash1")
+  assert_true(api.handle(http.Request.build("DELETE", "/api/v1/clusters/cls_ash1", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ])).status == 200, "admin can delete empty region ash1")
+
+  r_pl_user = api.handle(http.Request.build("GET", "/api/v1/plans", [
+    http.Header { name: "Authorization", value: "Bearer ${alice_tok}" }
+  ]))
+  pl_user_body = r_pl_user.body_text() ?? ""
+  assert_true(r_pl_user.status == 200 && pl_user_body.contains("\"cs.small\"") && !pl_user_body.contains("cpu_share_pct"), "GET /api/v1/plans hides internal cpu_share_pct from regular users")
+  r_pl_admin = api.handle(http.Request.build("GET", "/api/v1/plans", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ]))
+  assert_true(r_pl_admin.status == 200 && (r_pl_admin.body_text() ?? "").contains("\"cpu_share_pct\":25"), "GET /api/v1/plans exposes internal cpu_share_pct to admins")
+
+  assert_true(api.handle(http.Request.build("PUT", "/api/v1/pricing/flexible", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"cpu_cents_mo\":900,\"ram_gb_cents_mo\":450,\"ssd_gb_cents_mo\":25,\"hdd_gb_cents_mo\":6}".bytes)).status == 200, "PUT /api/v1/pricing/flexible updates rates")
+
+  // Automatic placement skips cordoned n1 and places cs.small server on healthy n2
+  _ = cdb.update_node_telemetry(n2.id, "online", true, 8, 16384, 1024, 5.0, 2.0, "ok", 500, 25)
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/nodes/${n1.id}/cordon", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"cordoned\":true}".bytes)).status == 200, "POST /api/v1/nodes/:id/cordon cordons n1")
+  r_auto = api.handle(http.Request.build("POST", "/api/v1/containers", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"cluster_id\":\"cls_hil1\",\"plan_id\":\"pln_cs_small\",\"name\":\"auto-web\"}".bytes))
+  assert_true(r_auto.status == 200, "POST /api/v1/containers auto-places cs.small on uncordoned node n2")
 }
 
 fn main {

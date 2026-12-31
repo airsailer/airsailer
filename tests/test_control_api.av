@@ -63,7 +63,7 @@ fn main {
     js_r = api.handle(make_req("GET", "/app.js"))
     t.check_eq(js_r.status, 200, "app.js 200")
     ui_js = js_r.body_text() ?? ""
-    t.check(ui_js.contains("Provision LXC Container"), "UI has container create modal")
+    t.check(ui_js.contains("Create Cloud Server"), "UI has container create modal")
     t.check(ui_js.contains("Enable TOTP 2FA"), "UI has 2FA setup modal")
     t.check(ui_js.contains("Create HA Proxy"), "UI has proxy create modal")
     t.check(ui_js.contains("Enroll Airsailer Tether Device"), "UI has tether enrollment modal")

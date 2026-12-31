@@ -265,6 +265,17 @@ fn test_dns_nsd_and_services_api {
     http.Header { name: "Authorization", value: "Bearer ${tok}" }
   ], "{\"recipe\":\"mongodb\",\"name\":\"prod-mongo\",\"topology\":\"cluster\"}".bytes))
   assert_true(r_svc.status == 201 && (r_svc.body_text() ?? "").contains("\"container_count\":3"), "POST /api/v1/services creates 3-node MongoDB Replica Set service")
+  r_svc5 = api.handle(http.Request.build("POST", "/api/v1/recipes/plan", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"recipe\":\"mongodb\",\"name\":\"big-mongo\",\"topology\":\"cluster\",\"cluster_nodes\":5}".bytes))
+  assert_true(r_svc5.status == 200 && (r_svc5.body_text() ?? "").contains("big-mongo-mongo-5"), "POST /api/v1/recipes/plan supports 5-node MongoDB Replica Set")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/recipes/plan", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"recipe\":\"mongodb\",\"name\":\"even-mongo\",\"topology\":\"cluster\",\"cluster_nodes\":4}".bytes)).status == 400, "MongoDB cluster rejects even node count (4)")
+  r_vk9 = api.handle(http.Request.build("POST", "/api/v1/recipes/plan", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"recipe\":\"valkey\",\"name\":\"big-cache\",\"topology\":\"cluster\",\"cluster_nodes\":9}".bytes))
+  assert_true(r_vk9.status == 200 && (r_vk9.body_text() ?? "").contains("big-cache-valkey-9"), "POST /api/v1/recipes/plan supports 9-node Valkey cluster")
   sid = switch json.Json.parse(r_svc.body_text() ?? "") {
     case v: json.Json { v.str("id") ?? "" }
     case json.JsonError { "" }

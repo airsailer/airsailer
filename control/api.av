@@ -30,11 +30,13 @@ import control.crypto {
 import control.db {
   AuditRow,
   CertificateRow,
+  ClusterRow,
   ContainerRow,
   ContainerTemplateRow,
   ControlDb,
   DnsRecordRow,
   DnsZoneRow,
+  FlexiblePricing,
   NodeCpuCapacity,
   NodeRow,
   NodeTelemetryRow,
@@ -43,10 +45,12 @@ import control.db {
   OrganizationRow,
   ProjectRow,
   ProxyRow,
+  ServerPlanRow,
   ServiceRow,
   SessionRow,
   UserRow
 }
+import control.scheduler { SchedulerNode, select_placement_nodes }
 import control.dns_nsd { render_nsd_zonefile, validate_dns_record }
 import control.join_firewall { JoinFirewall }
 import control.join_service { JoinService }
@@ -301,6 +305,12 @@ pub class ControlApi {
       if nid.contains("/") { return err_resp(400, "invalid node id") }
       return self.handle_update_node_lan_group(cdb, sess, nid, body)
     }
+    if path.starts_with("/api/v1/nodes/") && path.ends_with("/cordon") && method == "POST" && path.size > 21 {
+      if !is_admin(sess) { return err_resp(403, "admin role required") }
+      nid = path.slice(14, path.size - 7)
+      if nid.contains("/") { return err_resp(400, "invalid node id") }
+      return self.handle_update_node_cordon(cdb, sess, nid, body)
+    }
     if path == "/api/v1/nodes" {
       if method == "GET" { return self.handle_list_nodes(cdb, sess) }
       if method == "POST" {
@@ -370,6 +380,51 @@ pub class ControlApi {
       sid = path.slice(17, path.size)
       if !sid.contains("/") && sid.size > 0 {
         return self.handle_delete_service(cdb, sess, sid)
+      }
+    }
+
+    // Regions / Clusters
+    if path == "/api/v1/clusters" {
+      if method == "GET" {
+        inc_all = is_admin(sess) && query_has_flag(req.query(), "all")
+        return self.handle_list_clusters(cdb, !inc_all)
+      }
+      if method == "POST" {
+        if !is_admin(sess) { return err_resp(403, "admin role required") }
+        return self.handle_create_cluster(cdb, sess, body)
+      }
+    }
+    if path.starts_with("/api/v1/clusters/") && method == "DELETE" {
+      cid = path.slice(17, path.size)
+      if !cid.contains("/") && cid.size > 0 {
+        if !is_admin(sess) { return err_resp(403, "admin role required") }
+        return self.handle_delete_cluster(cdb, sess, cid)
+      }
+    }
+
+    // Pre-Configured Server Plans & Flexible Pricing (SSD / HDD tiers)
+    if path == "/api/v1/plans" {
+      if method == "GET" {
+        inc_all = is_admin(sess) && query_has_flag(req.query(), "all")
+        return self.handle_list_plans(cdb, sess, !inc_all)
+      }
+      if method == "POST" {
+        if !is_admin(sess) { return err_resp(403, "admin role required") }
+        return self.handle_create_plan(cdb, sess, body)
+      }
+    }
+    if path.starts_with("/api/v1/plans/") && method == "DELETE" {
+      plid = path.slice(14, path.size)
+      if !plid.contains("/") && plid.size > 0 {
+        if !is_admin(sess) { return err_resp(403, "admin role required") }
+        return self.handle_delete_plan(cdb, sess, plid)
+      }
+    }
+    if path == "/api/v1/pricing/flexible" {
+      if method == "GET" { return self.handle_get_flexible_pricing(cdb) }
+      if method == "PUT" {
+        if !is_admin(sess) { return err_resp(403, "admin role required") }
+        return self.handle_set_flexible_pricing(cdb, sess, body)
       }
     }
 
@@ -726,6 +781,14 @@ pub class ControlApi {
       b.set("container_subnet", n.container_subnet)
       b.set("status", n.status)
       b.set("lxcfs_healthy", n.lxcfs_healthy)
+      switch cdb.get_node_cluster_and_cordon(n.id) {
+        case meta: Array(String) {
+          b.set("cluster_id", meta[0])
+          b.set("cordoned", meta[1] == "1")
+          b.set("storage_tiers", meta[2])
+        }
+        case ControlError { }
+      }
       switch cdb.get_node_cpu_capacity(n.id) {
         case cap: NodeCpuCapacity {
           b.set("total_cores", cap.total_cores)
@@ -794,6 +857,7 @@ pub class ControlApi {
         case err: ControlError { return err_resp(500, err.message()) }
       }
     }
+    admin = is_admin(sess)
     parts: Array(String) = []
     for c in cts {
       b = json.Json.object()
@@ -804,8 +868,10 @@ pub class ControlApi {
       b.set("template", c.template)
       b.set("distro_release", c.distro_release)
       b.set("vcpus", c.vcpus)
-      b.set("millicores", c.millicores)
-      b.set("shared_cpu", c.shared_cpu)
+      if admin {
+        b.set("millicores", c.millicores)
+        b.set("shared_cpu", c.shared_cpu)
+      }
       b.set("ram_mb", c.ram_mb)
       b.set("disk_gb", c.disk_gb)
       b.set("primary_ip", c.primary_ip)
@@ -832,15 +898,6 @@ pub class ControlApi {
       return err_resp(403, "access denied to project '${project_id}'")
     }
 
-    node_id = doc.str("node_id") ?? ""
-    node = switch cdb.get_node(node_id) {
-      case n: NodeRow { n }
-      case nil { return err_resp(404, "node '${node_id}' not found") }
-      case err: ControlError { return err_resp(500, err.message()) }
-    }
-    if node.status == "revoked" || is_node_revoked(cdb, node.id) {
-      return err_resp(403, "node '${node.name}' certificate has been revoked")
-    }
     name = (doc.str("name") ?? "").strip()
     if !is_valid_agent_segment(name) {
       return err_resp(400, "invalid container name: '${name}'")
@@ -856,13 +913,69 @@ pub class ControlApi {
     if rel.size > 0 && !is_valid_agent_segment(rel) {
       return err_resp(400, "invalid container distro_release: '${rel}'")
     }
+
+    plan_id = (doc.str("plan_id") ?? "").strip()
     vcpus = doc.int("vcpus") ?? 1
     millicores = doc.int("millicores") ?? (vcpus * 1000)
     shared = doc.bool("shared_cpu") ?? false
     ram_mb = doc.int("ram_mb") ?? 512
     disk_gb = doc.int("disk_gb") ?? 10
+    storage_tier = (doc.str("storage_tier") ?? "ssd").strip().to_lower()
+    if plan_id.size > 0 {
+      pln = switch cdb.get_server_plan(plan_id) {
+        case p: ServerPlanRow { p }
+        case nil { return err_resp(404, "server plan '${plan_id}' not found") }
+        case err: ControlError { return err_resp(500, err.message()) }
+      }
+      if !pln.enabled {
+        return err_resp(400, "server plan '${pln.name}' is disabled")
+      }
+      vcpus = pln.vcpus
+      shared = pln.cpu_share_pct < 100
+      millicores = if shared { vcpus * pln.cpu_share_pct * 10 } else { vcpus * 1000 }
+      ram_mb = pln.ram_mb
+      disk_gb = pln.disk_gb
+      storage_tier = pln.storage_tier
+    } else if !is_admin(sess) {
+      // Flexible mode for regular users is strictly 100% exclusive CPU.
+      shared = false
+      millicores = vcpus * 1000
+    }
+    if storage_tier != "ssd" && storage_tier != "hdd" {
+      return err_resp(400, "storage_tier must be 'ssd' or 'hdd'")
+    }
     if vcpus < 1 || vcpus > 256 || millicores < 100 || millicores > (vcpus * 1000) || ram_mb < 64 || ram_mb > 1048576 || disk_gb < 1 || disk_gb > 1048576 {
       return err_resp(400, "invalid container resources (require vcpus 1..256, millicores 100..vcpus*1000, ram_mb 64..1048576, disk_gb 1..1048576)")
+    }
+
+    node_id = (doc.str("node_id") ?? "").strip()
+    cluster_id = (doc.str("cluster_id") ?? "").strip()
+    if node_id.size == 0 {
+      // Automatic placement inside the requested region/cluster (or default cluster).
+      cands = self.build_scheduler_candidates(cdb, cluster_id)
+      picked = switch select_placement_nodes(cands, 1, vcpus, millicores, shared, ram_mb, disk_gb, storage_tier) {
+        case ids: Array(String) { ids }
+        case err: ControlError { return err_resp(409, err.message()) }
+      }
+      node_id = picked[0]
+    }
+    node = switch cdb.get_node(node_id) {
+      case n: NodeRow { n }
+      case nil { return err_resp(404, "node '${node_id}' not found") }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    if node.status == "revoked" || is_node_revoked(cdb, node.id) {
+      return err_resp(403, "node '${node.name}' certificate has been revoked")
+    }
+    node_meta = switch cdb.get_node_cluster_and_cordon(node.id) {
+      case m: Array(String) { m }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    if node_meta[1] == "1" {
+      return err_resp(409, "node '${node.name}' is cordoned for maintenance")
+    }
+    if cluster_id.size > 0 && node_meta[0] != cluster_id {
+      return err_resp(400, "node '${node.name}' does not belong to region '${cluster_id}'")
     }
     ip = (doc.str("primary_ip") ?? "").strip()
     if ip.size > 0 {
@@ -882,7 +995,7 @@ pub class ControlApi {
 
     init_state = if node.agent_url.size > 0 { "CREATING" } else { "STOPPED" }
     cid = switch cdb.record_container(
-      project_id, node.id, name, template, rel, vcpus, millicores, shared, ram_mb, disk_gb, ip, init_state
+      project_id, node.id, name, template, rel, vcpus, millicores, shared, ram_mb, disk_gb, ip, init_state, storage_tier, plan_id
     ) {
       case id: String { id }
       case err: ControlError { return err_resp(409, err.message()) }
@@ -1687,6 +1800,245 @@ pub class ControlApi {
     ok_json("[${parts.join(",")}]")
   }
 
+  // --- Regions / Clusters, Placement, Server Plans, & Flexible Pricing ---
+
+  fn build_scheduler_candidates(cdb: ControlDb, cluster_id: String): Array(SchedulerNode) {
+    enabled_cls = Hash(String, Bool).new()
+    switch cdb.list_clusters(true) {
+      case cs: Array(ClusterRow) {
+        for c in cs { enabled_cls[c.id] = true }
+      }
+      case ControlError { return [] }
+    }
+    tels = switch cdb.list_node_telemetry() {
+      case xs: Array(NodeTelemetryRow) { xs }
+      case ControlError {
+        empty: Array(NodeTelemetryRow) = []
+        empty
+      }
+    }
+    out: Array(SchedulerNode) = []
+    for t in tels {
+      meta = switch cdb.get_node_cluster_and_cordon(t.node_id) {
+        case m: Array(String) { m }
+        case ControlError { continue }
+      }
+      if !enabled_cls.has(meta[0]) { continue }
+      if cluster_id.size > 0 && meta[0] != cluster_id { continue }
+      cap = switch cdb.get_node_cpu_capacity(t.node_id) {
+        case c: NodeCpuCapacity { c }
+        case ControlError {
+          NodeCpuCapacity { total_cores: 0, exclusive_cores: 0, shared_millicores: 0, shared_physical_cores: 0, available_exclusive_cores: 0, available_shared_millicores: 0 }
+        }
+      }
+      out.push(SchedulerNode {
+        node_id: t.node_id,
+        node_name: t.name,
+        cluster_id: meta[0],
+        status: t.status,
+        cordoned: meta[1] == "1",
+        lxcfs_healthy: t.lxcfs_healthy,
+        thinpool_alert: t.thinpool_alert,
+        storage_tiers: meta[2],
+        total_cores: cap.total_cores,
+        available_exclusive_cores: cap.available_exclusive_cores,
+        available_shared_millicores: cap.available_shared_millicores,
+        total_ram_mb: t.total_ram_mb,
+        used_ram_mb: t.used_ram_mb,
+        total_storage_gb: t.total_storage_gb,
+        used_storage_gb: t.used_storage_gb,
+        hdd_total_gb: meta[3].to_i() ?? 0,
+        hdd_used_gb: meta[4].to_i() ?? 0
+      })
+    }
+    out
+  }
+
+  fn handle_list_clusters(cdb: ControlDb, only_enabled: Bool): http.Response {
+    cs = switch cdb.list_clusters(only_enabled) {
+      case xs: Array(ClusterRow) { xs }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    parts: Array(String) = []
+    for c in cs {
+      b = json.Json.object()
+      b.set("id", c.id)
+      b.set("code", c.code)
+      b.set("display_name", c.display_name)
+      b.set("country", c.country)
+      b.set("city", c.city)
+      b.set("wg_cidr", c.wg_cidr)
+      b.set("container_cidr", c.container_cidr)
+      b.set("enabled", c.enabled)
+      parts.push(b.end().to_s())
+    }
+    ok_json("[${parts.join(",")}]")
+  }
+
+  fn handle_create_cluster(cdb: ControlDb, sess: SessionRow, body: String): http.Response {
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return err_resp(400, "invalid JSON: ${err.message}") }
+    }
+    code = (doc.str("code") ?? "").strip().to_lower()
+    dn = (doc.str("display_name") ?? "").strip()
+    country = (doc.str("country") ?? "").strip()
+    city = (doc.str("city") ?? "").strip()
+    wg_cidr = (doc.str("wg_cidr") ?? "100.64.0.0/16").strip()
+    ct_cidr = (doc.str("container_cidr") ?? "10.100.0.0/16").strip()
+    if !is_valid_lan_group(code) || code.size == 0 || dn.size == 0 || dn.size > 64 {
+      return err_resp(400, "valid region code (e.g. hil2) and display_name are required")
+    }
+    if !is_valid_ipv4_cidr(wg_cidr) || !is_valid_ipv4_cidr(ct_cidr) {
+      return err_resp(400, "wg_cidr and container_cidr must be valid IPv4 CIDRs")
+    }
+    c = switch cdb.create_cluster(code, dn, country, city, wg_cidr, ct_cidr) {
+      case row: ClusterRow { row }
+      case err: ControlError { return err_resp(400, err.message()) }
+    }
+    _ = cdb.record_audit(sess.user_id, "cluster.create", "${c.code}:${c.display_name}")
+    b = json.Json.object()
+    b.set("id", c.id)
+    b.set("code", c.code)
+    b.set("display_name", c.display_name)
+    http.Response.json(b.end().to_s(), 201).header("Cache-Control", "no-store")
+  }
+
+  fn handle_delete_cluster(cdb: ControlDb, sess: SessionRow, cid: String): http.Response {
+    ok = switch cdb.delete_cluster(cid) {
+      case b: Bool { b }
+      case err: ControlError { return err_resp(409, err.message()) }
+    }
+    if !ok { return err_resp(404, "region/cluster not found") }
+    _ = cdb.record_audit(sess.user_id, "cluster.delete", cid)
+    ok_json("{\"deleted\":true}")
+  }
+
+  fn handle_update_node_cordon(cdb: ControlDb, sess: SessionRow, node_id: String, body: String): http.Response {
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return err_resp(400, "invalid JSON: ${err.message}") }
+    }
+    cordoned = doc.bool("cordoned") ?? false
+    cid = (doc.str("cluster_id") ?? "").strip()
+    tiers = (doc.str("storage_tiers") ?? "").strip().to_lower()
+    if tiers.size > 0 && tiers != "ssd" && tiers != "hdd" && tiers != "ssd,hdd" && tiers != "hdd,ssd" {
+      return err_resp(400, "storage_tiers must be 'ssd', 'hdd', or 'ssd,hdd'")
+    }
+    ok = switch cdb.update_node_admin_attrs(node_id, cid, cordoned, tiers) {
+      case b: Bool { b }
+      case err: ControlError { return err_resp(400, err.message()) }
+    }
+    if !ok { return err_resp(404, "node not found") }
+    _ = cdb.record_audit(sess.user_id, "node.cordon", "${node_id}:cordoned=${cordoned}:cluster=${cid}")
+    ok_json("{\"ok\":true}")
+  }
+
+  fn handle_list_plans(cdb: ControlDb, sess: SessionRow, only_enabled: Bool): http.Response {
+    pls = switch cdb.list_server_plans(only_enabled) {
+      case xs: Array(ServerPlanRow) { xs }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    admin = is_admin(sess)
+    parts: Array(String) = []
+    for p in pls {
+      b = json.Json.object()
+      b.set("id", p.id)
+      b.set("name", p.name)
+      b.set("storage_tier", p.storage_tier)
+      b.set("vcpus", p.vcpus)
+      if admin {
+        // Internal CPU share percentage is visible only to platform admins, never tenants.
+        b.set("cpu_share_pct", p.cpu_share_pct)
+      }
+      b.set("ram_mb", p.ram_mb)
+      b.set("disk_gb", p.disk_gb)
+      b.set("price_cents_mo", p.price_cents_mo)
+      b.set("enabled", p.enabled)
+      parts.push(b.end().to_s())
+    }
+    ok_json("[${parts.join(",")}]")
+  }
+
+  fn handle_create_plan(cdb: ControlDb, sess: SessionRow, body: String): http.Response {
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return err_resp(400, "invalid JSON: ${err.message}") }
+    }
+    name = (doc.str("name") ?? "").strip()
+    tier = (doc.str("storage_tier") ?? "ssd").strip().to_lower()
+    vcpus = doc.int("vcpus") ?? 1
+    share_pct = doc.int("cpu_share_pct") ?? 25
+    ram_mb = doc.int("ram_mb") ?? 2048
+    disk_gb = doc.int("disk_gb") ?? 50
+    price = doc.int("price_cents_mo") ?? 1000
+    if !is_valid_display_identifier(name) {
+      return err_resp(400, "invalid plan name '${name}'")
+    }
+    if tier != "ssd" && tier != "hdd" {
+      return err_resp(400, "storage_tier must be 'ssd' or 'hdd'")
+    }
+    if share_pct != 25 && share_pct != 50 && share_pct != 100 {
+      return err_resp(400, "cpu_share_pct must be 25, 50, or 100")
+    }
+    if vcpus < 1 || vcpus > 256 || ram_mb < 64 || ram_mb > 1048576 || disk_gb < 1 || disk_gb > 1048576 || price < 0 {
+      return err_resp(400, "invalid plan resource or price bounds")
+    }
+    p = switch cdb.create_server_plan(name, tier, vcpus, share_pct, ram_mb, disk_gb, price, true) {
+      case row: ServerPlanRow { row }
+      case err: ControlError { return err_resp(400, err.message()) }
+    }
+    _ = cdb.record_audit(sess.user_id, "plan.create", "${p.name}:${p.storage_tier}:${p.price_cents_mo}")
+    b = json.Json.object()
+    b.set("id", p.id)
+    b.set("name", p.name)
+    b.set("storage_tier", p.storage_tier)
+    http.Response.json(b.end().to_s(), 201).header("Cache-Control", "no-store")
+  }
+
+  fn handle_delete_plan(cdb: ControlDb, sess: SessionRow, plid: String): http.Response {
+    ok = switch cdb.delete_server_plan(plid) {
+      case b: Bool { b }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    if !ok { return err_resp(404, "plan not found") }
+    _ = cdb.record_audit(sess.user_id, "plan.delete", plid)
+    ok_json("{\"deleted\":true}")
+  }
+
+  fn handle_get_flexible_pricing(cdb: ControlDb): http.Response {
+    fp = switch cdb.get_flexible_pricing() {
+      case p: FlexiblePricing { p }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    b = json.Json.object()
+    b.set("cpu_cents_mo", fp.cpu_cents_mo)
+    b.set("ram_gb_cents_mo", fp.ram_gb_cents_mo)
+    b.set("ssd_gb_cents_mo", fp.ssd_gb_cents_mo)
+    b.set("hdd_gb_cents_mo", fp.hdd_gb_cents_mo)
+    ok_json(b.end().to_s())
+  }
+
+  fn handle_set_flexible_pricing(cdb: ControlDb, sess: SessionRow, body: String): http.Response {
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return err_resp(400, "invalid JSON: ${err.message}") }
+    }
+    cpu = doc.int("cpu_cents_mo") ?? 800
+    ram = doc.int("ram_gb_cents_mo") ?? 400
+    ssd = doc.int("ssd_gb_cents_mo") ?? 20
+    hdd = doc.int("hdd_gb_cents_mo") ?? 5
+    if cpu < 0 || ram < 0 || ssd < 0 || hdd < 0 {
+      return err_resp(400, "pricing values must be >= 0")
+    }
+    switch cdb.set_flexible_pricing(FlexiblePricing { cpu_cents_mo: cpu, ram_gb_cents_mo: ram, ssd_gb_cents_mo: ssd, hdd_gb_cents_mo: hdd }) {
+      case err: ControlError { return err_resp(500, err.message()) }
+      else { }
+    }
+    _ = cdb.record_audit(sess.user_id, "pricing.flexible_update", "cpu=${cpu},ram=${ram},ssd=${ssd},hdd=${hdd}")
+    ok_json("{\"ok\":true}")
+  }
+
   // --- Container Templates ---
 
   fn handle_list_templates(cdb: ControlDb, only_enabled: Bool): http.Response {
@@ -2174,7 +2526,8 @@ pub class ControlApi {
     vcpus = doc.int("vcpus") ?? 0
     ram_mb = doc.int("ram_mb") ?? 0
     disk_gb = doc.int("disk_gb") ?? 0
-    plan = switch plan_builtin_recipe(rid, sn, topo, nc, vcpus, ram_mb, disk_gb) {
+    cnodes = doc.int("cluster_nodes") ?? 0
+    plan = switch plan_builtin_recipe(rid, sn, topo, nc, vcpus, ram_mb, disk_gb, cnodes) {
       case p: RecipePlan { p }
       case err: ControlError { return err_resp(400, err.message()) }
     }
@@ -2241,7 +2594,8 @@ pub class ControlApi {
       vcpus = doc.int("vcpus") ?? 0
       ram_mb = doc.int("ram_mb") ?? 0
       disk_gb = doc.int("disk_gb") ?? 0
-      switch plan_builtin_recipe(rid, sn, topo, nc, vcpus, ram_mb, disk_gb) {
+      cnodes = doc.int("cluster_nodes") ?? 0
+      switch plan_builtin_recipe(rid, sn, topo, nc, vcpus, ram_mb, disk_gb, cnodes) {
         case p: RecipePlan { p }
         case err: ControlError { return err_resp(400, err.message()) }
       }

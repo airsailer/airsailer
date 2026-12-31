@@ -239,7 +239,8 @@ pub fn plan_builtin_recipe(
   node_count: Int = 1,
   vcpus: Int = 0,
   ram_mb: Int = 0,
-  disk_gb: Int = 0
+  disk_gb: Int = 0,
+  cluster_nodes: Int = 0
 ): RecipePlan | ControlError {
   sn = service_name.strip()
   if !is_valid_agent_segment(sn) {
@@ -252,6 +253,9 @@ pub fn plan_builtin_recipe(
   topo = if topology.strip().size > 0 { topology.strip() } else { "single" }
   if !entry.topologies.has(topo) {
     return ControlError.new_err("recipe '${recipe_id}' does not support topology '${topo}'")
+  }
+  if cluster_nodes < 0 {
+    return ControlError.new_err("cluster_nodes must not be negative")
   }
   nc = if node_count > 0 { node_count } else { 1 }
   eff_cpu = if vcpus > 0 { vcpus } else { entry.default_vcpus }
@@ -274,13 +278,20 @@ pub fn plan_builtin_recipe(
 
   if recipe_id == "mongodb" {
     if topo == "cluster" {
-      // Canonical MongoDB production topology: 3-node PSS Replica Set (Primary + Secondary + Secondary)
+      // Canonical MongoDB production topology: odd-numbered PSS Replica Set (3 or 5 nodes)
       // with 1024-bit shared keyfile (0400), SCRAM-SHA-256 auth, and majority write concern.
+      n_mongo = if cluster_nodes > 0 { cluster_nodes } else { 3 }
+      if n_mongo != 3 && n_mongo != 5 {
+        return ControlError.new_err("MongoDB Replica Set cluster requires 3 or 5 nodes (got ${n_mongo})")
+      }
       rs_name = "rs_${sn}"
-      for i in 0..3 {
+      members_arr: Array(String) = []
+      hosts_arr: Array(String) = []
+      for i in 0..n_mongo {
         role = if i == 0 { "primary" } else { "secondary" }
+        cname = "${sn}-mongo-${i + 1}"
         cts.push(PlannedContainer {
-          name: "${sn}-mongo-${i + 1}",
+          name: cname,
           role: role,
           node_index: i % nc,
           vcpus: eff_cpu,
@@ -288,14 +299,16 @@ pub fn plan_builtin_recipe(
           disk_gb: eff_disk,
           port: 27017
         })
+        members_arr.push("{_id:${i},host:\"${cname}:27017\"}")
+        hosts_arr.push("${cname}:27017")
       }
       append_composite(rules, composite_base_apt("mongodb-org"))
       rules.push(AtomicRule { kind: "write_file", target: "all", detail: "write 0400 replica set keyfile", command: "/etc/mongod-keyfile" })
       rules.push(AtomicRule { kind: "write_file", target: "all", detail: "configure mongod.conf (replSetName=${rs_name}, bindIp=0.0.0.0, authorization=enabled)", command: "/etc/mongod.conf" })
       rules.push(AtomicRule { kind: "systemd_enable", target: "all", detail: "enable and start mongod", command: "systemctl enable --now mongod" })
-      rules.push(AtomicRule { kind: "exec_cmd", target: "primary", detail: "initiate 3-node PSS replica set ${rs_name} with majority write concern", command: "mongosh --eval 'rs.initiate({_id:\"${rs_name}\",members:[{_id:0,host:\"${sn}-mongo-1:27017\"},{_id:1,host:\"${sn}-mongo-2:27017\"},{_id:2,host:\"${sn}-mongo-3:27017\"}]})'" })
+      rules.push(AtomicRule { kind: "exec_cmd", target: "primary", detail: "initiate ${n_mongo}-node PSS replica set ${rs_name} with majority write concern", command: "mongosh --eval 'rs.initiate({_id:\"${rs_name}\",members:[${members_arr.join(",")}]})'" })
       proxies.push(PlannedProxy { name: "${sn}-mongo", kind: "tcp", visibility: "private", listen_port: 27017, target_port: 27017 })
-      conn = "mongodb://${sn}-mongo-1:27017,${sn}-mongo-2:27017,${sn}-mongo-3:27017/?replicaSet=${rs_name}&w=majority"
+      conn = "mongodb://${hosts_arr.join(",")}/?replicaSet=${rs_name}&w=majority"
     } else {
       cts.push(PlannedContainer { name: "${sn}-mongo-1", role: "primary", node_index: 0, vcpus: eff_cpu, ram_mb: eff_ram, disk_gb: eff_disk, port: 27017 })
       append_composite(rules, composite_base_apt("mongodb-org"))
@@ -306,8 +319,12 @@ pub fn plan_builtin_recipe(
     }
   } else if recipe_id == "valkey" {
     if topo == "cluster" {
-      // Standard Valkey Cluster: 3 primaries + 3 replicas (6 nodes) with cluster bus 16379.
-      for i in 0..6 {
+      // Standard Valkey Cluster: 6 nodes (3P/3R) or 9 nodes (3P/6R) with cluster bus 16379.
+      n_vk = if cluster_nodes > 0 { cluster_nodes } else { 6 }
+      if n_vk != 6 && n_vk != 9 {
+        return ControlError.new_err("Valkey cluster requires 6 (3P/3R) or 9 (3P/6R) nodes (got ${n_vk})")
+      }
+      for i in 0..n_vk {
         role = if i < 3 { "primary" } else { "replica" }
         cts.push(PlannedContainer {
           name: "${sn}-valkey-${i + 1}",
@@ -319,12 +336,13 @@ pub fn plan_builtin_recipe(
           port: 6379
         })
       }
+      repl_per_p = (n_vk - 3) / 3
       append_composite(rules, composite_base_apt("valkey"))
       rules.push(AtomicRule { kind: "write_file", target: "all", detail: "configure valkey.conf (cluster-enabled yes, appendonly yes, requirepass)", command: "/etc/valkey/valkey.conf" })
       rules.push(AtomicRule { kind: "systemd_enable", target: "all", detail: "enable and start valkey-server", command: "systemctl enable --now valkey-server" })
-      rules.push(AtomicRule { kind: "exec_cmd", target: "primary", detail: "bootstrap 3-primary / 3-replica Valkey cluster", command: "valkey-cli --cluster create --cluster-replicas 1 --cluster-yes" })
+      rules.push(AtomicRule { kind: "exec_cmd", target: "primary", detail: "bootstrap 3-primary / ${n_vk - 3}-replica Valkey cluster", command: "valkey-cli --cluster create --cluster-replicas ${repl_per_p} --cluster-yes" })
       proxies.push(PlannedProxy { name: "${sn}-valkey", kind: "tcp", visibility: "private", listen_port: 6379, target_port: 6379 })
-      conn = "valkey://${sn}-valkey-1:6379,${sn}-valkey-2:6379,${sn}-valkey-3:6379 (cluster 3P/3R)"
+      conn = "valkey://${sn}-valkey-1:6379,${sn}-valkey-2:6379,${sn}-valkey-3:6379 (cluster 3P/${n_vk - 3}R)"
     } else {
       cts.push(PlannedContainer { name: "${sn}-valkey-1", role: "primary", node_index: 0, vcpus: eff_cpu, ram_mb: eff_ram, disk_gb: eff_disk, port: 6379 })
       append_composite(rules, composite_base_apt("valkey"))
@@ -335,8 +353,12 @@ pub fn plan_builtin_recipe(
     }
   } else if recipe_id == "garnet" {
     if topo == "cluster" {
-      // Microsoft Garnet Cluster: 3 primaries + 3 replicas (6 nodes) with --cluster and slot sharding.
-      for i in 0..6 {
+      // Microsoft Garnet Cluster: 6 nodes (3P/3R) or 9 nodes (3P/6R) with --cluster and slot sharding.
+      n_gn = if cluster_nodes > 0 { cluster_nodes } else { 6 }
+      if n_gn != 6 && n_gn != 9 {
+        return ControlError.new_err("Garnet cluster requires 6 (3P/3R) or 9 (3P/6R) nodes (got ${n_gn})")
+      }
+      for i in 0..n_gn {
         role = if i < 3 { "primary" } else { "replica" }
         cts.push(PlannedContainer {
           name: "${sn}-garnet-${i + 1}",
@@ -348,12 +370,13 @@ pub fn plan_builtin_recipe(
           port: 6379
         })
       }
+      repl_per_p = (n_gn - 3) / 3
       append_composite(rules, composite_base_apt("ca-certificates curl libicu-dev"))
       rules.push(AtomicRule { kind: "write_file", target: "all", detail: "configure garnet.conf (--cluster, --auth Password, --checkpointdir /var/lib/garnet)", command: "/etc/garnet/garnet.conf" })
       rules.push(AtomicRule { kind: "systemd_enable", target: "all", detail: "enable and start garnet.service", command: "systemctl enable --now garnet" })
-      rules.push(AtomicRule { kind: "exec_cmd", target: "primary", detail: "assign 16384 hash slots across 3 Garnet primaries and attach 3 replicas", command: "garnet-cluster-init --primaries 3 --replicas 1" })
+      rules.push(AtomicRule { kind: "exec_cmd", target: "primary", detail: "assign 16384 hash slots across 3 Garnet primaries and attach ${n_gn - 3} replicas", command: "garnet-cluster-init --primaries 3 --replicas ${repl_per_p}" })
       proxies.push(PlannedProxy { name: "${sn}-garnet", kind: "tcp", visibility: "private", listen_port: 6379, target_port: 6379 })
-      conn = "redis://${sn}-garnet-1:6379,${sn}-garnet-2:6379,${sn}-garnet-3:6379 (Garnet cluster 3P/3R)"
+      conn = "redis://${sn}-garnet-1:6379,${sn}-garnet-2:6379,${sn}-garnet-3:6379 (Garnet cluster 3P/${n_gn - 3}R)"
     } else {
       cts.push(PlannedContainer { name: "${sn}-garnet-1", role: "primary", node_index: 0, vcpus: eff_cpu, ram_mb: eff_ram, disk_gb: eff_disk, port: 6379 })
       append_composite(rules, composite_base_apt("ca-certificates curl libicu-dev"))
@@ -363,7 +386,15 @@ pub fn plan_builtin_recipe(
       conn = "redis://${sn}-garnet-1:6379 (Garnet standalone)"
     }
   } else if recipe_id == "garage" {
-    n_inst = if topo == "cluster" { 3 } else { 1 }
+    n_inst = if topo == "cluster" {
+      ng = if cluster_nodes > 0 { cluster_nodes } else { 3 }
+      if ng != 3 && ng != 5 {
+        return ControlError.new_err("Garage S3 cluster requires 3 or 5 nodes (got ${ng})")
+      }
+      ng
+    } else {
+      1
+    }
     for i in 0..n_inst {
       cts.push(PlannedContainer {
         name: "${sn}-garage-${i + 1}",
@@ -375,13 +406,21 @@ pub fn plan_builtin_recipe(
         port: 3900
       })
     }
-    rules.push(AtomicRule { kind: "write_file", target: "all", detail: "configure garage.toml (rpc_secret, replication_factor=${if n_inst == 3 { 3 } else { 1 }})", command: "/etc/garage.toml" })
+    rules.push(AtomicRule { kind: "write_file", target: "all", detail: "configure garage.toml (rpc_secret, replication_factor=${if n_inst >= 3 { 3 } else { 1 }})", command: "/etc/garage.toml" })
     rules.push(AtomicRule { kind: "systemd_enable", target: "all", detail: "enable and start garage", command: "systemctl enable --now garage" })
     rules.push(AtomicRule { kind: "exec_cmd", target: "primary", detail: "assign and apply Garage S3 cluster layout", command: "garage layout apply --version 1" })
     proxies.push(PlannedProxy { name: "${sn}-s3", kind: "http", visibility: "public", listen_port: 80, target_port: 3900 })
     conn = "s3://${sn}-garage-1:3900 (Garage ${topo})"
   } else if recipe_id == "postgresql" {
-    n_inst = if topo == "cluster" { 2 } else { 1 }
+    n_inst = if topo == "cluster" {
+      np = if cluster_nodes > 0 { cluster_nodes } else { 2 }
+      if np != 2 && np != 3 {
+        return ControlError.new_err("PostgreSQL cluster requires 2 or 3 nodes (got ${np})")
+      }
+      np
+    } else {
+      1
+    }
     for i in 0..n_inst {
       cts.push(PlannedContainer {
         name: "${sn}-pg-${i + 1}",
@@ -399,7 +438,24 @@ pub fn plan_builtin_recipe(
     conn = "postgresql://${sn}-pg-1:5432/${sn}"
   } else {
     // Generic single/cluster service plan (mariadb, nats, lavinmq, app-avant, app-nodejs, app-laravel)
-    n_inst = if topo == "cluster" { if recipe_id == "nats" { 3 } else { 2 } } else { 1 }
+    n_inst = if topo == "cluster" {
+      if recipe_id == "nats" {
+        nn = if cluster_nodes > 0 { cluster_nodes } else { 3 }
+        if nn != 3 && nn != 5 {
+          return ControlError.new_err("NATS cluster requires odd quorum size 3 or 5 (got ${nn})")
+        }
+        nn
+      } else if cluster_nodes > 0 {
+        if cluster_nodes < 2 || cluster_nodes > 9 {
+          return ControlError.new_err("cluster_nodes must be between 2 and 9")
+        }
+        cluster_nodes
+      } else {
+        2
+      }
+    } else {
+      1
+    }
     for i in 0..n_inst {
       cts.push(PlannedContainer {
         name: "${sn}-${i + 1}",
