@@ -42,13 +42,17 @@ import control.db {
   NodeRow,
   NodeTelemetryRow,
   NodeTopologyRow,
+  NotificationRow,
   OrgMemberRow,
   OrganizationRow,
   ProjectRow,
   ProxyRow,
+  ServerMonitorRow,
   ServerPlanRow,
   ServiceRow,
   SessionRow,
+  SupportMessageRow,
+  SupportTicketRow,
   UserRow
 }
 import control.scheduler { SchedulerNode, select_placement_nodes }
@@ -201,6 +205,12 @@ pub class ControlApi {
     if method == "POST" && path == "/api/v1/auth/login" {
       return self.handle_login(cdb, body)
     }
+    if method == "POST" && path == "/api/v1/auth/password-reset/request" {
+      return self.handle_password_reset_request(cdb, body)
+    }
+    if method == "POST" && path == "/api/v1/auth/password-reset/confirm" {
+      return self.handle_password_reset_confirm(cdb, body)
+    }
 
     raw_token = extract_bearer(req)
     sess = switch cdb.get_session(raw_token) {
@@ -347,6 +357,65 @@ pub class ControlApi {
       pid = path.slice(17, path.size - 8)
       if !pid.contains("/") {
         return self.handle_add_project_member(cdb, sess, pid, body)
+      }
+    }
+
+    // Notifications
+    if path == "/api/v1/notifications" && method == "GET" {
+      return self.handle_list_notifications(cdb, sess)
+    }
+    if path == "/api/v1/notifications/read-all" && method == "POST" {
+      return self.handle_mark_notification_read(cdb, sess, "")
+    }
+    if path.starts_with("/api/v1/notifications/") && path.ends_with("/read") && method == "POST" && path.size > 27 {
+      nid = path.slice(22, path.size - 5)
+      if !nid.contains("/") {
+        return self.handle_mark_notification_read(cdb, sess, nid)
+      }
+    }
+
+    // Admin SMTP, Support Toggle, & Staff Permissions
+    if path == "/api/v1/admin/smtp" {
+      if !is_admin(sess) { return err_resp(403, "admin role required") }
+      if method == "GET" { return self.handle_get_smtp(cdb) }
+      if method == "PUT" { return self.handle_update_smtp(cdb, sess, body) }
+    }
+    if path == "/api/v1/admin/support-service" && method == "PUT" {
+      if !is_admin(sess) { return err_resp(403, "admin role required") }
+      return self.handle_update_support_service(cdb, sess, body)
+    }
+    if path.starts_with("/api/v1/admin/staff/") && path.ends_with("/permissions") && path.size > 32 {
+      if !is_admin(sess) { return err_resp(403, "admin role required") }
+      uid = path.slice(20, path.size - 12)
+      if !uid.contains("/") {
+        if method == "GET" { return self.handle_get_staff_perms(cdb, uid) }
+        if method == "PUT" { return self.handle_set_staff_perms(cdb, sess, uid, body) }
+      }
+    }
+
+    // Optional Support System (gated by support_enabled)
+    if path == "/api/v1/support/tickets" || path.starts_with("/api/v1/support/tickets/") {
+      sup_on = (switch cdb.get_setting("support_enabled", "0") {
+        case s: String { s }
+        case ControlError { "0" }
+      }) == "1"
+      if !sup_on && !is_admin(sess) {
+        return err_resp(403, "support service is disabled on this platform")
+      }
+    }
+    if path == "/api/v1/support/tickets" {
+      if method == "GET" { return self.handle_list_support_tickets(cdb, sess, req.query()) }
+      if method == "POST" { return self.handle_create_support_ticket(cdb, sess, body) }
+    }
+    if path.starts_with("/api/v1/support/tickets/") {
+      rest = path.slice(24, path.size)
+      parts = rest.split("/")
+      if parts.size == 2 && parts[1] == "messages" {
+        if method == "GET" { return self.handle_list_support_messages(cdb, sess, parts[0]) }
+        if method == "POST" { return self.handle_add_support_message(cdb, sess, parts[0], body) }
+      }
+      if parts.size == 2 && parts[1] == "action" && method == "POST" {
+        return self.handle_support_ticket_action(cdb, sess, parts[0], body)
       }
     }
 
@@ -502,6 +571,10 @@ pub class ControlApi {
       parts = rest.split("/")
       if parts.size == 1 && method == "DELETE" {
         return self.handle_delete_container(cdb, sess, parts[0])
+      }
+      if parts.size == 2 && parts[1] == "monitor" {
+        if method == "GET" { return self.handle_get_server_monitor(cdb, sess, parts[0]) }
+        if method == "PUT" { return self.handle_upsert_server_monitor(cdb, sess, parts[0], body) }
       }
       if parts.size == 2 && method == "GET" && parts[1] == "stats" {
         return self.handle_container_stats(cdb, sess, parts[0])
@@ -1117,6 +1190,8 @@ pub class ControlApi {
     }
     next_state = if action == "stop" { "STOPPED" } else { "RUNNING" }
     _ = cdb.update_container_state_if_active(ct.id, next_state)
+    // Couple manual stop/start/restart directly to the server's auto-recovery monitor.
+    _ = cdb.sync_monitor_on_lifecycle(ct.id, action)
     _ = cdb.record_audit(sess.user_id, "container.${action}", ct.name)
     b = json.Json.object()
     b.set("ok", true)
@@ -1842,6 +1917,430 @@ pub class ControlApi {
       parts.push(b.end().to_s())
     }
     ok_json("[${parts.join(",")}]")
+  }
+
+  // --- Batch D: Password Reset, Notifications, SMTP, Staff/Support, & Server Monitors ---
+
+  fn handle_password_reset_request(cdb: ControlDb, body: String): http.Response {
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return err_resp(400, "invalid JSON: ${err.message}") }
+    }
+    email = (doc.str("email") ?? "").strip()
+    if email.size == 0 || !email.contains("@") {
+      return err_resp(400, "valid email is required")
+    }
+    // Always return 200 regardless of whether the email exists (prevents account enumeration).
+    _ = cdb.create_password_reset_token(email, 30)
+    ok_json("{\"ok\":true,\"message\":\"if an account exists for that email, a password reset link has been queued\"}")
+  }
+
+  fn handle_password_reset_confirm(cdb: ControlDb, body: String): http.Response {
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return err_resp(400, "invalid JSON: ${err.message}") }
+    }
+    tok = (doc.str("token") ?? "").strip()
+    pw = doc.str("new_password") ?? ""
+    if tok.size < 16 || pw.size < 8 {
+      return err_resp(400, "valid reset token and new_password (min 8 chars) are required")
+    }
+    uid = switch cdb.consume_password_reset_token(tok, pw) {
+      case u: String { u }
+      case nil { return err_resp(400, "invalid or expired password reset token") }
+      case err: ControlError { return err_resp(400, err.message()) }
+    }
+    _ = cdb.record_audit(uid, "auth.password_reset", uid)
+    ok_json("{\"ok\":true}")
+  }
+
+  fn handle_list_notifications(cdb: ControlDb, sess: SessionRow): http.Response {
+    rows = switch cdb.list_notifications(sess.user_id, 50) {
+      case xs: Array(NotificationRow) { xs }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    parts: Array(String) = []
+    for n in rows {
+      b = json.Json.object()
+      b.set("id", n.id)
+      b.set("kind", n.kind)
+      b.set("title", n.title)
+      b.set("body", n.body)
+      b.set("read", n.read_at > 0)
+      b.set("created_at", n.created_at)
+      parts.push(b.end().to_s())
+    }
+    ok_json("[${parts.join(",")}]")
+  }
+
+  fn handle_mark_notification_read(cdb: ControlDb, sess: SessionRow, nid: String): http.Response {
+    switch cdb.mark_notification_read(sess.user_id, nid) {
+      case err: ControlError { return err_resp(500, err.message()) }
+      else { }
+    }
+    ok_json("{\"ok\":true}")
+  }
+
+  fn handle_get_smtp(cdb: ControlDb): http.Response {
+    host = switch cdb.get_setting("smtp_host", "") { case s: String { s } case ControlError { "" } }
+    port = (switch cdb.get_setting("smtp_port", "587") { case s: String { s } case ControlError { "587" } }).to_i() ?? 587
+    tls_m = switch cdb.get_setting("smtp_tls_mode", "starttls") { case s: String { s } case ControlError { "starttls" } }
+    user = switch cdb.get_setting("smtp_user", "") { case s: String { s } case ControlError { "" } }
+    from_a = switch cdb.get_setting("smtp_from", "") { case s: String { s } case ControlError { "" } }
+    has_pw = (switch cdb.get_setting("smtp_pass_enc", "") { case s: String { s } case ControlError { "" } }).size > 0
+    b = json.Json.object()
+    b.set("host", host)
+    b.set("port", port)
+    b.set("tls_mode", tls_m)
+    b.set("username", user)
+    b.set("from_email", from_a)
+    b.set("password_configured", has_pw)
+    ok_json(b.end().to_s())
+  }
+
+  fn handle_update_smtp(cdb: ControlDb, sess: SessionRow, body: String): http.Response {
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return err_resp(400, "invalid JSON: ${err.message}") }
+    }
+    host = (doc.str("host") ?? "").strip()
+    port = doc.int("port") ?? 587
+    tls_m = (doc.str("tls_mode") ?? "starttls").strip().to_lower()
+    user = (doc.str("username") ?? "").strip()
+    pw = doc.str("password") ?? ""
+    from_a = (doc.str("from_email") ?? "").strip()
+    if port < 1 || port > 65535 {
+      return err_resp(400, "SMTP port must be 1..65535")
+    }
+    if tls_m != "starttls" && tls_m != "tls" && tls_m != "none" {
+      return err_resp(400, "tls_mode must be starttls, tls, or none")
+    }
+    if host.size > 0 && (host.starts_with("*.") || (!is_valid_cert_domain(host) && !is_valid_canonical_ip(host))) {
+      return err_resp(400, "invalid SMTP host '${host}'")
+    }
+    if has_ctl_chars(user) || has_ctl_chars(from_a) {
+      return err_resp(400, "SMTP username and from_email must not contain control characters")
+    }
+    switch cdb.set_setting("smtp_host", host) { case err: ControlError { return err_resp(500, err.message()) } else { } }
+    switch cdb.set_setting("smtp_port", "${port}") { case err: ControlError { return err_resp(500, err.message()) } else { } }
+    switch cdb.set_setting("smtp_tls_mode", tls_m) { case err: ControlError { return err_resp(500, err.message()) } else { } }
+    switch cdb.set_setting("smtp_user", user) { case err: ControlError { return err_resp(500, err.message()) } else { } }
+    switch cdb.set_setting("smtp_from", from_a) { case err: ControlError { return err_resp(500, err.message()) } else { } }
+    if pw.size > 0 {
+      enc = switch encrypt_secret(self.enc_key32, pw, "smtp:password") {
+        case s: String { s }
+        case err: ControlError { return err_resp(500, err.message()) }
+      }
+      switch cdb.set_setting("smtp_pass_enc", enc) { case err: ControlError { return err_resp(500, err.message()) } else { } }
+    }
+    _ = cdb.record_audit(sess.user_id, "admin.smtp_update", "${host}:${port}:${tls_m}")
+    ok_json("{\"ok\":true}")
+  }
+
+  fn handle_update_support_service(cdb: ControlDb, sess: SessionRow, body: String): http.Response {
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return err_resp(400, "invalid JSON: ${err.message}") }
+    }
+    en = doc.bool("support_enabled") ?? false
+    switch cdb.set_setting("support_enabled", if en { "1" } else { "0" }) {
+      case err: ControlError { return err_resp(500, err.message()) }
+      else { }
+    }
+    _ = cdb.record_audit(sess.user_id, "admin.support_service_update", "enabled=${en}")
+    ok_json("{\"ok\":true}")
+  }
+
+  fn handle_get_staff_perms(cdb: ControlDb, uid: String): http.Response {
+    csv = switch cdb.get_staff_permissions(uid) {
+      case s: String { s }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    b = json.Json.object()
+    b.set("user_id", uid)
+    b.set("permissions", csv)
+    ok_json(b.end().to_s())
+  }
+
+  fn handle_set_staff_perms(cdb: ControlDb, sess: SessionRow, uid: String, body: String): http.Response {
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return err_resp(400, "invalid JSON: ${err.message}") }
+    }
+    raw = (doc.str("permissions") ?? "").strip()
+    allowed = ["customers.read", "support.read", "support.reply", "support.transfer", "support.close"]
+    clean: Array(String) = []
+    if raw.size > 0 {
+      for part in raw.split(",") {
+        p = part.strip()
+        if p.size == 0 { continue }
+        if !allowed.has(p) {
+          return err_resp(400, "unknown staff permission '${p}'")
+        }
+        if !clean.has(p) { clean.push(p) }
+      }
+    }
+    joined = clean.join(",")
+    switch cdb.set_staff_permissions(uid, joined) {
+      case err: ControlError { return err_resp(400, err.message()) }
+      else { }
+    }
+    _ = cdb.record_audit(sess.user_id, "admin.staff_perms_set", "${uid}:${joined}")
+    ok_json("{\"ok\":true,\"permissions\":\"${joined}\"}")
+  }
+
+  fn can_staff_support(cdb: ControlDb, sess: SessionRow, perm: String): Bool {
+    is_admin(sess) || cdb.user_has_staff_perm(sess.user_id, perm)
+  }
+
+  fn handle_list_support_tickets(cdb: ControlDb, sess: SessionRow, q: String?): http.Response {
+    staff_v = self.can_staff_support(cdb, sess, "support.read")
+    view = "active"
+    if raw_q = q {
+      for part in raw_q.split("&") {
+        if part.starts_with("view=") {
+          view = part.slice(5, part.size)
+        }
+      }
+    }
+    rows = switch cdb.list_support_tickets(sess.user_id, staff_v, view) {
+      case xs: Array(SupportTicketRow) { xs }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    parts: Array(String) = []
+    for t in rows {
+      b = json.Json.object()
+      b.set("id", t.id)
+      b.set("user_id", t.user_id)
+      b.set("user_email", t.user_email)
+      b.set("subject", t.subject)
+      b.set("status", t.status)
+      b.set("holder_user_id", t.holder_user_id)
+      b.set("created_at", t.created_at)
+      b.set("updated_at", t.updated_at)
+      parts.push(b.end().to_s())
+    }
+    ok_json("[${parts.join(",")}]")
+  }
+
+  fn handle_create_support_ticket(cdb: ControlDb, sess: SessionRow, body: String): http.Response {
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return err_resp(400, "invalid JSON: ${err.message}") }
+    }
+    subj = (doc.str("subject") ?? "").strip()
+    msg = (doc.str("message") ?? "").strip()
+    if subj.size == 0 || subj.size > 160 || msg.size == 0 || msg.size > 4000 {
+      return err_resp(400, "subject (1..160 chars) and message (1..4000 chars) are required")
+    }
+    t = switch cdb.create_support_ticket(sess.user_id, subj, msg) {
+      case row: SupportTicketRow { row }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    _ = cdb.record_audit(sess.user_id, "support.ticket_create", t.id)
+    b = json.Json.object()
+    b.set("id", t.id)
+    b.set("subject", t.subject)
+    b.set("status", t.status)
+    http.Response.json(b.end().to_s(), 201).header("Cache-Control", "no-store")
+  }
+
+  fn handle_list_support_messages(cdb: ControlDb, sess: SessionRow, tid: String): http.Response {
+    t = switch cdb.get_support_ticket(tid) {
+      case row: SupportTicketRow { row }
+      case nil { return err_resp(404, "support ticket not found") }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    if t.user_id != sess.user_id && !self.can_staff_support(cdb, sess, "support.read") {
+      return err_resp(403, "access denied to support ticket")
+    }
+    msgs = switch cdb.list_support_messages(tid) {
+      case xs: Array(SupportMessageRow) { xs }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    parts: Array(String) = []
+    for m in msgs {
+      b = json.Json.object()
+      b.set("id", m.id)
+      b.set("sender_user_id", m.sender_user_id)
+      b.set("sender_kind", m.sender_kind)
+      b.set("body", m.body)
+      b.set("created_at", m.created_at)
+      parts.push(b.end().to_s())
+    }
+    ok_json("[${parts.join(",")}]")
+  }
+
+  fn handle_add_support_message(cdb: ControlDb, sess: SessionRow, tid: String, body: String): http.Response {
+    t = switch cdb.get_support_ticket(tid) {
+      case row: SupportTicketRow { row }
+      case nil { return err_resp(404, "support ticket not found") }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    is_owner = t.user_id == sess.user_id
+    is_staff_r = self.can_staff_support(cdb, sess, "support.reply")
+    if !is_owner && !is_staff_r {
+      return err_resp(403, "access denied to support ticket")
+    }
+    if t.status == "closed" {
+      return err_resp(409, "support ticket is closed")
+    }
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return err_resp(400, "invalid JSON: ${err.message}") }
+    }
+    msg = (doc.str("message") ?? "").strip()
+    if msg.size == 0 || msg.size > 4000 {
+      return err_resp(400, "message (1..4000 chars) is required")
+    }
+    kind = if is_owner { "customer" } else { "staff" }
+    m = switch cdb.add_support_message(tid, sess.user_id, kind, msg) {
+      case row: SupportMessageRow { row }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    if kind == "staff" {
+      _ = cdb.create_notification(t.user_id, "support", "New reply on '${t.subject}'", msg)
+    }
+    b = json.Json.object()
+    b.set("id", m.id)
+    b.set("sender_kind", m.sender_kind)
+    http.Response.json(b.end().to_s(), 201).header("Cache-Control", "no-store")
+  }
+
+  fn handle_support_ticket_action(cdb: ControlDb, sess: SessionRow, tid: String, body: String): http.Response {
+    t = switch cdb.get_support_ticket(tid) {
+      case row: SupportTicketRow { row }
+      case nil { return err_resp(404, "support ticket not found") }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return err_resp(400, "invalid JSON: ${err.message}") }
+    }
+    act = (doc.str("action") ?? "").strip()
+    if act == "take" {
+      if !self.can_staff_support(cdb, sess, "support.reply") { return err_resp(403, "support.reply permission required") }
+      if t.status == "closed" { return err_resp(409, "cannot take a closed support ticket") }
+      switch cdb.update_support_ticket_state(tid, "open", sess.user_id) {
+        case err: ControlError { return err_resp(500, err.message()) }
+        else { }
+      }
+      _ = cdb.record_audit(sess.user_id, "support.take", tid)
+      rb = json.Json.object()
+      rb.set("ok", true)
+      rb.set("status", "open")
+      rb.set("holder_user_id", sess.user_id)
+      return ok_json(rb.end().to_s())
+    }
+    if act == "transfer" {
+      if !self.can_staff_support(cdb, sess, "support.transfer") { return err_resp(403, "support.transfer permission required") }
+      if t.status == "closed" { return err_resp(409, "cannot transfer a closed support ticket") }
+      to_uid = (doc.str("to_user_id") ?? "").strip()
+      if to_uid.size == 0 { return err_resp(400, "to_user_id is required") }
+      target_role = switch cdb.get_user_role(to_uid) {
+        case r: String { r }
+        case nil { return err_resp(404, "target staff user not found") }
+        case err: ControlError { return err_resp(500, err.message()) }
+      }
+      target_ok = target_role == "super_admin" || target_role == "admin" || cdb.user_has_staff_perm(to_uid, "support.reply") || cdb.user_has_staff_perm(to_uid, "support.read")
+      if !target_ok {
+        return err_resp(400, "target user does not have staff support permissions")
+      }
+      switch cdb.update_support_ticket_state(tid, "open", to_uid) {
+        case err: ControlError { return err_resp(500, err.message()) }
+        else { }
+      }
+      _ = cdb.record_audit(sess.user_id, "support.transfer", "${tid}:${to_uid}")
+      rb = json.Json.object()
+      rb.set("ok", true)
+      rb.set("holder_user_id", to_uid)
+      return ok_json(rb.end().to_s())
+    }
+    if act == "close" {
+      if t.user_id != sess.user_id && !self.can_staff_support(cdb, sess, "support.close") {
+        return err_resp(403, "support.close permission required")
+      }
+      switch cdb.update_support_ticket_state(tid, "closed", t.holder_user_id) {
+        case err: ControlError { return err_resp(500, err.message()) }
+        else { }
+      }
+      _ = cdb.record_audit(sess.user_id, "support.close", tid)
+      return ok_json("{\"ok\":true,\"status\":\"closed\"}")
+    }
+    err_resp(400, "unsupported support action '${act}' (use take, transfer, or close)")
+  }
+
+  fn handle_get_server_monitor(cdb: ControlDb, sess: SessionRow, cid: String): http.Response {
+    ct = switch cdb.get_container(cid) {
+      case c: ContainerRow { c }
+      case nil { return err_resp(404, "container not found") }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    if !self.can_access_project(cdb, sess, ct.project_id) {
+      return err_resp(403, "access denied to server")
+    }
+    mon = switch cdb.get_server_monitor(cid) {
+      case m: ServerMonitorRow { m }
+      case nil {
+        ServerMonitorRow {
+          container_id: cid, enabled: false, check_port: 80, check_path: "/",
+          interval_sec: 30, fail_threshold: 3, max_reboots: 3, window_minutes: 60,
+          cooldown_sec: 60, paused_reason: "", grace_until_ms: 0, consecutive_failures: 0,
+          auto_reboots: 0, window_start_ms: 0, state: "INACTIVE"
+        }
+      }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    b = json.Json.object()
+    b.set("container_id", mon.container_id)
+    b.set("enabled", mon.enabled)
+    b.set("check_port", mon.check_port)
+    b.set("check_path", mon.check_path)
+    b.set("interval_sec", mon.interval_sec)
+    b.set("fail_threshold", mon.fail_threshold)
+    b.set("max_reboots", mon.max_reboots)
+    b.set("window_minutes", mon.window_minutes)
+    b.set("cooldown_sec", mon.cooldown_sec)
+    b.set("paused_reason", mon.paused_reason)
+    b.set("auto_reboots", mon.auto_reboots)
+    b.set("state", mon.state)
+    ok_json(b.end().to_s())
+  }
+
+  fn handle_upsert_server_monitor(cdb: ControlDb, sess: SessionRow, cid: String, body: String): http.Response {
+    ct = switch cdb.get_container(cid) {
+      case c: ContainerRow { c }
+      case nil { return err_resp(404, "container not found") }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    if !self.can_write_project(cdb, sess, ct.project_id) {
+      return err_resp(403, "access denied to server")
+    }
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return err_resp(400, "invalid JSON: ${err.message}") }
+    }
+    en = doc.bool("enabled") ?? false
+    port = doc.int("check_port") ?? 80
+    cpath = (doc.str("check_path") ?? "/").strip()
+    intv = doc.int("interval_sec") ?? 30
+    thresh = doc.int("fail_threshold") ?? 3
+    max_r = doc.int("max_reboots") ?? 3
+    win_m = doc.int("window_minutes") ?? 60
+    cool_s = doc.int("cooldown_sec") ?? 60
+    if port < 1 || port > 65535 || intv < 10 || intv > 3600 || thresh < 1 || thresh > 20 || max_r < 1 || max_r > 20 || win_m < 5 || win_m > 1440 || cool_s < 10 || cool_s > 600 {
+      return err_resp(400, "monitor parameters out of valid range")
+    }
+    if !is_safe_http_check_path(cpath) {
+      return err_resp(400, "check_path must start with '/' and contain only printable non-whitespace ASCII (<= 128 chars)")
+    }
+    init_paused = if ct.state == "STOPPED" { "manual_stop" } else { "" }
+    switch cdb.upsert_server_monitor(cid, en, port, cpath, intv, thresh, max_r, win_m, cool_s, init_paused) {
+      case err: ControlError { return err_resp(500, err.message()) }
+      else { }
+    }
+    _ = cdb.record_audit(sess.user_id, "server.monitor_update", "${ct.name}:enabled=${en}:port=${port}")
+    ok_json("{\"ok\":true}")
   }
 
   // --- Regions / Clusters, Placement, Server Plans, & Flexible Pricing ---
@@ -2950,6 +3449,25 @@ fn query_has_flag(q: String?, key: String): Bool {
     }
   }
   false
+}
+
+fn has_ctl_chars(s: String): Bool {
+  bs = s.bytes
+  for i in 0..bs.size {
+    b = bs[i]
+    if b < 32 || b == 127 { return true }
+  }
+  false
+}
+
+fn is_safe_http_check_path(p: String): Bool {
+  if !p.starts_with("/") || p.size > 128 { return false }
+  bs = p.bytes
+  for i in 0..bs.size {
+    b = bs[i]
+    if b <= 32 || b >= 127 { return false }
+  }
+  true
 }
 
 fn extract_bearer(req: http.Request): String {

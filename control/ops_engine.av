@@ -1,0 +1,176 @@
+// Pure state machines for Airsailer Server Auto-Recovery Monitors and Hardware Abuse Guardrails.
+// Both enforce rolling-window reboot caps to prevent infinite reboot loops and integrate with
+// manual server stop/start/restart lifecycle transitions.
+
+pub struct MonitorConfig {
+  pub enabled: Bool
+  pub fail_threshold: Int
+  pub max_reboots: Int
+  pub window_minutes: Int
+  pub cooldown_sec: Int
+}
+
+pub struct MonitorRuntimeState {
+  pub paused_reason: String
+  pub grace_until_ms: Int
+  pub consecutive_failures: Int
+  pub auto_reboots: Int
+  pub window_start_ms: Int
+  pub state: String
+}
+
+pub struct MonitorTickOutcome {
+  pub action: String
+  pub next: MonitorRuntimeState
+}
+
+// Evaluates a single health probe tick for a server monitor.
+// Returns action in {"skip", "ok", "fail", "reboot", "circuit_open"}.
+pub fn evaluate_monitor_tick(
+  cfg: MonitorConfig,
+  cur: MonitorRuntimeState,
+  probe_ok: Bool,
+  now_ms: Int
+): MonitorTickOutcome {
+  if !cfg.enabled || cur.paused_reason.size > 0 || cur.state == "CIRCUIT_OPEN" || now_ms < cur.grace_until_ms {
+    return MonitorTickOutcome { action: "skip", next: cur }
+  }
+  if probe_ok {
+    return MonitorTickOutcome {
+      action: "ok",
+      next: MonitorRuntimeState {
+        paused_reason: cur.paused_reason,
+        grace_until_ms: cur.grace_until_ms,
+        consecutive_failures: 0,
+        auto_reboots: cur.auto_reboots,
+        window_start_ms: cur.window_start_ms,
+        state: "ACTIVE"
+      }
+    }
+  }
+
+  fails = cur.consecutive_failures + 1
+  thresh = if cfg.fail_threshold > 0 { cfg.fail_threshold } else { 3 }
+  if fails < thresh {
+    return MonitorTickOutcome {
+      action: "fail",
+      next: MonitorRuntimeState {
+        paused_reason: cur.paused_reason,
+        grace_until_ms: cur.grace_until_ms,
+        consecutive_failures: fails,
+        auto_reboots: cur.auto_reboots,
+        window_start_ms: cur.window_start_ms,
+        state: "DEGRADED"
+      }
+    }
+  }
+
+  win_ms = (if cfg.window_minutes > 0 { cfg.window_minutes } else { 60 }) * 60000
+  reboots = cur.auto_reboots
+  wstart = cur.window_start_ms
+  if wstart <= 0 || (now_ms - wstart) > win_ms {
+    reboots = 0
+    wstart = now_ms
+  }
+  max_r = if cfg.max_reboots > 0 { cfg.max_reboots } else { 3 }
+  if reboots >= max_r {
+    return MonitorTickOutcome {
+      action: "circuit_open",
+      next: MonitorRuntimeState {
+        paused_reason: cur.paused_reason,
+        grace_until_ms: cur.grace_until_ms,
+        consecutive_failures: fails,
+        auto_reboots: reboots,
+        window_start_ms: wstart,
+        state: "CIRCUIT_OPEN"
+      }
+    }
+  }
+
+  cool_ms = (if cfg.cooldown_sec > 0 { cfg.cooldown_sec } else { 60 }) * 1000
+  MonitorTickOutcome {
+    action: "reboot",
+    next: MonitorRuntimeState {
+      paused_reason: "",
+      grace_until_ms: now_ms + cool_ms,
+      consecutive_failures: 0,
+      auto_reboots: reboots + 1,
+      window_start_ms: wstart,
+      state: "RECOVERING"
+    }
+  }
+}
+
+pub struct AbusePolicy {
+  pub max_load_per_vcpu: Float64
+  pub max_reboots: Int
+  pub window_minutes: Int
+}
+
+pub struct AbuseState {
+  pub abuse_reboots: Int
+  pub window_start_ms: Int
+  pub warned: Bool
+}
+
+pub struct AbuseDecision {
+  pub action: String
+  pub next: AbuseState
+}
+
+// Evaluates a server's sustained resource load against the hardware abuse policy.
+// Exclusive dedicated-CPU servers are only flagged for severe load runaway (fork-bomb / thrash),
+// whereas shared-CPU servers are also guarded against sustained 100% CPU saturation.
+// Returns action in {"ok", "warn", "reboot", "suspend_shutdown"}.
+pub fn evaluate_abuse_sample(
+  policy: AbusePolicy,
+  cur: AbuseState,
+  vcpus: Int,
+  shared_cpu: Bool,
+  load_avg_1m: Float64,
+  sustained_cpu_100: Bool,
+  now_ms: Int
+): AbuseDecision {
+  // Ignore corrupt/NaN/negative telemetry samples without disarming an active warning.
+  if load_avg_1m != load_avg_1m || load_avg_1m < 0.0 {
+    return AbuseDecision { action: "ok", next: cur }
+  }
+  eff_vcpus = if vcpus > 0 { vcpus } else { 1 }
+  max_per_cpu = if policy.max_load_per_vcpu == policy.max_load_per_vcpu && policy.max_load_per_vcpu > 0.0 {
+    policy.max_load_per_vcpu
+  } else {
+    4.0
+  }
+  load_limit = max_per_cpu * eff_vcpus.to_f()
+  abusive = load_avg_1m > load_limit || (shared_cpu && sustained_cpu_100)
+  if !abusive {
+    return AbuseDecision {
+      action: "ok",
+      next: AbuseState { abuse_reboots: cur.abuse_reboots, window_start_ms: cur.window_start_ms, warned: false }
+    }
+  }
+  if !cur.warned {
+    return AbuseDecision {
+      action: "warn",
+      next: AbuseState { abuse_reboots: cur.abuse_reboots, window_start_ms: cur.window_start_ms, warned: true }
+    }
+  }
+  win_ms = (if policy.window_minutes > 0 { policy.window_minutes } else { 360 }) * 60000
+  reboots = cur.abuse_reboots
+  wstart = cur.window_start_ms
+  if wstart <= 0 || (now_ms - wstart) > win_ms {
+    reboots = 0
+    wstart = now_ms
+  }
+  max_r = if policy.max_reboots > 0 { policy.max_reboots } else { 3 }
+  if reboots >= max_r {
+    return AbuseDecision {
+      action: "suspend_shutdown",
+      next: AbuseState { abuse_reboots: reboots, window_start_ms: wstart, warned: true }
+    }
+  }
+  AbuseDecision {
+    action: "reboot",
+    next: AbuseState { abuse_reboots: reboots + 1, window_start_ms: wstart, warned: true }
+  }
+}

@@ -304,6 +304,54 @@ pub struct FlexiblePricing {
   pub hdd_gb_cents_mo: Int
 }
 
+pub struct NotificationRow {
+  pub id: String
+  pub user_id: String
+  pub kind: String
+  pub title: String
+  pub body: String
+  pub read_at: Int
+  pub created_at: Int
+}
+
+pub struct SupportTicketRow {
+  pub id: String
+  pub user_id: String
+  pub user_email: String
+  pub subject: String
+  pub status: String
+  pub holder_user_id: String
+  pub created_at: Int
+  pub updated_at: Int
+}
+
+pub struct SupportMessageRow {
+  pub id: String
+  pub ticket_id: String
+  pub sender_user_id: String
+  pub sender_kind: String
+  pub body: String
+  pub created_at: Int
+}
+
+pub struct ServerMonitorRow {
+  pub container_id: String
+  pub enabled: Bool
+  pub check_port: Int
+  pub check_path: String
+  pub interval_sec: Int
+  pub fail_threshold: Int
+  pub max_reboots: Int
+  pub window_minutes: Int
+  pub cooldown_sec: Int
+  pub paused_reason: String
+  pub grace_until_ms: Int
+  pub consecutive_failures: Int
+  pub auto_reboots: Int
+  pub window_start_ms: Int
+  pub state: String
+}
+
 fn normalize_email(raw: String): String {
   s = raw.strip()
   buf = Buf.new()
@@ -485,6 +533,13 @@ pub class ControlDb {
     self.seed_default_plans()?
 
     self.exec_sql("CREATE TABLE IF NOT EXISTS platform_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);")?
+
+    self.exec_sql("CREATE TABLE IF NOT EXISTS notifications (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, kind TEXT NOT NULL DEFAULT 'info', title TEXT NOT NULL, body TEXT NOT NULL, read_at INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);")?
+    self.exec_sql("CREATE TABLE IF NOT EXISTS password_reset_tokens (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires_at INTEGER NOT NULL, used_at INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);")?
+    self.exec_sql("CREATE TABLE IF NOT EXISTS staff_permissions (user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, permissions_csv TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL);")?
+    self.exec_sql("CREATE TABLE IF NOT EXISTS support_tickets (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, subject TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'unread' CHECK(status IN ('unread', 'open', 'closed')), holder_user_id TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);")?
+    self.exec_sql("CREATE TABLE IF NOT EXISTS support_messages (id TEXT PRIMARY KEY, ticket_id TEXT NOT NULL REFERENCES support_tickets(id) ON DELETE CASCADE, sender_user_id TEXT NOT NULL, sender_kind TEXT NOT NULL CHECK(sender_kind IN ('customer', 'staff', 'system')), body TEXT NOT NULL, created_at INTEGER NOT NULL);")?
+    self.exec_sql("CREATE TABLE IF NOT EXISTS server_monitors (container_id TEXT PRIMARY KEY REFERENCES containers(id) ON DELETE CASCADE, enabled INTEGER NOT NULL DEFAULT 0, check_port INTEGER NOT NULL DEFAULT 80, check_path TEXT NOT NULL DEFAULT '/', interval_sec INTEGER NOT NULL DEFAULT 30, fail_threshold INTEGER NOT NULL DEFAULT 3, max_reboots INTEGER NOT NULL DEFAULT 3, window_minutes INTEGER NOT NULL DEFAULT 60, cooldown_sec INTEGER NOT NULL DEFAULT 60, paused_reason TEXT NOT NULL DEFAULT '', grace_until_ms INTEGER NOT NULL DEFAULT 0, consecutive_failures INTEGER NOT NULL DEFAULT 0, auto_reboots INTEGER NOT NULL DEFAULT 0, window_start_ms INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT 'ACTIVE', updated_at INTEGER NOT NULL);")?
   }
 
   fn seed_default_cluster: Void | ControlError {
@@ -3880,5 +3935,398 @@ pub class ControlDb {
     bind_t(st, 1, id)?
     _ = step_checked(st)?
     true
+  }
+
+  // --- Notifications ---
+
+  pub fn create_notification(user_id: String, kind: String, title: String, body: String): NotificationRow | ControlError {
+    nid = "ntf_${random_token_hex(8)}"
+    ts = time.now().unix_ms()
+    st = self.prep("INSERT INTO notifications (id, user_id, kind, title, body, read_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6)")?
+    defer { _ = st.close() }
+    bind_t(st, 1, nid)?
+    bind_t(st, 2, user_id)?
+    bind_t(st, 3, kind.strip())?
+    bind_t(st, 4, title.strip())?
+    bind_t(st, 5, body.strip())?
+    bind_i(st, 6, ts)?
+    _ = step_checked(st)?
+    NotificationRow { id: nid, user_id: user_id, kind: kind.strip(), title: title.strip(), body: body.strip(), read_at: 0, created_at: ts }
+  }
+
+  pub fn list_notifications(user_id: String, limit: Int = 50): Array(NotificationRow) | ControlError {
+    st = self.prep("SELECT id, user_id, kind, title, body, read_at, created_at FROM notifications WHERE user_id = ?1 ORDER BY created_at DESC LIMIT ?2")?
+    defer { _ = st.close() }
+    bind_t(st, 1, user_id)?
+    bind_i(st, 2, limit)?
+    out: Array(NotificationRow) = []
+    while step_checked(st)? {
+      out.push(NotificationRow {
+        id: st.col_text(0),
+        user_id: st.col_text(1),
+        kind: st.col_text(2),
+        title: st.col_text(3),
+        body: st.col_text(4),
+        read_at: st.col_int(5),
+        created_at: st.col_int(6)
+      })
+    }
+    out
+  }
+
+  pub fn mark_notification_read(user_id: String, notif_id: String): Void | ControlError {
+    ts = time.now().unix_ms()
+    st = if notif_id.size > 0 {
+      s = self.prep("UPDATE notifications SET read_at = ?1 WHERE user_id = ?2 AND id = ?3 AND read_at = 0")?
+      bind_i(s, 1, ts)?
+      bind_t(s, 2, user_id)?
+      bind_t(s, 3, notif_id)?
+      s
+    } else {
+      s = self.prep("UPDATE notifications SET read_at = ?1 WHERE user_id = ?2 AND read_at = 0")?
+      bind_i(s, 1, ts)?
+      bind_t(s, 2, user_id)?
+      s
+    }
+    defer { _ = st.close() }
+    _ = step_checked(st)?
+  }
+
+  // --- Password Reset Tokens ---
+
+  pub fn create_password_reset_token(email: String, ttl_minutes: Int = 30): String? | ControlError {
+    norm = normalize_email(email)
+    st_u = self.prep("SELECT id FROM users WHERE email = ?1")?
+    defer { _ = st_u.close() }
+    bind_t(st_u, 1, norm)?
+    if !step_checked(st_u)? { return nil }
+    uid = st_u.col_text(0)
+    raw = random_token_hex(32)
+    th = hash_session_token(raw)
+    ts = time.now().unix_ms()
+    exp = ts + ttl_minutes * 60000
+    self.exec_sql("BEGIN IMMEDIATE;")?
+    committed = false
+    defer {
+      if !committed { _ = self.exec_sql("ROLLBACK;") }
+    }
+    // Prune expired tokens globally and invalidate prior unused tokens for this user
+    // to prevent unbounded table growth from unauthenticated requests.
+    st_prune = self.prep("DELETE FROM password_reset_tokens WHERE expires_at <= ?1 OR (user_id = ?2 AND used_at = 0)")?
+    defer { _ = st_prune.close() }
+    bind_i(st_prune, 1, ts)?
+    bind_t(st_prune, 2, uid)?
+    _ = step_checked(st_prune)?
+    st = self.prep("INSERT INTO password_reset_tokens (token_hash, user_id, expires_at, used_at, created_at) VALUES (?1, ?2, ?3, 0, ?4)")?
+    defer { _ = st.close() }
+    bind_t(st, 1, th)?
+    bind_t(st, 2, uid)?
+    bind_i(st, 3, exp)?
+    bind_i(st, 4, ts)?
+    _ = step_checked(st)?
+    self.exec_sql("COMMIT;")?
+    committed = true
+    raw
+  }
+
+  pub fn consume_password_reset_token(raw_token: String, new_password: String): String? | ControlError {
+    if new_password.size < 8 || new_password.size > 72 {
+      return ControlError.new_err("password must be 8..72 characters")
+    }
+    th = hash_session_token(raw_token.strip())
+    now = time.now().unix_ms()
+    // Verify token existence BEFORE invoking bcrypt to prevent unauthenticated CPU DoS.
+    st_pre = self.prep("SELECT user_id FROM password_reset_tokens WHERE token_hash = ?1 AND used_at = 0 AND expires_at > ?2")?
+    defer { _ = st_pre.close() }
+    bind_t(st_pre, 1, th)?
+    bind_i(st_pre, 2, now)?
+    if !step_checked(st_pre)? {
+      return nil
+    }
+    pw_hash = hash_password(new_password)?
+    self.exec_sql("BEGIN IMMEDIATE;")?
+    committed = false
+    defer {
+      if !committed { _ = self.exec_sql("ROLLBACK;") }
+    }
+    st_chk = self.prep("SELECT user_id FROM password_reset_tokens WHERE token_hash = ?1 AND used_at = 0 AND expires_at > ?2")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, th)?
+    bind_i(st_chk, 2, now)?
+    if !step_checked(st_chk)? {
+      self.exec_sql("COMMIT;")?
+      committed = true
+      return nil
+    }
+    uid = st_chk.col_text(0)
+    // Invalidate ALL unused reset tokens for this user upon password reset.
+    st_use = self.prep("UPDATE password_reset_tokens SET used_at = ?1 WHERE user_id = ?2 AND used_at = 0")?
+    defer { _ = st_use.close() }
+    bind_i(st_use, 1, now)?
+    bind_t(st_use, 2, uid)?
+    _ = step_checked(st_use)?
+
+    st_pw = self.prep("UPDATE users SET password_hash = ?1, login_failed_attempts = 0, login_locked_until = 0 WHERE id = ?2")?
+    defer { _ = st_pw.close() }
+    bind_t(st_pw, 1, pw_hash)?
+    bind_t(st_pw, 2, uid)?
+    _ = step_checked(st_pw)?
+
+    // Revoke all existing sessions after password reset.
+    st_rev = self.prep("DELETE FROM sessions WHERE user_id = ?1")?
+    defer { _ = st_rev.close() }
+    bind_t(st_rev, 1, uid)?
+    _ = step_checked(st_rev)?
+
+    self.exec_sql("COMMIT;")?
+    committed = true
+    uid
+  }
+
+  // --- Staff Permissions & Support System ---
+
+  pub fn get_staff_permissions(user_id: String): String | ControlError {
+    st = self.prep("SELECT permissions_csv FROM staff_permissions WHERE user_id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, user_id)?
+    if step_checked(st)? { return st.col_text(0) }
+    ""
+  }
+
+  pub fn set_staff_permissions(user_id: String, perms_csv: String): Void | ControlError {
+    st = self.prep("INSERT INTO staff_permissions (user_id, permissions_csv, updated_at) VALUES (?1, ?2, ?3) ON CONFLICT(user_id) DO UPDATE SET permissions_csv = excluded.permissions_csv, updated_at = excluded.updated_at")?
+    defer { _ = st.close() }
+    bind_t(st, 1, user_id)?
+    bind_t(st, 2, perms_csv.strip())?
+    bind_i(st, 3, time.now().unix_ms())?
+    _ = step_checked(st)?
+  }
+
+  pub fn user_has_staff_perm(user_id: String, perm: String): Bool {
+    csv = switch self.get_staff_permissions(user_id) {
+      case s: String { s }
+      case ControlError { "" }
+    }
+    if csv.size == 0 { return false }
+    for p in csv.split(",") {
+      if p.strip() == perm { return true }
+    }
+    false
+  }
+
+  pub fn create_support_ticket(user_id: String, subject: String, first_message: String): SupportTicketRow | ControlError {
+    tid = "sup_${random_token_hex(8)}"
+    mid = "msg_${random_token_hex(8)}"
+    ts = time.now().unix_ms()
+    self.exec_sql("BEGIN IMMEDIATE;")?
+    committed = false
+    defer {
+      if !committed { _ = self.exec_sql("ROLLBACK;") }
+    }
+    st = self.prep("INSERT INTO support_tickets (id, user_id, subject, status, holder_user_id, created_at, updated_at) VALUES (?1, ?2, ?3, 'unread', '', ?4, ?4)")?
+    defer { _ = st.close() }
+    bind_t(st, 1, tid)?
+    bind_t(st, 2, user_id)?
+    bind_t(st, 3, subject.strip())?
+    bind_i(st, 4, ts)?
+    _ = step_checked(st)?
+
+    st_m = self.prep("INSERT INTO support_messages (id, ticket_id, sender_user_id, sender_kind, body, created_at) VALUES (?1, ?2, ?3, 'customer', ?4, ?5)")?
+    defer { _ = st_m.close() }
+    bind_t(st_m, 1, mid)?
+    bind_t(st_m, 2, tid)?
+    bind_t(st_m, 3, user_id)?
+    bind_t(st_m, 4, first_message.strip())?
+    bind_i(st_m, 5, ts)?
+    _ = step_checked(st_m)?
+
+    self.exec_sql("COMMIT;")?
+    committed = true
+    SupportTicketRow { id: tid, user_id: user_id, user_email: "", subject: subject.strip(), status: "unread", holder_user_id: "", created_at: ts, updated_at: ts }
+  }
+
+  pub fn list_support_tickets(for_user_id: String, is_staff_viewer: Bool, view: String = "active"): Array(SupportTicketRow) | ControlError {
+    st = if !is_staff_viewer {
+      s = self.prep("SELECT t.id, t.user_id, u.email, t.subject, t.status, t.holder_user_id, t.created_at, t.updated_at FROM support_tickets t JOIN users u ON u.id = t.user_id WHERE t.user_id = ?1 ORDER BY t.updated_at DESC")?
+      bind_t(s, 1, for_user_id)?
+      s
+    } else if view == "unassigned" {
+      // Oldest-first so longest-waiting customers are always served first.
+      self.prep("SELECT t.id, t.user_id, u.email, t.subject, t.status, t.holder_user_id, t.created_at, t.updated_at FROM support_tickets t JOIN users u ON u.id = t.user_id WHERE t.status = 'unread' AND t.holder_user_id = '' ORDER BY t.created_at ASC")?
+    } else if view == "mine" {
+      s = self.prep("SELECT t.id, t.user_id, u.email, t.subject, t.status, t.holder_user_id, t.created_at, t.updated_at FROM support_tickets t JOIN users u ON u.id = t.user_id WHERE t.holder_user_id = ?1 AND t.status != 'closed' ORDER BY t.created_at ASC")?
+      bind_t(s, 1, for_user_id)?
+      s
+    } else if view == "closed" {
+      self.prep("SELECT t.id, t.user_id, u.email, t.subject, t.status, t.holder_user_id, t.created_at, t.updated_at FROM support_tickets t JOIN users u ON u.id = t.user_id WHERE t.status = 'closed' ORDER BY t.updated_at DESC")?
+    } else {
+      self.prep("SELECT t.id, t.user_id, u.email, t.subject, t.status, t.holder_user_id, t.created_at, t.updated_at FROM support_tickets t JOIN users u ON u.id = t.user_id WHERE t.status IN ('unread', 'open') ORDER BY t.created_at ASC")?
+    }
+    defer { _ = st.close() }
+    out: Array(SupportTicketRow) = []
+    while step_checked(st)? {
+      out.push(SupportTicketRow {
+        id: st.col_text(0),
+        user_id: st.col_text(1),
+        user_email: st.col_text(2),
+        subject: st.col_text(3),
+        status: st.col_text(4),
+        holder_user_id: st.col_text(5),
+        created_at: st.col_int(6),
+        updated_at: st.col_int(7)
+      })
+    }
+    out
+  }
+
+  pub fn get_support_ticket(id: String): SupportTicketRow? | ControlError {
+    st = self.prep("SELECT t.id, t.user_id, u.email, t.subject, t.status, t.holder_user_id, t.created_at, t.updated_at FROM support_tickets t JOIN users u ON u.id = t.user_id WHERE t.id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, id)?
+    if step_checked(st)? {
+      return SupportTicketRow {
+        id: st.col_text(0),
+        user_id: st.col_text(1),
+        user_email: st.col_text(2),
+        subject: st.col_text(3),
+        status: st.col_text(4),
+        holder_user_id: st.col_text(5),
+        created_at: st.col_int(6),
+        updated_at: st.col_int(7)
+      }
+    }
+    nil
+  }
+
+  pub fn list_support_messages(ticket_id: String): Array(SupportMessageRow) | ControlError {
+    st = self.prep("SELECT id, ticket_id, sender_user_id, sender_kind, body, created_at FROM support_messages WHERE ticket_id = ?1 ORDER BY created_at ASC")?
+    defer { _ = st.close() }
+    bind_t(st, 1, ticket_id)?
+    out: Array(SupportMessageRow) = []
+    while step_checked(st)? {
+      out.push(SupportMessageRow {
+        id: st.col_text(0),
+        ticket_id: st.col_text(1),
+        sender_user_id: st.col_text(2),
+        sender_kind: st.col_text(3),
+        body: st.col_text(4),
+        created_at: st.col_int(5)
+      })
+    }
+    out
+  }
+
+  pub fn add_support_message(ticket_id: String, sender_user_id: String, sender_kind: String, body: String): SupportMessageRow | ControlError {
+    mid = "msg_${random_token_hex(8)}"
+    ts = time.now().unix_ms()
+    st = self.prep("INSERT INTO support_messages (id, ticket_id, sender_user_id, sender_kind, body, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?
+    defer { _ = st.close() }
+    bind_t(st, 1, mid)?
+    bind_t(st, 2, ticket_id)?
+    bind_t(st, 3, sender_user_id)?
+    bind_t(st, 4, sender_kind)?
+    bind_t(st, 5, body.strip())?
+    bind_i(st, 6, ts)?
+    _ = step_checked(st)?
+    next_st = if sender_kind == "staff" { "open" } else { "unread" }
+    st_u = self.prep("UPDATE support_tickets SET status = CASE WHEN status = 'closed' THEN 'closed' ELSE ?1 END, updated_at = ?2 WHERE id = ?3")?
+    defer { _ = st_u.close() }
+    bind_t(st_u, 1, next_st)?
+    bind_i(st_u, 2, ts)?
+    bind_t(st_u, 3, ticket_id)?
+    _ = step_checked(st_u)?
+    SupportMessageRow { id: mid, ticket_id: ticket_id, sender_user_id: sender_user_id, sender_kind: sender_kind, body: body.strip(), created_at: ts }
+  }
+
+  pub fn update_support_ticket_state(ticket_id: String, status: String, holder_user_id: String): Void | ControlError {
+    ts = time.now().unix_ms()
+    st = self.prep("UPDATE support_tickets SET status = ?1, holder_user_id = ?2, updated_at = ?3 WHERE id = ?4")?
+    defer { _ = st.close() }
+    bind_t(st, 1, status)?
+    bind_t(st, 2, holder_user_id)?
+    bind_i(st, 3, ts)?
+    bind_t(st, 4, ticket_id)?
+    _ = step_checked(st)?
+  }
+
+  // --- Server Auto-Recovery Monitors ---
+
+  pub fn get_server_monitor(container_id: String): ServerMonitorRow? | ControlError {
+    st = self.prep("SELECT container_id, enabled, check_port, check_path, interval_sec, fail_threshold, max_reboots, window_minutes, cooldown_sec, paused_reason, grace_until_ms, consecutive_failures, auto_reboots, window_start_ms, state FROM server_monitors WHERE container_id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, container_id)?
+    if step_checked(st)? {
+      return ServerMonitorRow {
+        container_id: st.col_text(0),
+        enabled: st.col_int(1) == 1,
+        check_port: st.col_int(2),
+        check_path: st.col_text(3),
+        interval_sec: st.col_int(4),
+        fail_threshold: st.col_int(5),
+        max_reboots: st.col_int(6),
+        window_minutes: st.col_int(7),
+        cooldown_sec: st.col_int(8),
+        paused_reason: st.col_text(9),
+        grace_until_ms: st.col_int(10),
+        consecutive_failures: st.col_int(11),
+        auto_reboots: st.col_int(12),
+        window_start_ms: st.col_int(13),
+        state: st.col_text(14)
+      }
+    }
+    nil
+  }
+
+  pub fn upsert_server_monitor(
+    container_id: String,
+    enabled: Bool,
+    check_port: Int,
+    check_path: String,
+    interval_sec: Int,
+    fail_threshold: Int,
+    max_reboots: Int,
+    window_minutes: Int,
+    cooldown_sec: Int,
+    initial_paused_reason: String = ""
+  ): Void | ControlError {
+    ts = time.now().unix_ms()
+    st = self.prep("INSERT INTO server_monitors (container_id, enabled, check_port, check_path, interval_sec, fail_threshold, max_reboots, window_minutes, cooldown_sec, paused_reason, grace_until_ms, consecutive_failures, auto_reboots, window_start_ms, state, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0, 0, 0, 0, 'ACTIVE', ?11) ON CONFLICT(container_id) DO UPDATE SET enabled = excluded.enabled, check_port = excluded.check_port, check_path = excluded.check_path, interval_sec = excluded.interval_sec, fail_threshold = excluded.fail_threshold, max_reboots = excluded.max_reboots, window_minutes = excluded.window_minutes, cooldown_sec = excluded.cooldown_sec, auto_reboots = CASE WHEN excluded.enabled = 1 AND state = 'CIRCUIT_OPEN' THEN 0 ELSE auto_reboots END, window_start_ms = CASE WHEN excluded.enabled = 1 AND state = 'CIRCUIT_OPEN' THEN 0 ELSE window_start_ms END, consecutive_failures = CASE WHEN excluded.enabled = 1 AND state = 'CIRCUIT_OPEN' THEN 0 ELSE consecutive_failures END, state = CASE WHEN excluded.enabled = 1 AND state = 'CIRCUIT_OPEN' THEN 'ACTIVE' ELSE state END, updated_at = excluded.updated_at")?
+    defer { _ = st.close() }
+    bind_t(st, 1, container_id)?
+    bind_i(st, 2, if enabled { 1 } else { 0 })?
+    bind_i(st, 3, check_port)?
+    bind_t(st, 4, check_path.strip())?
+    bind_i(st, 5, interval_sec)?
+    bind_i(st, 6, fail_threshold)?
+    bind_i(st, 7, max_reboots)?
+    bind_i(st, 8, window_minutes)?
+    bind_i(st, 9, cooldown_sec)?
+    bind_t(st, 10, initial_paused_reason)?
+    bind_i(st, 11, ts)?
+    _ = step_checked(st)?
+  }
+
+  // Couples manual server stop / start / restart actions cleanly to the server's monitor.
+  pub fn sync_monitor_on_lifecycle(container_id: String, action: String): Void | ControlError {
+    mon = switch self.get_server_monitor(container_id)? {
+      case m: ServerMonitorRow { m }
+      case nil { return }
+    }
+    now = time.now().unix_ms()
+    cool_ms = (if mon.cooldown_sec > 0 { mon.cooldown_sec } else { 60 }) * 1000
+    if action == "stop" {
+      st = self.prep("UPDATE server_monitors SET paused_reason = 'manual_stop', consecutive_failures = 0, updated_at = ?1 WHERE container_id = ?2")?
+      defer { _ = st.close() }
+      bind_i(st, 1, now)?
+      bind_t(st, 2, container_id)?
+      _ = step_checked(st)?
+    } else if action == "start" || action == "restart" {
+      st = self.prep("UPDATE server_monitors SET paused_reason = '', grace_until_ms = ?1, consecutive_failures = 0, auto_reboots = CASE WHEN state = 'CIRCUIT_OPEN' THEN 0 ELSE auto_reboots END, window_start_ms = CASE WHEN state = 'CIRCUIT_OPEN' THEN 0 ELSE window_start_ms END, state = 'ACTIVE', updated_at = ?2 WHERE container_id = ?3")?
+      defer { _ = st.close() }
+      bind_i(st, 1, now + cool_ms)?
+      bind_i(st, 2, now)?
+      bind_t(st, 3, container_id)?
+      _ = step_checked(st)?
+    }
   }
 }

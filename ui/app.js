@@ -26,6 +26,11 @@ const state = {
     dnsRecords: [],
     activeZoneId: '',
     adminDns: null,
+    notifications: [],
+    supportTickets: [],
+    supportMessages: [],
+    activeTicketId: '',
+    smtp: null,
     applications: [],
     databases: [],
     cache: [],
@@ -142,18 +147,23 @@ const ICONS = {
   sun: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>',
   moon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>',
   refresh: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><polyline points="21 3 21 8 16 8"/></svg>',
+  bell: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>',
+  support: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>',
+  admin_ops: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>',
   more: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>'
 };
 
 async function boot() {
   if (!state.token) return renderLogin();
   try {
-    const [res, feat] = await Promise.all([
+    const [res, feat, ntfs] = await Promise.all([
       api('GET', '/api/v1/auth/me'),
-      api('GET', '/api/v1/features').catch(() => ({ dns_enabled: false, dns_base_domain: 'ns.airsailer.io', support_enabled: false }))
+      api('GET', '/api/v1/features').catch(() => ({ dns_enabled: false, dns_base_domain: 'ns.airsailer.io', support_enabled: false })),
+      api('GET', '/api/v1/notifications').catch(() => [])
     ]);
     state.me = res.user;
     state.features = feat || state.features;
+    state.data.notifications = ntfs || [];
     state.projects = res.projects || [];
     if (!state.projects.some(p => p.id === state.activeProject)) {
       state.activeProject = state.projects.length ? state.projects[0].id : '';
@@ -290,6 +300,8 @@ async function loadTab(tab) {
     computing: '/api/v1/containers',
     dns: '/api/v1/dns/zones',
     admin_dns: '/api/v1/admin/dns-service',
+    support: '/api/v1/support/tickets?view=active',
+    admin_ops: '/api/v1/admin/smtp',
     applications: '/api/v1/proxies',
     databases: '/api/v1/services',
     cache: '/api/v1/services',
@@ -314,6 +326,16 @@ async function loadTab(tab) {
     } else if (tab === 'admin_dns') {
       state.data.adminDns = raw;
       state.data.nodes = await api('GET', '/api/v1/nodes').catch(() => []);
+    } else if (tab === 'support') {
+      state.data.supportTickets = raw || [];
+      if (!state.data.supportTickets.some(t => t.id === state.data.activeTicketId)) {
+        state.data.activeTicketId = state.data.supportTickets.length ? state.data.supportTickets[0].id : '';
+      }
+      state.data.supportMessages = state.data.activeTicketId
+        ? await api('GET', '/api/v1/support/tickets/' + encodeURIComponent(state.data.activeTicketId) + '/messages').catch(() => [])
+        : [];
+    } else if (tab === 'admin_ops') {
+      state.data.smtp = raw;
     } else {
       state.data[tab] = raw;
     }
@@ -672,6 +694,92 @@ async function containerAction(id, action) {
   await exec();
 }
 
+async function openServerMonitor(id, name) {
+  try {
+    const mon = await api('GET', '/api/v1/containers/' + encodeURIComponent(id) + '/monitor');
+    openModal('server_monitor', { id, name, mon });
+  } catch (e) { notify(e.message, true); }
+}
+
+async function submitServerMonitor() {
+  try {
+    await api('PUT', '/api/v1/containers/' + encodeURIComponent(state.modal.id) + '/monitor', {
+      enabled: document.getElementById('mn_en').value === '1',
+      check_port: Number(document.getElementById('mn_port').value) || 80,
+      check_path: document.getElementById('mn_path').value || '/',
+      interval_sec: Number(state.modal.mon?.interval_sec) || 30,
+      fail_threshold: Number(document.getElementById('mn_thresh').value) || 3,
+      max_reboots: Number(document.getElementById('mn_maxr').value) || 3,
+      window_minutes: Number(document.getElementById('mn_win').value) || 60,
+      cooldown_sec: Number(document.getElementById('mn_cool').value) || 60
+    });
+    closeModal();
+    notify('Server auto-recovery monitor saved.');
+  } catch (e) { showModalError(e.message); }
+}
+
+async function markAllNotificationsRead() {
+  try {
+    await api('POST', '/api/v1/notifications/read-all');
+    state.data.notifications = (state.data.notifications || []).map(n => ({ ...n, read: true }));
+    renderShell();
+  } catch (e) { notify(e.message, true); }
+}
+
+async function submitSmtpAndSupport() {
+  try {
+    await api('PUT', '/api/v1/admin/smtp', {
+      host: document.getElementById('sm_host').value,
+      port: Number(document.getElementById('sm_port').value) || 587,
+      tls_mode: document.getElementById('sm_tls').value,
+      username: document.getElementById('sm_user').value,
+      password: document.getElementById('sm_pass').value,
+      from_email: document.getElementById('sm_from').value
+    });
+    const supEn = document.getElementById('sup_en').value === '1';
+    await api('PUT', '/api/v1/admin/support-service', { support_enabled: supEn });
+    state.features.support_enabled = supEn;
+    await loadTab('admin_ops');
+    notify('Email (SMTP) and Support settings saved.');
+  } catch (e) { notify(e.message, true); }
+}
+
+async function submitSupportTicket() {
+  try {
+    const r = await api('POST', '/api/v1/support/tickets', {
+      subject: document.getElementById('st_subj').value,
+      message: document.getElementById('st_msg').value
+    });
+    state.data.activeTicketId = r.id;
+    closeModal();
+    await loadTab('support');
+    notify('Support ticket created.');
+  } catch (e) { showModalError(e.message); }
+}
+
+async function selectSupportTicket(id) {
+  state.data.activeTicketId = id;
+  state.data.supportMessages = await api('GET', '/api/v1/support/tickets/' + encodeURIComponent(id) + '/messages').catch(() => []);
+  renderShell();
+}
+
+async function submitSupportReply() {
+  try {
+    const msg = document.getElementById('sr_msg').value;
+    await api('POST', '/api/v1/support/tickets/' + encodeURIComponent(state.data.activeTicketId) + '/messages', { message: msg });
+    await loadTab('support');
+    notify('Reply sent.');
+  } catch (e) { notify(e.message, true); }
+}
+
+async function supportTicketAction(id, action) {
+  try {
+    await api('POST', '/api/v1/support/tickets/' + encodeURIComponent(id) + '/action', { action });
+    await loadTab('support');
+    notify('Ticket updated.');
+  } catch (e) { notify(e.message, true); }
+}
+
 async function openContainerStats(id, name) {
   try {
     const s = await api('GET', '/api/v1/containers/' + encodeURIComponent(id) + '/stats');
@@ -1020,6 +1128,8 @@ const TAB_LABELS = {
   certificates: ['Platform', 'Certificates'],
   tether: ['Platform Admin', 'Tether Devices'],
   orgs: ['Access', 'Organizations'],
+  support: ['Access', 'Support'],
+  admin_ops: ['Platform Admin', 'Email & Support'],
   users: ['Platform Admin', 'Users'],
   audit: ['Platform Admin', 'Audit Log']
 };
@@ -1028,11 +1138,13 @@ function renderShell() {
   const isAdmin = state.me && (state.me.role === 'super_admin' || state.me.role === 'admin');
   const infraItems = [['computing', 'Servers']];
   if (state.features && state.features.dns_enabled) infraItems.push(['dns', 'DNS']);
+  const accessItems = [['orgs', 'Organizations']];
+  if (state.features && state.features.support_enabled) accessItems.push(['support', 'Support']);
   const nav = [
     ['Infrastructure', infraItems],
     ['Platform', [['applications', 'Applications'], ['databases', 'Databases'], ['cache', 'Cache & Events'], ['storage', 'Object Storage'], ['certificates', 'Certificates']]],
-    ['Access', [['orgs', 'Organizations']]],
-    ...(isAdmin ? [['Platform Admin', [['nodes', 'Nodes & Telemetry'], ['plans', 'Plans & Pricing'], ['templates', 'Templates'], ['admin_dns', 'DNS Service'], ['tether', 'Tether'], ['users', 'Users'], ['audit', 'Audit Log']]]] : [])
+    ['Access', accessItems],
+    ...(isAdmin ? [['Platform Admin', [['nodes', 'Nodes & Telemetry'], ['plans', 'Plans & Pricing'], ['templates', 'Templates'], ['admin_dns', 'DNS Service'], ['admin_ops', 'Email & Support'], ['tether', 'Tether'], ['users', 'Users'], ['audit', 'Audit Log']]]] : [])
   ];
 
   const sidebarGroups = nav.map(([group, items]) => `
@@ -1113,6 +1225,22 @@ function renderShell() {
             </ol>
           </nav>
           <div class="cluster" style="--cluster-gap: 0.375rem">
+            ${(() => {
+              const ntfs = state.data.notifications || [];
+              const unread = ntfs.filter(n => !n.read).length;
+              return `<button class="button button-ghost button-icon" type="button" popovertarget="as_notif_pop" title="Notifications" aria-label="Notifications">${ICONS.bell}${unread > 0 ? `<span class="badge badge-destructive" style="margin-inline-start: 2px">${unread}</span>` : ''}</button>
+                <div id="as_notif_pop" class="popover as-node-popover" popover>
+                  <div class="popover-header">
+                    <div class="cluster" style="justify-content: space-between; align-items: center">
+                      <div class="popover-title">Notifications (${unread} unread)</div>
+                      ${unread > 0 ? `<button class="button button-ghost button-sm" type="button" data-action="mark-notifs-read">Mark all read</button>` : ''}
+                    </div>
+                  </div>
+                  <div class="stack" style="--stack-gap: 0.375rem; margin-top: 0.5rem; max-height: 18rem; overflow-y: auto">
+                    ${ntfs.length ? ntfs.slice(0, 15).map(n => `<div style="font-size: var(--text-xs); padding: 0.375rem; border: 1px solid var(--border); border-radius: var(--radius); opacity: ${n.read ? '0.65' : '1'}"><strong>${esc(n.title)}</strong><div style="color: var(--muted-foreground)">${esc(n.body)}</div></div>`).join('') : '<div style="font-size: var(--text-xs); color: var(--muted-foreground)">No notifications</div>'}
+                  </div>
+                </div>`;
+            })()}
             <button class="button button-ghost button-icon" type="button" data-action="refresh" title="Refresh">${ICONS.refresh}</button>
             <button class="button button-ghost button-icon" type="button" data-action="toggle-theme" title="Toggle theme">${state.theme === 'dark' ? ICONS.sun : ICONS.moon}</button>
           </div>
@@ -1411,6 +1539,7 @@ function renderTabBody() {
                 <button class="button button-outline button-sm" type="button" data-action="ct-action" data-id="${esc(c.id)}" data-op="start">Start</button>
                 <button class="button button-outline button-sm" type="button" data-action="ct-action" data-id="${esc(c.id)}" data-op="stop">Stop</button>
                 <button class="button button-ghost button-sm" type="button" data-action="ct-stats" data-id="${esc(c.id)}" data-name="${esc(c.name)}">Stats</button>
+                <button class="button button-ghost button-sm" type="button" data-action="open-monitor" data-id="${esc(c.id)}" data-name="${esc(c.name)}">Monitor</button>
                 <button class="button button-ghost button-sm" type="button" data-action="open-resize" data-id="${esc(c.id)}" data-name="${esc(c.name)}" data-ram="${esc(c.ram_mb)}" data-disk="${esc(c.disk_gb)}">Resize</button>
                 <button class="button button-ghost button-sm" type="button" data-action="open-clone" data-id="${esc(c.id)}" data-name="${esc(c.name)}">Clone</button>
                 <button class="button button-destructive button-sm" type="button" data-action="ct-action" data-id="${esc(c.id)}" data-op="delete">Delete</button>
@@ -1420,6 +1549,74 @@ function renderTabBody() {
         </div>
       </div>
     </div>`;
+  }
+
+  if (state.tab === 'admin_ops') {
+    const sm = state.data.smtp || { host: '', port: 587, tls_mode: 'starttls', username: '', from_email: '', password_configured: false };
+    const supOn = !!(state.features && state.features.support_enabled);
+    return `<div class="card">
+      <div class="card-header">
+        <div class="card-title">Email (SMTP) &amp; Optional Support Service</div>
+        <div class="card-description">Configure outbound SMTP for password recovery &amp; alerts, and toggle the built-in Support Desk</div>
+      </div>
+      <div class="card-content">
+        <div class="as-grid-2" style="margin-bottom: 0.75rem">
+          <div class="field"><label class="label" for="sm_host">SMTP Host</label><input class="input as-mono" id="sm_host" value="${esc(sm.host || '')}" placeholder="smtp.example.com"></div>
+          <div class="field"><label class="label" for="sm_port">SMTP Port</label><input class="input" id="sm_port" type="number" value="${esc(sm.port || 587)}"></div>
+          <div class="field"><label class="label" for="sm_tls">TLS Mode</label><select class="select" id="sm_tls"><option value="starttls" ${sm.tls_mode === 'starttls' ? 'selected' : ''}>STARTTLS</option><option value="tls" ${sm.tls_mode === 'tls' ? 'selected' : ''}>Implicit TLS</option><option value="none" ${sm.tls_mode === 'none' ? 'selected' : ''}>None</option></select></div>
+          <div class="field"><label class="label" for="sm_from">From Email</label><input class="input" id="sm_from" value="${esc(sm.from_email || '')}" placeholder="noreply@airsailer.io"></div>
+          <div class="field"><label class="label" for="sm_user">SMTP Username</label><input class="input" id="sm_user" value="${esc(sm.username || '')}"></div>
+          <div class="field"><label class="label" for="sm_pass">SMTP Password ${sm.password_configured ? '(configured — leave blank to keep)' : ''}</label><input class="input" id="sm_pass" type="password"></div>
+        </div>
+        <div class="field" style="max-width: 22rem; margin-bottom: 0.75rem">
+          <label class="label" for="sup_en">Built-In Support Desk</label>
+          <select class="select" id="sup_en"><option value="0" ${!supOn ? 'selected' : ''}>Disabled (Hidden from users)</option><option value="1" ${supOn ? 'selected' : ''}>Enabled (Visible to users &amp; staff)</option></select>
+        </div>
+        <button class="button button-sm" type="button" data-action="submit-smtp-support">Save Settings</button>
+      </div>
+    </div>`;
+  }
+
+  if (state.tab === 'support') {
+    const tks = state.data.supportTickets || [];
+    const activeTk = tks.find(t => t.id === state.data.activeTicketId) || null;
+    const msgs = state.data.supportMessages || [];
+    return `<div class="card">
+      <div class="card-header">
+        <div class="card-title">Support Requests</div>
+        <div class="card-description">Open tickets ordered oldest-first so waiting customers are always prioritized</div>
+        <div class="card-action"><button class="button button-sm" type="button" data-action="open-modal" data-modal="support_ticket">+ New Ticket</button></div>
+      </div>
+      <div class="card-content">
+        <div class="table-wrap">
+          <table class="table">
+            <thead><tr><th>Subject</th><th>Customer</th><th>Status</th><th>Actions</th></tr></thead>
+            <tbody>${tks.map(t => `<tr>
+              <td><strong>${esc(t.subject)}</strong> ${t.id === state.data.activeTicketId ? '<span class="badge badge-secondary">Selected</span>' : ''}</td>
+              <td class="as-mono">${esc(t.user_email || t.user_id)}</td>
+              <td><span class="badge ${t.status === 'closed' ? 'badge-outline' : 'badge-secondary'}">${esc(t.status)}</span></td>
+              <td><div class="cluster" style="--cluster-gap: 0.25rem">
+                <button class="button button-outline button-sm" type="button" data-action="select-ticket" data-id="${esc(t.id)}">Open</button>
+                ${isAdmin && t.status !== 'closed' ? `<button class="button button-ghost button-sm" type="button" data-action="ticket-action" data-id="${esc(t.id)}" data-op="take">Take</button>` : ''}
+                ${t.status !== 'closed' ? `<button class="button button-ghost button-sm" type="button" data-action="ticket-action" data-id="${esc(t.id)}" data-op="close">Close</button>` : ''}
+              </div></td>
+            </tr>`).join('') || '<tr><td colspan="4" style="text-align: center; color: var(--muted-foreground)">No support tickets</td></tr>'}</tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+    ${activeTk ? `<div class="card">
+      <div class="card-header">
+        <div class="card-title">${esc(activeTk.subject)}</div>
+        <div class="card-description">Status: ${esc(activeTk.status)}</div>
+      </div>
+      <div class="card-content">
+        <div class="stack" style="--stack-gap: 0.5rem; margin-bottom: 0.75rem">
+          ${msgs.map(m => `<div style="padding: 0.5rem 0.75rem; border: 1px solid var(--border); border-radius: var(--radius)"><span class="badge badge-outline">${esc(m.sender_kind)}</span> <div style="margin-top: 0.25rem">${esc(m.body)}</div></div>`).join('')}
+        </div>
+        ${activeTk.status !== 'closed' ? `<div class="cluster" style="--cluster-gap: 0.5rem"><input class="input" id="sr_msg" placeholder="Write a reply..." style="flex: 1"><button class="button button-sm" type="button" data-action="submit-support-reply">Send Reply</button></div>` : ''}
+      </div>
+    </div>` : ''}`;
   }
 
   if (state.tab === 'admin_dns') {
@@ -2120,6 +2317,38 @@ function renderModal() {
         <button class="button button-outline" type="button" data-action="close-modal">Cancel</button>
       </div>
     </div>`;
+  } else if (m.kind === 'server_monitor') {
+    const mn = m.mon || { enabled: false, check_port: 80, check_path: '/', fail_threshold: 3, max_reboots: 3, window_minutes: 60, cooldown_sec: 60, paused_reason: '', state: 'INACTIVE' };
+    title = `Auto-Recovery Monitor — ${m.name}`;
+    desc = `Current state: ${mn.state}${mn.paused_reason ? ` (paused: ${mn.paused_reason})` : ''}. Automatically pauses on manual stop and waits for manual reboot cooldown.`;
+    body = `<div class="field-group">
+      <div class="as-grid-3">
+        <div class="field"><label class="label" for="mn_en">Monitor</label><select class="select" id="mn_en"><option value="0" ${!mn.enabled ? 'selected' : ''}>Disabled</option><option value="1" ${mn.enabled ? 'selected' : ''}>Enabled</option></select></div>
+        <div class="field"><label class="label" for="mn_port">Check Port</label><input class="input" id="mn_port" type="number" value="${esc(mn.check_port || 80)}"></div>
+        <div class="field"><label class="label" for="mn_path">HTTP Path</label><input class="input as-mono" id="mn_path" value="${esc(mn.check_path || '/')}"></div>
+      </div>
+      <div class="as-grid-2">
+        <div class="field"><label class="label" for="mn_thresh">Failures Before Reboot</label><input class="input" id="mn_thresh" type="number" value="${esc(mn.fail_threshold || 3)}"></div>
+        <div class="field"><label class="label" for="mn_maxr">Max Reboots in Window</label><input class="input" id="mn_maxr" type="number" value="${esc(mn.max_reboots || 3)}"></div>
+        <div class="field"><label class="label" for="mn_win">Rolling Window (min)</label><input class="input" id="mn_win" type="number" value="${esc(mn.window_minutes || 60)}"></div>
+        <div class="field"><label class="label" for="mn_cool">Reboot Cooldown (sec)</label><input class="input" id="mn_cool" type="number" value="${esc(mn.cooldown_sec || 60)}"></div>
+      </div>
+      <div class="cluster" style="--cluster-gap: 0.5rem">
+        <button class="button" type="button" data-action="submit-monitor">Save Monitor</button>
+        <button class="button button-outline" type="button" data-action="close-modal">Cancel</button>
+      </div>
+    </div>`;
+  } else if (m.kind === 'support_ticket') {
+    title = 'New Support Request';
+    desc = 'Our support staff will review your request and notify you upon reply.';
+    body = `<div class="field-group">
+      <div class="field"><label class="label" for="st_subj">Subject</label><input class="input" id="st_subj" placeholder="Need help with my Cloud Server"></div>
+      <div class="field"><label class="label" for="st_msg">Message</label><textarea class="textarea" id="st_msg" rows="4"></textarea></div>
+      <div class="cluster" style="--cluster-gap: 0.5rem">
+        <button class="button" type="button" data-action="submit-support-ticket">Submit Ticket</button>
+        <button class="button button-outline" type="button" data-action="close-modal">Cancel</button>
+      </div>
+    </div>`;
   } else if (m.kind === 'confirm_action') {
     title = m.title || 'Confirm Action';
     desc = m.desc || 'Are you sure you want to proceed?';
@@ -2247,6 +2476,14 @@ document.addEventListener('click', (e) => {
   else if (act === 'submit-admin-dns-cfg') submitAdminDnsConfig();
   else if (act === 'submit-admin-dns-ns') submitAdminDnsNs();
   else if (act === 'delete-admin-dns-ns') deleteAdminDnsNs(btn.dataset.id);
+  else if (act === 'open-monitor') openServerMonitor(btn.dataset.id, btn.dataset.name);
+  else if (act === 'submit-monitor') submitServerMonitor();
+  else if (act === 'mark-notifs-read') markAllNotificationsRead();
+  else if (act === 'submit-smtp-support') submitSmtpAndSupport();
+  else if (act === 'submit-support-ticket') submitSupportTicket();
+  else if (act === 'select-ticket') selectSupportTicket(btn.dataset.id);
+  else if (act === 'submit-support-reply') submitSupportReply();
+  else if (act === 'ticket-action') supportTicketAction(btn.dataset.id, btn.dataset.op);
   else if (act === 'confirm-yes') runConfirmedAction();
 });
 

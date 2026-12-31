@@ -1,0 +1,203 @@
+// Tests for Batch D: Auto-Recovery Monitors, Hardware Abuse Guardrails, SMTP & Password Reset,
+// Notifications Center, Staff Permissions, and Optional Support System.
+
+import std.fs
+import std.http
+import std.json
+import control.agent_client { AgentClient, AgentHttpReply }
+import control.api { ControlApi }
+import control.crypto { ControlError, derive_master_key, random_token_hex }
+import control.db { ControlDb, NodeRow, ServerMonitorRow, UserRow }
+import control.join_firewall { JoinFirewall, NftExecResult }
+import control.join_service { JoinService }
+import control.ops_engine {
+  AbusePolicy,
+  AbuseState,
+  MonitorConfig,
+  MonitorRuntimeState,
+  evaluate_abuse_sample,
+  evaluate_monitor_tick
+}
+
+fn assert_true(cond: Bool, msg: String) {
+  if cond {
+    puts("PASS ${msg}")
+  } else {
+    puts("FAIL ${msg}")
+    exit(1)
+  }
+}
+
+fn test_monitor_and_abuse_state_machines {
+  cfg = MonitorConfig { enabled: true, fail_threshold: 2, max_reboots: 2, window_minutes: 60, cooldown_sec: 30 }
+  st0 = MonitorRuntimeState { paused_reason: "", grace_until_ms: 0, consecutive_failures: 0, auto_reboots: 0, window_start_ms: 0, state: "ACTIVE" }
+
+  // 1st failure -> fail, 2nd failure -> reboot + grace period
+  o1 = evaluate_monitor_tick(cfg, st0, false, 100000)
+  assert_true(o1.action == "fail" && o1.next.consecutive_failures == 1, "monitor 1st failure increments counter")
+  o2 = evaluate_monitor_tick(cfg, o1.next, false, 110000)
+  assert_true(o2.action == "reboot" && o2.next.auto_reboots == 1 && o2.next.grace_until_ms == 140000, "monitor triggers reboot and sets cooldown grace")
+
+  // During grace window -> skip (prevents infinite reboot loop!)
+  o_grace = evaluate_monitor_tick(cfg, o2.next, false, 120000)
+  assert_true(o_grace.action == "skip", "monitor skips probes during post-reboot grace window")
+
+  // After grace window, 2 more failures -> 2nd reboot; then 2 more -> circuit_open
+  o3 = evaluate_monitor_tick(cfg, o2.next, false, 150000)
+  o4 = evaluate_monitor_tick(cfg, o3.next, false, 160000)
+  assert_true(o4.action == "reboot" && o4.next.auto_reboots == 2, "monitor triggers 2nd reboot within window")
+  o5 = evaluate_monitor_tick(cfg, o4.next, false, 200000)
+  o6 = evaluate_monitor_tick(cfg, o5.next, false, 210000)
+  assert_true(o6.action == "circuit_open" && o6.next.state == "CIRCUIT_OPEN", "monitor opens circuit after max_reboots")
+
+  // Manual stop pauses monitor completely
+  st_paused = MonitorRuntimeState { paused_reason: "manual_stop", grace_until_ms: 0, consecutive_failures: 0, auto_reboots: 0, window_start_ms: 0, state: "ACTIVE" }
+  assert_true(evaluate_monitor_tick(cfg, st_paused, false, 300000).action == "skip", "monitor skips probes when manually stopped")
+
+  // Hardware abuse guardrail: warn -> reboot -> suspend_shutdown
+  pol = AbusePolicy { max_load_per_vcpu: 4.0, max_reboots: 2, window_minutes: 360 }
+  a0 = AbuseState { abuse_reboots: 0, window_start_ms: 0, warned: false }
+  // Exclusive CPU at 100% with normal load is legitimate -> ok
+  d_ok = evaluate_abuse_sample(pol, a0, 2, false, 2.5, true, 1000)
+  assert_true(d_ok.action == "ok", "exclusive CPU at 100% with normal load is allowed")
+  // Shared CPU sustained 100% -> warn -> reboot -> reboot -> suspend_shutdown
+  d1 = evaluate_abuse_sample(pol, a0, 1, true, 1.0, true, 2000)
+  assert_true(d1.action == "warn", "abuse guardrail warns first")
+  d2 = evaluate_abuse_sample(pol, d1.next, 1, true, 1.0, true, 3000)
+  assert_true(d2.action == "reboot" && d2.next.abuse_reboots == 1, "abuse guardrail triggers 1st reboot")
+  d3 = evaluate_abuse_sample(pol, d2.next, 1, true, 1.0, true, 4000)
+  assert_true(d3.action == "reboot" && d3.next.abuse_reboots == 2, "abuse guardrail triggers 2nd reboot")
+  d4 = evaluate_abuse_sample(pol, d3.next, 1, true, 1.0, true, 5000)
+  assert_true(d4.action == "suspend_shutdown", "abuse guardrail forces shutdown after max_reboots")
+}
+
+fn test_smtp_reset_support_notifications_and_monitor_api {
+  tmp_db = "/tmp/airsailer-test-ops-${random_token_hex(6)}.db"
+  defer {
+    _ = fs.delete(tmp_db)
+    _ = fs.delete("${tmp_db}-wal")
+    _ = fs.delete("${tmp_db}-shm")
+  }
+  key32 = switch derive_master_key("test-ops-master-key-0123456789abcdef") {
+    case k: Bytes { k }
+    case ControlError { return }
+  }
+  cdb = switch ControlDb.open(tmp_db, true) {
+    case d: ControlDb { d }
+    case ControlError { return }
+  }
+  defer cdb.close()
+
+  boss = switch cdb.reset_superadmin("admin@airsailer.io", "BossPass123!") {
+    case u: UserRow { u }
+    case ControlError { return }
+  }
+  alice = switch cdb.create_user("alice@example.com", "AlicePass123!", "user") {
+    case u: UserRow { u }
+    case ControlError { return }
+  }
+  staff = switch cdb.create_user("helper@example.com", "HelperPass123!", "user") {
+    case u: UserRow { u }
+    case ControlError { return }
+  }
+  boss_tok = switch cdb.create_session(boss.id, true) { case t: String { t } case ControlError { "" } }
+  alice_tok = switch cdb.create_session(alice.id, true) { case t: String { t } case ControlError { "" } }
+  staff_tok = switch cdb.create_session(staff.id, true) { case t: String { t } case ControlError { "" } }
+
+  fake_fw = JoinFirewall.new((_c: String, _a: Array(String)): NftExecResult { NftExecResult { status: 0, stderr: "" } })
+  jsvc = JoinService.create(key32, fake_fw, 9444, "127.0.0.1", false)
+  ag = AgentClient.new((_m, _u, _b, _t) { AgentHttpReply { status: 200, body: "{\"ok\":true}" } })
+  api = ControlApi.new(tmp_db, key32, "tok", ag, jsvc)
+
+  // SMTP config (encrypted at rest)
+  assert_true(api.handle(http.Request.build("PUT", "/api/v1/admin/smtp", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"host\":\"smtp.example.com\",\"port\":587,\"tls_mode\":\"starttls\",\"username\":\"mailer\",\"password\":\"SecretSmtp123!\",\"from_email\":\"noreply@example.com\"}".bytes)).status == 200, "admin can configure SMTP settings")
+  r_smtp = api.handle(http.Request.build("GET", "/api/v1/admin/smtp", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ]))
+  assert_true(r_smtp.status == 200 && (r_smtp.body_text() ?? "").contains("\"password_configured\":true") && !(r_smtp.body_text() ?? "").contains("SecretSmtp123!"), "GET /api/v1/admin/smtp masks encrypted password")
+
+  // Support gated until enabled; staff permissions grant queue access
+  assert_true(api.handle(http.Request.build("GET", "/api/v1/support/tickets", [
+    http.Header { name: "Authorization", value: "Bearer ${alice_tok}" }
+  ])).status == 403, "support tickets blocked (403) when support_enabled is false")
+  assert_true(api.handle(http.Request.build("PUT", "/api/v1/admin/support-service", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"support_enabled\":true}".bytes)).status == 200, "admin enables support service")
+  assert_true(api.handle(http.Request.build("PUT", "/api/v1/admin/staff/${staff.id}/permissions", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"permissions\":\"customers.read,support.read,support.reply,support.transfer,support.close\"}".bytes)).status == 200, "admin grants staff support permissions")
+
+  // Alice creates ticket -> staff sees in unassigned queue -> takes -> replies -> Alice gets notification -> closes
+  r_tk = api.handle(http.Request.build("POST", "/api/v1/support/tickets", [
+    http.Header { name: "Authorization", value: "Bearer ${alice_tok}" }
+  ], "{\"subject\":\"Server help\",\"message\":\"My web server needs attention\"}".bytes))
+  assert_true(r_tk.status == 201, "customer creates support ticket")
+  tid = switch json.Json.parse(r_tk.body_text() ?? "") { case v: json.Json { v.str("id") ?? "" } case json.JsonError { "" } }
+  r_q = api.handle(http.Request.build("GET", "/api/v1/support/tickets?view=unassigned", [
+    http.Header { name: "Authorization", value: "Bearer ${staff_tok}" }
+  ]))
+  assert_true(r_q.status == 200 && (r_q.body_text() ?? "").contains(tid), "staff sees ticket in unassigned queue")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/support/tickets/${tid}/action", [
+    http.Header { name: "Authorization", value: "Bearer ${staff_tok}" }
+  ], "{\"action\":\"take\"}".bytes)).status == 200, "staff takes support ticket")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/support/tickets/${tid}/messages", [
+    http.Header { name: "Authorization", value: "Bearer ${staff_tok}" }
+  ], "{\"message\":\"Looking into it now!\"}".bytes)).status == 201, "staff replies to support ticket")
+  r_ntf = api.handle(http.Request.build("GET", "/api/v1/notifications", [
+    http.Header { name: "Authorization", value: "Bearer ${alice_tok}" }
+  ]))
+  assert_true(r_ntf.status == 200 && (r_ntf.body_text() ?? "").contains("New reply on"), "staff reply creates account notification for customer")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/notifications/read-all", [
+    http.Header { name: "Authorization", value: "Bearer ${alice_tok}" }
+  ])).status == 200, "customer marks notifications read")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/support/tickets/${tid}/action", [
+    http.Header { name: "Authorization", value: "Bearer ${staff_tok}" }
+  ], "{\"action\":\"close\"}".bytes)).status == 200, "staff closes support ticket")
+
+  // Server monitor lifecycle coupling (manual stop pauses, manual start resumes with grace)
+  n1 = switch cdb.register_node("mon-node", "10.99.0.10", "198.51.100.10", "https://10.99.0.10:9443", "10.100.10.0/24") {
+    case n: NodeRow { n }
+    case ControlError { return }
+  }
+  r_ct = api.handle(http.Request.build("POST", "/api/v1/containers", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"node_id\":\"${n1.id}\",\"name\":\"mon-app\",\"ram_mb\":512,\"disk_gb\":10}".bytes))
+  cid = switch json.Json.parse(r_ct.body_text() ?? "") { case v: json.Json { v.str("id") ?? "" } case json.JsonError { "" } }
+  assert_true(api.handle(http.Request.build("PUT", "/api/v1/containers/${cid}/monitor", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"enabled\":true,\"check_port\":8080,\"check_path\":\"/health\",\"max_reboots\":3,\"window_minutes\":60,\"cooldown_sec\":45}".bytes)).status == 200, "PUT /api/v1/containers/:id/monitor enables server monitor")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/containers/${cid}/stop", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ])).status == 200, "manual stop succeeds")
+  m_stopped = switch cdb.get_server_monitor(cid) {
+    case m: ServerMonitorRow { m.paused_reason == "manual_stop" }
+    else { false }
+  }
+  assert_true(m_stopped, "manual stop automatically pauses server monitor")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/containers/${cid}/start", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ])).status == 200, "manual start succeeds")
+  m_started = switch cdb.get_server_monitor(cid) {
+    case m: ServerMonitorRow { m.paused_reason == "" && m.grace_until_ms > 0 }
+    else { false }
+  }
+  assert_true(m_started, "manual start resumes server monitor with startup grace window")
+
+  // Password reset token flow revokes active sessions
+  raw_rst = switch cdb.create_password_reset_token("alice@example.com", 30) {
+    case t: String { t }
+    else { "" }
+  }
+  assert_true(raw_rst.size >= 32, "create_password_reset_token issues 256-bit token")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/auth/password-reset/confirm", [], "{\"token\":\"${raw_rst}\",\"new_password\":\"NewAlicePass456!\"}".bytes)).status == 200, "password reset confirm succeeds")
+  assert_true(api.handle(http.Request.build("GET", "/api/v1/auth/me", [
+    http.Header { name: "Authorization", value: "Bearer ${alice_tok}" }
+  ])).status == 401, "old session revoked after password reset")
+}
+
+fn main {
+  test_monitor_and_abuse_state_machines()
+  test_smtp_reset_support_notifications_and_monitor_api()
+}
