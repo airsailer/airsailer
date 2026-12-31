@@ -27,7 +27,7 @@ pub fn render_service_bootstrap_script(
   }
 
   if recipe_id == "postgresql" {
-    return "set -e; ${wait_net}; apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq postgresql && PG_CONF=$(find /etc/postgresql -name postgresql.conf | head -n1) && PG_HBA=$(find /etc/postgresql -name pg_hba.conf | head -n1) && grep -q \"listen_addresses = '*'\" \"$PG_CONF\" || echo \"listen_addresses = '*'\" >> \"$PG_CONF\" && grep -q '0.0.0.0/0' \"$PG_HBA\" || echo 'host all all 0.0.0.0/0 scram-sha-256' >> \"$PG_HBA\" && systemctl enable --now postgresql && systemctl restart postgresql && su - postgres -c \"psql -tc \\\"SELECT 1 FROM pg_roles WHERE rolname='app'\\\" | grep -q 1 || psql -c \\\"CREATE ROLE app WITH LOGIN PASSWORD '${auth_secret}'\\\"\" && su - postgres -c \"psql -tc \\\"SELECT 1 FROM pg_database WHERE datname='app'\\\" | grep -q 1 || createdb -O app app\""
+    return "set -e; ${wait_net}; apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq postgresql && PG_CONF=$(find /etc/postgresql -name postgresql.conf | head -n1) && PG_HBA=$(find /etc/postgresql -name pg_hba.conf | head -n1) && grep -q \"^listen_addresses = '*'\" \"$PG_CONF\" || echo \"listen_addresses = '*'\" >> \"$PG_CONF\" && grep -q '^host all all 0.0.0.0/0' \"$PG_HBA\" || echo 'host all all 0.0.0.0/0 scram-sha-256' >> \"$PG_HBA\" && systemctl enable --now postgresql && systemctl restart postgresql && su - postgres -c \"psql -tc \\\"SELECT 1 FROM pg_roles WHERE rolname='app'\\\" | grep -q 1 || psql -c \\\"CREATE ROLE app WITH LOGIN PASSWORD '${auth_secret}'\\\"\" && su - postgres -c \"psql -tc \\\"SELECT 1 FROM pg_database WHERE datname='app'\\\" | grep -q 1 || createdb -O app app\""
   }
 
   if recipe_id == "valkey" {

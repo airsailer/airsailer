@@ -283,9 +283,10 @@ pub class AgentService {
           }
           case nil { self.config.network_mode }
         }
+        default_link = if mode == NetworkMode.veth_routed { "" } else { self.config.public_iface }
         nets.push(Network {
           mode: mode,
-          link: item.str("link") ?? self.config.public_iface,
+          link: item.str("link") ?? default_link,
           ip: item.str("ip") ?? "",
           gateway: item.str("gateway") ?? "dev",
           l2proxy: item.bool("l2proxy") ?? true,
