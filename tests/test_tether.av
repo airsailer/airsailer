@@ -358,7 +358,8 @@ fn test_tether_enrollment_and_live_mtls_ui {
 
   r_ui = fwd(http.Request.build("GET", "/"))
   assert_true(r_ui.status == 200 && (r_ui.body_text() ?? "").contains("alumna-shadcn.css"), "tether forwards Web UI HTML over keep-alive native mTLS")
-  assert_true((r_ui.headers().get("x-frame-options") ?? "") == "DENY" && (r_ui.headers().get("x-content-type-options") ?? "") == "nosniff" && (r_ui.headers().get("content-security-policy") ?? "").contains("script-src 'self'"), "tether preserves CSP, X-Frame-Options, and nosniff headers on HTML")
+  ui_csp = r_ui.headers().get("content-security-policy") ?? ""
+  assert_true((r_ui.headers().get("x-frame-options") ?? "") == "DENY" && (r_ui.headers().get("x-content-type-options") ?? "") == "nosniff" && ui_csp.contains("script-src 'self' 'sha256-"), "tether preserves CSP with importmap SHA-256 hash, X-Frame-Options, and nosniff headers on HTML")
 
   r_css = fwd(http.Request.build("GET", "/css/alumna-shadcn.css"))
   assert_true(r_css.status == 200 && (r_css.headers().get("content-type") ?? "").contains("text/css") && (r_css.headers().get("cache-control") ?? "").contains("max-age=300"), "tether forwards Alumna ShadCN CSS with text/css and browser cache header")

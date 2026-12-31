@@ -165,6 +165,9 @@ pub class ControlApi {
           .header("X-Content-Type-Options", "nosniff")
           .header("Cache-Control", asset.cache_control)
       }
+      if path.starts_with("/components/") || path.starts_with("/_alumna/") || path.starts_with("/css/") || path == "/favicon.ico" {
+        return err_resp(404, "asset not found")
+      }
     }
 
     if method == "GET" && path == "/api/v1/health" {
