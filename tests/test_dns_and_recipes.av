@@ -433,7 +433,7 @@ fn test_service_provisioner_scripts {
   vc = render_service_cluster_init_script("valkey", "cluster", ["10.100.1.4", "10.100.2.2", "10.100.3.2", "10.100.4.2", "10.100.1.5", "10.100.2.3"], "sec123")
   assert_true(vc.contains("valkey-cli") && vc.contains("--cluster create"), "valkey cluster init renders valkey-cli --cluster create")
   gs = render_service_bootstrap_script("garnet", "cluster", "gn1", 0, "10.100.1.6", ["10.100.1.6", "10.100.2.4", "10.100.3.3", "10.100.4.3", "10.100.1.7", "10.100.2.5"], "sec123")
-  assert_true(gs.contains("GarnetServer") && gs.contains("DOTNET_ROOT=/usr/share/dotnet") && gs.contains("--cluster") && gs.contains("PING"), "garnet cluster bootstrap installs .NET 10 runtime, downloads GarnetServer with --cluster, and verifies PING")
+  assert_true(gs.contains("GarnetServer") && gs.contains("libaio1t64") && gs.contains("DOTNET_ROOT=/usr/share/dotnet") && gs.contains("--cluster-password sec123") && gs.contains("PING"), "garnet cluster bootstrap installs .NET 10 + libaio1t64, configures cluster auth, and verifies PING")
   gc = render_service_cluster_init_script("garnet", "cluster", ["10.100.1.6", "10.100.2.4", "10.100.3.3", "10.100.4.3", "10.100.1.7", "10.100.2.5"], "sec123")
   assert_true(gc.contains("CLUSTER ADDSLOTSRANGE 0 5460") && gc.contains("CLUSTER MEET"), "garnet cluster init assigns 16384 slots and meets peers")
   ns = render_service_bootstrap_script("nats", "cluster", "ev1", 0, "10.100.1.8", ["10.100.1.8", "10.100.2.6", "10.100.3.4"], "sec123")
