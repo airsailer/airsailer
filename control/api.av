@@ -451,7 +451,7 @@ pub class ControlApi {
       }
     }
     if path == "/api/v1/dns/zones" {
-      if method == "GET" { return self.handle_list_dns_zones(cdb, sess) }
+      if method == "GET" { return self.handle_list_dns_zones(cdb, sess, req.query() ?? "") }
       if method == "POST" { return self.handle_create_dns_zone(cdb, sess, body) }
     }
     if path.starts_with("/api/v1/dns/zones/") {
@@ -486,7 +486,7 @@ pub class ControlApi {
       return self.handle_plan_recipe(cdb, body)
     }
     if path == "/api/v1/services" {
-      if method == "GET" { return self.handle_list_services(cdb, sess) }
+      if method == "GET" { return self.handle_list_services(cdb, sess, req.query() ?? "") }
       if method == "POST" { return self.handle_create_service(cdb, sess, body) }
     }
     if path.starts_with("/api/v1/services/") && method == "DELETE" {
@@ -3061,13 +3061,18 @@ pub class ControlApi {
 
   // --- Managed DNS Zones & Records ---
 
-  fn handle_list_dns_zones(cdb: ControlDb, sess: SessionRow): http.Response {
+  fn handle_list_dns_zones(cdb: ControlDb, sess: SessionRow, query: String = ""): http.Response {
+    filter_pid = query_param_value(query, "project_id")
+    if filter_pid.size > 0 && !self.can_access_project(cdb, sess, filter_pid) {
+      return err_resp(403, "access denied to project '${filter_pid}'")
+    }
     zones = switch cdb.list_dns_zones() {
       case xs: Array(DnsZoneRow) { xs }
       case err: ControlError { return err_resp(500, err.message()) }
     }
     parts: Array(String) = []
     for z in zones {
+      if filter_pid.size > 0 && z.project_id != filter_pid { continue }
       if !self.can_access_project(cdb, sess, z.project_id) { continue }
       b = json.Json.object()
       b.set("id", z.id)
@@ -3541,13 +3546,18 @@ pub class ControlApi {
     ok_json(render_recipe_plan_json(plan))
   }
 
-  fn handle_list_services(cdb: ControlDb, sess: SessionRow): http.Response {
+  fn handle_list_services(cdb: ControlDb, sess: SessionRow, query: String = ""): http.Response {
+    filter_pid = query_param_value(query, "project_id")
+    if filter_pid.size > 0 && !self.can_access_project(cdb, sess, filter_pid) {
+      return err_resp(403, "access denied to project '${filter_pid}'")
+    }
     svcs = switch cdb.list_services() {
       case xs: Array(ServiceRow) { xs }
       case err: ControlError { return err_resp(500, err.message()) }
     }
     parts: Array(String) = []
     for s in svcs {
+      if filter_pid.size > 0 && s.project_id != filter_pid { continue }
       if !self.can_access_project(cdb, sess, s.project_id) { continue }
       b = json.Json.object()
       b.set("id", s.id)
@@ -3767,6 +3777,17 @@ fn check_tether_transport_policy(cdb: ControlDb, user_id: String, role: String, 
     return true
   }
   ControlError.new_err("forbidden: privileged access requires airsailer-tether")
+}
+
+fn query_param_value(query: String, key: String): String {
+  prefix = "${key}="
+  for part in query.split("&") {
+    p = part.strip()
+    if p.starts_with(prefix) {
+      return p.slice(prefix.size, p.size).strip()
+    }
+  }
+  ""
 }
 
 fn ok_json(body: String): http.Response {

@@ -337,6 +337,17 @@ fn test_dns_nsd_and_services_api {
   eve_body = r_eve_z.body_text() ?? ""
   assert_true(r_eve_z.status == 201 && eve_body.contains("pending_verification") && eve_body.contains("river.ns.airsailer.io"), "cross-tenant DNS claim receives strictly distinct NS pair in pending_verification")
 
+  // ?project_id= scopes GET /api/v1/dns/zones and GET /api/v1/services cleanly
+  eve_pid = switch json.Json.parse(eve_body) { case v: json.Json { v.str("project_id") ?? "" } case json.JsonError { "" } }
+  r_sc_z = api.handle(http.Request.build("GET", "/api/v1/dns/zones?project_id=${eve_pid}", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ]))
+  assert_true(r_sc_z.status == 200 && (r_sc_z.body_text() ?? "").contains("pending_verification") && !(r_sc_z.body_text() ?? "").contains("\"active\""), "GET /api/v1/dns/zones?project_id= scopes zones to requested project")
+  r_sc_s = api.handle(http.Request.build("GET", "/api/v1/services?project_id=${eve_pid}", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ]))
+  assert_true(r_sc_s.status == 200 && (r_sc_s.body_text() ?? "") == "[]", "GET /api/v1/services?project_id= scopes services to requested project")
+
   // Reordered NS pair defense-in-depth: a pending zone with ["flowers", "mountain"] cannot
   // supersede an active zone with ["mountain", "flowers"].
   z_rev = switch cdb.create_dns_zone("prj_rev_test", "airsailer.example", "nsd", "pending_verification", "[\"flowers.ns.airsailer.io\",\"mountain.ns.airsailer.io\"]") {
