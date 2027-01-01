@@ -4884,12 +4884,18 @@ pub class ControlApi {
     // Scale-out: clone hardware profile from member 0 and place new members on uncordoned active nodes.
     proto = switch cdb.get_container(cids[0]) {
       case c: ContainerRow { c }
-      else { return err_resp(500, "primary member container not found") }
+      else {
+        if jid.size > 0 { _ = cdb.finish_operation_job(jid, "failed", "primary member container not found") }
+        return err_resp(500, "primary member container not found")
+      }
     }
     proto_tier = switch cdb.get_container_storage_tier(proto.id) { case s: String { s } case ControlError { "ssd" } }
     all_nodes = switch cdb.list_active_nodes() {
       case xs: Array(NodeRow) { xs }
-      case ControlError { return err_resp(500, "failed to list cluster nodes") }
+      case ControlError {
+        if jid.size > 0 { _ = cdb.finish_operation_job(jid, "failed", "failed to list cluster nodes") }
+        return err_resp(500, "failed to list cluster nodes")
+      }
     }
     nodes: Array(NodeRow) = []
     for cand in all_nodes {
@@ -4898,6 +4904,10 @@ pub class ControlApi {
       nodes.push(cand)
     }
     if nodes.size == 0 {
+      if jid.size > 0 {
+        _ = cdb.update_operation_step(jid, 1, "failed", "no schedulable active nodes")
+        _ = cdb.finish_operation_job(jid, "failed", "no schedulable active nodes")
+      }
       return err_resp(400, "no schedulable (uncordoned) active cluster nodes available")
     }
     new_cids: Array(String) = []
@@ -5044,7 +5054,10 @@ pub class ControlApi {
     webhook_secret = random_token_hex(24)
     all_nodes = switch cdb.list_active_nodes() {
       case xs: Array(NodeRow) { xs }
-      case ControlError { return err_resp(500, "failed to list nodes") }
+      case ControlError {
+        if jid.size > 0 { _ = cdb.finish_operation_job(jid, "failed", "failed to list nodes") }
+        return err_resp(500, "failed to list nodes")
+      }
     }
     nodes: Array(NodeRow) = []
     for cand in all_nodes {
