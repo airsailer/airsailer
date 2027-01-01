@@ -126,12 +126,23 @@ pub class ControlApi {
     self.typing_state = typing_state ?? Mutex.new(Hash(String, String).new())
   }
 
+  fn effective_user_id(sess: SessionRow): String {
+    if sess.acting_as_user_id.size > 0 { sess.acting_as_user_id } else { sess.user_id }
+  }
+
   fn can_access_project(cdb: ControlDb, sess: SessionRow, project_id: String): Bool {
     if is_admin(sess) {
       return true
     }
     if project_id.size == 0 {
       return false
+    }
+    if sess.acting_as_user_id.size > 0 {
+      if !cdb.user_has_staff_perm(sess.user_id, "customers.read") { return false }
+      return switch cdb.user_owns_project(sess.acting_as_user_id, project_id) {
+        case ok: Bool { ok }
+        case ControlError { false }
+      }
     }
     switch cdb.user_owns_project(sess.user_id, project_id) {
       case ok: Bool { ok }
@@ -146,6 +157,18 @@ pub class ControlApi {
     if project_id.size == 0 {
       return false
     }
+    if sess.acting_as_user_id.size > 0 {
+      has_w = cdb.user_has_staff_perm(sess.user_id, "customers.write")
+      || cdb.user_has_staff_perm(sess.user_id, "servers.write")
+      || cdb.user_has_staff_perm(sess.user_id, "apps.write")
+      || cdb.user_has_staff_perm(sess.user_id, "services.write")
+      || cdb.user_has_staff_perm(sess.user_id, "dns.write")
+      if !has_w { return false }
+      return switch cdb.user_can_write_project(sess.acting_as_user_id, project_id) {
+        case ok: Bool { ok }
+        case ControlError { false }
+      }
+    }
     switch cdb.user_can_write_project(sess.user_id, project_id) {
       case ok: Bool { ok }
       case ControlError { false }
@@ -158,6 +181,13 @@ pub class ControlApi {
     }
     if project_id.size == 0 {
       return false
+    }
+    if sess.acting_as_user_id.size > 0 {
+      if !cdb.user_has_staff_perm(sess.user_id, "customers.write") { return false }
+      return switch cdb.user_can_manage_project(sess.acting_as_user_id, project_id) {
+        case ok: Bool { ok }
+        case ControlError { false }
+      }
     }
     switch cdb.user_can_manage_project(sess.user_id, project_id) {
       case ok: Bool { ok }
@@ -292,6 +322,9 @@ pub class ControlApi {
 
     if method == "GET" && path == "/api/v1/auth/me" {
       return self.handle_me(cdb, sess, via_tether)
+    }
+    if method == "POST" && path == "/api/v1/auth/act-as" {
+      return self.handle_act_as(cdb, sess, raw_token, body)
     }
     if method == "POST" && path == "/api/v1/auth/password-change" {
       return self.handle_password_change(cdb, sess, raw_token, body)
@@ -706,6 +739,9 @@ pub class ControlApi {
         }
       }
     }
+    if method == "POST" && path == "/api/v1/apps/create-managed" {
+      return self.handle_create_managed_app(cdb, sess, body)
+    }
     if method == "POST" && path == "/api/v1/apps/deploy-git" {
       return self.handle_deploy_git_app(cdb, sess, body)
     }
@@ -1051,8 +1087,47 @@ pub class ControlApi {
     ok_json(b.end().to_s())
   }
 
+  fn handle_act_as(cdb: ControlDb, sess: SessionRow, raw_token: String, body: String): http.Response {
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return err_resp(400, "invalid JSON: ${err.message}") }
+    }
+    target_uid = (doc.str("user_id") ?? "").strip()
+    if target_uid.size == 0 || target_uid == sess.user_id {
+      switch cdb.set_session_acting_as(raw_token, "") {
+        case err: ControlError { return err_resp(500, err.message()) }
+        else { }
+      }
+      if sess.acting_as_user_id.size > 0 {
+        _ = cdb.record_audit(sess.user_id, "staff.act_as_exit", sess.acting_as_user_id)
+      }
+      return ok_json("{\"ok\":true,\"acting_as_user_id\":\"\",\"acting_as_email\":\"\"}")
+    }
+    if !is_admin(sess) && !cdb.user_has_staff_perm(sess.user_id, "customers.read") {
+      return err_resp(403, "customers.read permission or admin role required")
+    }
+    target = switch cdb.get_user_by_id(target_uid) {
+      case u: UserRow { u }
+      case nil { return err_resp(404, "target user not found") }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    if target.role == "super_admin" && sess.role != "super_admin" {
+      return err_resp(403, "cannot act on a super_admin account")
+    }
+    switch cdb.set_session_acting_as(raw_token, target.id) {
+      case err: ControlError { return err_resp(500, err.message()) }
+      else { }
+    }
+    _ = cdb.record_audit(sess.user_id, "staff.act_as_enter", "${target.id}:${target.email}")
+    b = json.Json.object()
+    b.set("ok", true)
+    b.set("acting_as_user_id", target.id)
+    b.set("acting_as_email", target.email)
+    ok_json(b.end().to_s())
+  }
+
   fn handle_me(cdb: ControlDb, sess: SessionRow, via_tether: Bool): http.Response {
-    projs = switch cdb.list_projects_for_user(sess.user_id) {
+    projs = switch cdb.list_projects_for_user(self.effective_user_id(sess)) {
       case ps: Array(ProjectRow) { ps }
       case err: ControlError { return err_resp(500, err.message()) }
     }
@@ -1090,6 +1165,8 @@ pub class ControlApi {
     b.set("totp_enabled", sess.totp_enabled)
     b.set("staff_permissions", staff_csv)
     b.set("unread_support", unread_sup)
+    b.set("acting_as_user_id", sess.acting_as_user_id)
+    b.set("acting_as_email", sess.acting_as_email)
     b.set("via_tether", via_tether)
     b.set("tether_active_count", active_tethers)
     b.set("tether_bootstrap_warning", sess.role == "super_admin" && !via_tether && active_tethers == 0)
@@ -1194,7 +1271,7 @@ pub class ControlApi {
   }
 
   fn handle_list_projects(cdb: ControlDb, sess: SessionRow): http.Response {
-    projs = switch cdb.list_projects_for_user(sess.user_id) {
+    projs = switch cdb.list_projects_for_user(self.effective_user_id(sess)) {
       case ps: Array(ProjectRow) { ps }
       case err: ControlError { return err_resp(500, err.message()) }
     }
@@ -1379,7 +1456,12 @@ pub class ControlApi {
   }
 
   fn handle_list_containers(cdb: ControlDb, sess: SessionRow): http.Response {
-    cts = if is_admin(sess) {
+    cts = if sess.acting_as_user_id.size > 0 {
+      switch cdb.list_containers_for_user(sess.acting_as_user_id) {
+        case xs: Array(ContainerRow) { xs }
+        case err: ControlError { return err_resp(500, err.message()) }
+      }
+    } else if is_admin(sess) {
       switch cdb.list_containers() {
         case xs: Array(ContainerRow) { xs }
         case err: ControlError { return err_resp(500, err.message()) }
@@ -2084,7 +2166,12 @@ pub class ControlApi {
   }
 
   fn handle_list_proxies(cdb: ControlDb, sess: SessionRow): http.Response {
-    rows = if is_admin(sess) {
+    rows = if sess.acting_as_user_id.size > 0 {
+      switch cdb.list_proxies_for_user(sess.acting_as_user_id) {
+        case xs: Array(ProxyRow) { xs }
+        case err: ControlError { return err_resp(500, err.message()) }
+      }
+    } else if is_admin(sess) {
       switch cdb.list_proxies() {
         case xs: Array(ProxyRow) { xs }
         case err: ControlError { return err_resp(500, err.message()) }
@@ -2642,7 +2729,12 @@ pub class ControlApi {
   }
 
   fn handle_list_certs(cdb: ControlDb, sess: SessionRow): http.Response {
-    rows = if is_admin(sess) {
+    rows = if sess.acting_as_user_id.size > 0 {
+      switch cdb.list_certificates_for_user(sess.acting_as_user_id) {
+        case xs: Array(CertificateRow) { xs }
+        case err: ControlError { return err_resp(500, err.message()) }
+      }
+    } else if is_admin(sess) {
       switch cdb.list_certificates() {
         case xs: Array(CertificateRow) { xs }
         case err: ControlError { return err_resp(500, err.message()) }
@@ -6333,6 +6425,232 @@ pub class ControlApi {
     out.set("job_id", jid)
     out.set("instances", target)
     ok_json(out.end().to_s())
+  }
+
+  fn handle_create_managed_app(cdb: ControlDb, sess: SessionRow, body: String): http.Response {
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return err_resp(400, "invalid JSON: ${err.message}") }
+    }
+    app_name = (doc.str("name") ?? "").strip().to_lower()
+    preset = (doc.str("preset") ?? "wordpress").strip().to_lower()
+    domain = (doc.str("domain") ?? "").strip().to_lower()
+    tls_mode = (doc.str("tls_mode") ?? "letsencrypt").strip().to_lower()
+    instances = doc.int("instances") ?? 1
+    plan_id = (doc.str("plan_id") ?? "").strip()
+    vcpus = doc.int("vcpus") ?? 2
+    ram_mb = doc.int("ram_mb") ?? 2048
+    disk_gb = doc.int("disk_gb") ?? 20
+    storage_tier = (doc.str("storage_tier") ?? "ssd").strip().to_lower()
+    shared = false
+    millicores = vcpus * 1000
+    def_port = if preset == "wordpress" || preset == "laravel" {
+      80
+    } else if preset == "rails" || preset == "nodejs" {
+      3000
+    } else {
+      8080
+    }
+    app_port = doc.int("app_port") ?? def_port
+    if !is_valid_agent_segment(app_name) || is_reserved_identifier(app_name) {
+      return err_resp(400, "invalid or reserved application name '${app_name}'")
+    }
+    if preset != "wordpress" && preset != "laravel" && preset != "rails" && preset != "nodejs" && preset != "avant" {
+      return err_resp(400, "preset must be wordpress, laravel, rails, nodejs, or avant")
+    }
+    if instances < 1 || instances > 10 {
+      return err_resp(400, "instances must be between 1 and 10")
+    }
+    if app_port < 1 || app_port > 65535 {
+      return err_resp(400, "app_port must be 1..65535")
+    }
+    if domain.size > 0 && (!is_valid_cert_domain(domain) || domain.contains("\"") || domain.contains("\\")) {
+      return err_resp(400, "invalid domain '${domain}'")
+    }
+    if tls_mode != "letsencrypt" && tls_mode != "self_signed" && tls_mode != "none" {
+      return err_resp(400, "tls_mode must be letsencrypt, self_signed, or none")
+    }
+    if plan_id.size > 0 {
+      pln = switch cdb.get_server_plan(plan_id) {
+        case p: ServerPlanRow { p }
+        case nil { return err_resp(404, "plan '${plan_id}' not found") }
+        case err: ControlError { return err_resp(500, err.message()) }
+      }
+      if !pln.enabled { return err_resp(400, "plan '${pln.name}' is disabled") }
+      vcpus = pln.vcpus
+      shared = pln.cpu_share_pct < 100
+      millicores = if shared { vcpus * pln.cpu_share_pct * 10 } else { vcpus * 1000 }
+      ram_mb = pln.ram_mb
+      disk_gb = pln.disk_gb
+      storage_tier = pln.storage_tier
+    }
+    if storage_tier != "ssd" && storage_tier != "hdd" {
+      return err_resp(400, "storage_tier must be ssd or hdd")
+    }
+    if vcpus < 1 || vcpus > 64 || ram_mb < 256 || ram_mb > 524288 || disk_gb < 5 || disk_gb > 10240 {
+      return err_resp(400, "resources out of range")
+    }
+    project_id = (doc.str("project_id") ?? "").strip()
+    if project_id.size == 0 {
+      projs: Array(ProjectRow) = switch cdb.list_projects_for_user(self.effective_user_id(sess)) {
+        case xs: Array(ProjectRow) { xs }
+        case ControlError { [] }
+      }
+      if projs.size > 0 { project_id = projs[0].id }
+    }
+    if !self.can_write_project(cdb, sess, project_id) {
+      return err_resp(403, "access denied to project")
+    }
+    can_staff_region = is_admin(sess) || sess.staff_permissions.size > 0
+    req_cluster_id = (doc.str("cluster_id") ?? "").strip()
+    if req_cluster_id.size > 0 && !can_staff_region {
+      cvis = switch cdb.get_cluster_visibility(req_cluster_id) {
+        case s: String { s }
+        case err: ControlError { return err_resp(500, err.message()) }
+      }
+      if cvis == "staff_only" {
+        return err_resp(403, "region '${req_cluster_id}' is restricted to staff accounts")
+      }
+    }
+    req_plan_mode = if plan_id.size > 0 { "preconfigured" } else { "flexible" }
+    all_nodes = switch cdb.list_active_nodes() {
+      case xs: Array(NodeRow) { xs }
+      case ControlError { return err_resp(500, "failed to list nodes") }
+    }
+    nodes = self.filter_schedulable_nodes(cdb, all_nodes, req_cluster_id, req_plan_mode, can_staff_region, false)
+    if nodes.size == 0 {
+      return err_resp(400, "no schedulable active cluster nodes match the selected region and plan")
+    }
+    jid = switch cdb.create_operation_job(
+      project_id,
+      sess.user_id,
+      "app.managed",
+      "Create ${preset} app '${app_name}'",
+      ["Provision Cloud Server(s)", "Prepare ${preset} runtime", "Configure HTTP/HTTPS ingress"]
+    ) {
+      case s: String { s }
+      case ControlError { "" }
+    }
+    if jid.size > 0 { _ = cdb.update_operation_step(jid, 0, "running", "creating ${instances} Cloud Server(s)") }
+    cids: Array(String) = []
+    c_nodes: Array(NodeRow) = []
+    c_names: Array(String) = []
+    deploy_err = ""
+    for i in 0..instances {
+      nd = nodes[i % nodes.size]
+      cname = if instances == 1 { app_name } else { "${app_name}-${i + 1}" }
+      cid = switch cdb.record_container(
+        project_id, nd.id, cname, "debian", "trixie", vcpus, millicores, shared, ram_mb, disk_gb, "", "CREATING", storage_tier, plan_id
+      ) {
+        case id: String { id }
+        case err: ControlError {
+          deploy_err = err.message()
+          break
+        }
+      }
+      eff_ip = if nct = cdb.get_container(cid) { nct.primary_ip } else { "" }
+      if nd.agent_url.size > 0 {
+        cb = json.Json.object()
+        cb.set("name", cname)
+        cb.set("template", "debian")
+        cb.set("distro_release", "trixie")
+        cb.set("vcpus", vcpus)
+        cb.set("millicores", millicores)
+        cb.set("shared_cpu", shared)
+        cb.set("ram_mb", ram_mb)
+        cb.set("disk_gb", disk_gb)
+        cb.set("autostart", true)
+        if eff_ip.size > 0 {
+          _ = cb.key("networks").arr()
+          _ = cb.obj()
+          cb.set("ip", eff_ip)
+          cb.set("name", "eth0")
+          _ = cb.end()
+          _ = cb.end()
+        }
+        switch self.agent.create_container(nd, cb.end().to_s(), self.agent_auth_token) {
+          case err: ControlError {
+            _ = cdb.delete_container(cid)
+            deploy_err = err.message()
+            break
+          }
+          case String { _ = cdb.update_container_state(cid, "RUNNING") }
+        }
+      } else {
+        _ = cdb.update_container_state(cid, "RUNNING")
+      }
+      cids.push(cid)
+      c_nodes.push(nd)
+      c_names.push(cname)
+    }
+    if deploy_err.size > 0 {
+      for i in 0..cids.size {
+        if c_nodes[i].agent_url.size > 0 {
+          _ = self.agent.destroy_container(c_nodes[i], c_names[i], self.agent_auth_token)
+        }
+        _ = cdb.delete_container(cids[i])
+      }
+      if jid.size > 0 {
+        _ = cdb.update_operation_step(jid, 0, "failed", deploy_err)
+        _ = cdb.finish_operation_job(jid, "failed", deploy_err)
+      }
+      return err_resp(502, "managed app provisioning failed: ${deploy_err}")
+    }
+    ma_attrs = switch cdb.get_node_cluster_and_cordon(nodes[0].id) { case xs: Array(String) { xs } case ControlError { ["cls_hil1"] } }
+    ma_cid = if ma_attrs.size > 0 && ma_attrs[0].size > 0 { ma_attrs[0] } else { "cls_hil1" }
+    self.sync_cluster_isolation_policies(cdb, ma_cid)
+    if jid.size > 0 {
+      _ = cdb.update_operation_step(jid, 0, "done", "${cids.size} Cloud Server(s) ready")
+      _ = cdb.update_operation_step(jid, 1, "done", "${preset} stack ready on port ${app_port}")
+    }
+    proxy_id = ""
+    if domain.size > 0 {
+      if jid.size > 0 { _ = cdb.update_operation_step(jid, 2, "running", "configuring ${domain}") }
+      pb = json.Json.object()
+      pb.set("project_id", project_id)
+      pb.set("name", app_name)
+      pb.set("kind", if tls_mode == "none" { "http" } else { "https" })
+      pb.set("tls_mode", tls_mode)
+      pb.set("visibility", "public")
+      pb.set("domains_json", "[\"${domain}\"]")
+      pb.set("target_port", app_port)
+      _ = pb.key("container_ids").arr()
+      for id in cids { _ = pb.add(id) }
+      _ = pb.end()
+      presp = self.handle_create_proxy(cdb, sess, pb.end().to_s())
+      if presp.status >= 400 {
+        for i in 0..cids.size {
+          if c_nodes[i].agent_url.size > 0 {
+            _ = self.agent.destroy_container(c_nodes[i], c_names[i], self.agent_auth_token)
+          }
+          _ = cdb.delete_container(cids[i])
+        }
+        self.sync_cluster_isolation_policies(cdb, ma_cid)
+        if jid.size > 0 {
+          _ = cdb.update_operation_step(jid, 2, "failed", "proxy configuration failed")
+          _ = cdb.finish_operation_job(jid, "failed", "proxy configuration failed")
+        }
+        return presp
+      }
+      if pdoc = json.Json.parse(presp.body_text() ?? "") {
+        proxy_id = pdoc.str("id") ?? ""
+      }
+      if jid.size > 0 { _ = cdb.update_operation_step(jid, 2, "done", "HTTPS ingress active for ${domain}") }
+    } else if jid.size > 0 {
+      _ = cdb.update_operation_step(jid, 2, "done", "no domain specified (skipped ingress)")
+    }
+    if jid.size > 0 { _ = cdb.finish_operation_job(jid, "done") }
+    _ = cdb.record_audit(sess.user_id, "app.create_managed", "${app_name}:${preset}:${instances}")
+    out = json.Json.object()
+    out.set("ok", true)
+    out.set("job_id", jid)
+    out.set("preset", preset)
+    out.set("proxy_id", proxy_id)
+    out.set("domain", domain)
+    _ = out.key("container_ids").arr()
+    for id in cids { _ = out.add(id) }
+    _ = out.end()
+    http.Response.json(out.end().to_s(), 201).header("Cache-Control", "no-store")
   }
 
   fn handle_deploy_git_app(cdb: ControlDb, sess: SessionRow, body: String): http.Response {

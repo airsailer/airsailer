@@ -6,6 +6,18 @@
   import LiveOperationStepper from '../LiveOperationStepper.svelte';
 
   let showCreate = $state(false);
+  let createMode = $state('managed'); // 'managed' | 'proxy'
+  let maName = $state('');
+  let maPreset = $state('wordpress');
+  let maCluster = $state('');
+  let maInstances = $state(1);
+  let maDomain = $state('');
+  let maTls = $state('letsencrypt');
+  let maVcpus = $state(2);
+  let maRam = $state(2048);
+  let maDisk = $state(20);
+  let maJob = $state(null);
+  let maBusy = $state(false);
   // 4-Step Git App Onboarding Wizard
   let showGitWizard = $state(false);
   let gitStep = $state(0);
@@ -82,6 +94,17 @@
   }
 
   function openCreate() {
+    createMode = 'managed';
+    maName = '';
+    maPreset = 'wordpress';
+    maCluster = store.data.clusters[0]?.id || '';
+    maInstances = 1;
+    maDomain = '';
+    maTls = 'letsencrypt';
+    maVcpus = 2;
+    maRam = 2048;
+    maDisk = 20;
+    maJob = null;
     pName = '';
     pProtocol = 'https';
     pTlsMode = 'letsencrypt';
@@ -95,6 +118,44 @@
     pKeyPem = '';
     showCreate = true;
     ensureServersLoaded();
+    if (!store.data.clusters.length) {
+      api('GET', '/api/v1/clusters').then(r => {
+        store.data.clusters = r || [];
+        if (!maCluster && store.data.clusters[0]) maCluster = store.data.clusters[0].id;
+      }).catch(() => {});
+    }
+  }
+
+  async function submitManagedApp(e) {
+    e.preventDefault();
+    maBusy = true;
+    maJob = null;
+    try {
+      const r = await api('POST', '/api/v1/apps/create-managed', {
+        project_id: store.activeProject,
+        cluster_id: maCluster,
+        name: maName.trim(),
+        preset: maPreset,
+        instances: Number(maInstances),
+        domain: maDomain.trim(),
+        tls_mode: maDomain.trim() ? maTls : 'none',
+        vcpus: Number(maVcpus),
+        ram_mb: Number(maRam),
+        disk_gb: Number(maDisk)
+      });
+      if (r.job_id) {
+        maJob = await api('GET', `/api/v1/jobs/${encodeURIComponent(r.job_id)}`);
+      }
+      notify(`Managed ${maPreset} app '${maName.trim()}' created`);
+      await loadTab('applications', true);
+      if (r.proxy_id) {
+        await openDnsRecommendations(r.proxy_id);
+      }
+    } catch (err) {
+      notify(err.message, true);
+    } finally {
+      maBusy = false;
+    }
   }
 
   async function openDnsRecommendations(proxyId) {
@@ -405,7 +466,93 @@
   </form>
 </Dialog>
 
-<Dialog open={showCreate} title="Create Application" onclose={() => { showCreate = false; }}>
+<Dialog open={showCreate} title="Create Application" maxWidth="40rem" onclose={() => { showCreate = false; }}>
+  <div class="as-plan-radios" role="radiogroup" aria-label="Application mode" style="margin-bottom: 1rem">
+    <label class="as-plan-radio" class:as-plan-radio-active={createMode === 'managed'}>
+      <input type="radio" name="as_app_mode" value="managed" checked={createMode === 'managed'} onchange={() => { createMode = 'managed'; }} />
+      <div>
+        <div style="font-weight: 600; font-size: var(--text-sm)">New Managed Application</div>
+        <div class="as-muted" style="font-size: var(--text-xs)">WordPress, Laravel, Rails, Node.js, or Avant</div>
+      </div>
+    </label>
+    <label class="as-plan-radio" class:as-plan-radio-active={createMode === 'proxy'}>
+      <input type="radio" name="as_app_mode" value="proxy" checked={createMode === 'proxy'} onchange={() => { createMode = 'proxy'; }} />
+      <div>
+        <div style="font-weight: 600; font-size: var(--text-sm)">Attach Proxy to Existing Server(s)</div>
+        <div class="as-muted" style="font-size: var(--text-xs)">Route HTTP, HTTPS, or TCP to existing servers</div>
+      </div>
+    </label>
+  </div>
+
+  {#if createMode === 'managed'}
+    <form onsubmit={submitManagedApp}>
+      <div class="field-group">
+        <div class="section" style="--gap: 0.75rem">
+          <div class="col col-1-2">
+            <div class="field">
+              <label class="label" for="ma_n">Application Name</label>
+              <input class="input" id="ma_n" bind:value={maName} placeholder="my-wordpress" required />
+            </div>
+          </div>
+          <div class="col col-1-2">
+            <div class="field">
+              <label class="label" for="ma_p">Application Stack</label>
+              <select class="select" id="ma_p" bind:value={maPreset}>
+                <option value="wordpress">WordPress (PHP + Nginx)</option>
+                <option value="laravel">Laravel (PHP + Nginx)</option>
+                <option value="rails">Ruby on Rails (Puma)</option>
+                <option value="nodejs">Node.js</option>
+                <option value="avant">Avant Web App</option>
+              </select>
+            </div>
+          </div>
+        </div>
+        <div class="section" style="--gap: 0.75rem">
+          <div class="col col-1-2">
+            <div class="field">
+              <label class="label" for="ma_cl">Region</label>
+              <select class="select" id="ma_cl" bind:value={maCluster}>
+                {#each store.data.clusters as cl (cl.id)}
+                  <option value={cl.id}>{cl.code} — {cl.display_name}</option>
+                {/each}
+              </select>
+            </div>
+          </div>
+          <div class="col col-1-2">
+            <div class="field">
+              <label class="label" for="ma_inst">Instances</label>
+              <input class="input" id="ma_inst" type="number" min="1" max="10" bind:value={maInstances} required />
+            </div>
+          </div>
+        </div>
+        <div class="section" style="--gap: 0.75rem">
+          <div class="col col-1-3"><div class="field"><label class="label" for="ma_cpu">vCPUs</label><input class="input" id="ma_cpu" type="number" min="1" max="64" bind:value={maVcpus} required /></div></div>
+          <div class="col col-1-3"><div class="field"><label class="label" for="ma_ram">RAM (MB)</label><input class="input" id="ma_ram" type="number" min="256" step="256" bind:value={maRam} required /></div></div>
+          <div class="col col-1-3"><div class="field"><label class="label" for="ma_dsk">Disk (GB)</label><input class="input" id="ma_dsk" type="number" min="5" bind:value={maDisk} required /></div></div>
+        </div>
+        <div class="section" style="--gap: 0.75rem">
+          <div class="col col-1-2"><div class="field"><label class="label" for="ma_dom">Domain (optional)</label><input class="input as-mono" id="ma_dom" bind:value={maDomain} placeholder="blog.example.com" /></div></div>
+          <div class="col col-1-2">
+            <div class="field">
+              <label class="label" for="ma_tls">TLS Certificate</label>
+              <select class="select" id="ma_tls" bind:value={maTls} disabled={!maDomain.trim()}>
+                <option value="letsencrypt">Let's Encrypt</option>
+                <option value="self_signed">Self-Signed</option>
+                <option value="none">HTTP Only</option>
+              </select>
+            </div>
+          </div>
+        </div>
+        {#if maJob}
+          <LiveOperationStepper title={maJob.title} status={maJob.status} steps={maJob.steps || []} />
+        {/if}
+        <div class="dialog-footer">
+          <button class="button button-outline" type="button" onclick={() => { showCreate = false; }}>Close</button>
+          <button class="button" type="submit" disabled={maBusy}>{maBusy ? 'Provisioning…' : 'Create Application'}</button>
+        </div>
+      </div>
+    </form>
+  {:else}
   <form onsubmit={createProxy}>
     <div class="field-group">
       <div class="field">
@@ -526,6 +673,7 @@
       </div>
     </div>
   </form>
+  {/if}
 </Dialog>
 
 <Dialog

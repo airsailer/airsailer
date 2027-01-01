@@ -1,7 +1,7 @@
 <script>
   import { onDestroy } from 'svelte';
   import { goto, route } from 'alumna';
-  import { store, api, notify, loadTab, isStaff, openConfirm } from '../store.svelte';
+  import { store, api, notify, loadTab, isStaff, openConfirm, enterActAs } from '../store.svelte';
   import Dialog from '../ui/Dialog.svelte';
 
   let showNew = $state(false);
@@ -298,6 +298,9 @@
       {#if isStaff() && activeTicket.status !== 'closed'}
         <div class="card-action">
           <div class="cluster" style="--cluster-gap: 0.375rem; flex-wrap: wrap">
+            {#if activeTicket.user_id !== store.me?.user_id}
+              <button class="button button-outline button-sm" type="button" onclick={async () => { try { await enterActAs(activeTicket.user_id, activeTicket.user_email); goto('/servers'); } catch (err) { notify(err.message, true); } }}>Open Account</button>
+            {/if}
             <button class="button button-outline button-sm" type="button" onclick={() => ticketAction('take')}>Take</button>
             <button class="button button-outline button-sm" type="button" onclick={() => ticketAction('transfer')}>Transfer</button>
             <button class="button button-destructive button-sm" type="button" onclick={() => ticketAction('close')}>Close</button>

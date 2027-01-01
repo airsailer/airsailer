@@ -1,21 +1,23 @@
 import * as $ from 'svelte/internal/client';
-import { store, api, notify, openConfirm, loadTab } from "/components/store.js";
+import { goto } from "/_alumna/runtime.js";
+import { store, api, notify, openConfirm, loadTab, enterActAs } from "/components/store.js";
 import Dialog from "/components/ui/Dialog.js";
 
 var root = $.from_html(`<span class="badge badge-outline"> </span>`);
-var root_1 = $.from_html(`<button class="button button-destructive button-sm" type="button">Delete</button>`);
-var root_2 = $.from_html(`<tr><td style="font-weight: 500"> </td><td class="as-muted"> </td><td><div class="cluster" style="--cluster-gap: 0.25rem; flex-wrap: wrap"><span class="badge badge-secondary"> </span> <!></div></td><td><span> </span></td><td><div class="cluster" style="--cluster-gap: 0.375rem"><button class="button button-outline button-sm" type="button">Edit</button> <!></div></td></tr>`);
-var root_3 = $.from_html(`<tr><td colspan="5" class="as-muted">No staff accounts match your search.</td></tr>`);
-var root_4 = $.from_html(`<tr><td style="font-weight: 500"> </td><td class="as-muted"> </td><td><span> </span></td><td><div class="cluster" style="--cluster-gap: 0.375rem"><button class="button button-outline button-sm" type="button">Edit</button> <!></div></td></tr>`);
-var root_5 = $.from_html(`<tr><td colspan="4" class="as-muted">No user accounts found.</td></tr>`);
-var root_6 = $.from_html(`<option> </option>`);
-var root_7 = $.from_html(`<div class="field"><label class="label" for="eu_sr">Staff Role (optional)</label> <select class="select" id="eu_sr"><option>None (regular customer)</option><!></select></div> <div class="field"><label class="label" for="eu_sp">Direct Permission Overrides (CSV)</label> <input class="input as-mono" id="eu_sp" placeholder="customers.read,support.read"/></div>`, 1);
-var root_8 = $.from_html(`<label class="cluster" style="--cluster-gap: 0.5rem; cursor: pointer"><input type="checkbox" class="checkbox"/> <span>Reset / disable 2FA for account recovery</span></label>`);
-var root_9 = $.from_html(`<form><div class="field-group"><div class="field"><label class="label" for="eu_r">Platform Role</label> <select class="select" id="eu_r"><option>user (Customer / Staff)</option><option>admin</option><option>super_admin</option></select></div> <!> <div class="field"><label class="label" for="eu_p">Reset Password (optional, 8–72 chars)</label> <input class="input" id="eu_p" type="password" minlength="8" maxlength="72" placeholder="Leave blank to keep current"/></div> <!> <div class="dialog-footer"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit">Save Changes</button></div></div></form>`);
-var root_10 = $.from_html(`<option>super_admin</option>`);
-var root_11 = $.from_html(`<div class="field"><label class="label" for="nu_sr">Staff Role (optional)</label> <select class="select" id="nu_sr"><option>None (regular customer)</option><!></select></div>`);
-var root_12 = $.from_html(`<form><div class="field-group"><div class="field"><label class="label" for="nu_e">Email</label><input class="input" id="nu_e" type="email" required=""/></div> <div class="section" style="--gap: 0.75rem"><div class="col col-1-2"><div class="field"><label class="label" for="nu_fn">First Name (optional)</label><input class="input" id="nu_fn" placeholder="Jane" maxlength="80"/></div></div> <div class="col col-1-2"><div class="field"><label class="label" for="nu_ln">Last Name (optional)</label><input class="input" id="nu_ln" placeholder="Doe" maxlength="80"/></div></div></div> <div class="field"><label class="label" for="nu_p">Password (8–72 chars)</label><input class="input" id="nu_p" type="password" minlength="8" maxlength="72" required=""/></div> <div class="field"><label class="label" for="nu_r">Platform Role</label> <select class="select" id="nu_r"><option>user (Customer / Staff)</option><option>admin</option><!></select></div> <!> <div class="dialog-footer"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit">Create User</button></div></div></form>`);
-var root_13 = $.from_html(`<header class="as-page-header"><div><h1 class="as-page-title">Users</h1></div> <div><button class="button button-sm" type="button">+ New User</button></div></header> <div class="stack" style="--stack-gap: 1rem"><div class="card"><div class="card-header"><div class="card-title"> </div> <div class="card-action"><input class="input" type="search" style="width: 14rem" placeholder="Search staff…"/></div></div> <div class="card-content"><div class="table-wrap"><table class="table"><thead><tr><th>Email</th><th>Name</th><th>Role</th><th>2FA</th><th>Actions</th></tr></thead><tbody></tbody></table></div></div></div> <div class="card"><div class="card-header"><div class="card-title"> </div> <div class="card-action"><input class="input" type="search" style="width: 14rem" placeholder="Search users…"/></div></div> <div class="card-content"><div class="table-wrap"><table class="table"><thead><tr><th>Email</th><th>Name</th><th>2FA</th><th>Actions</th></tr></thead><tbody></tbody></table></div></div></div></div> <!> <!>`, 1);
+var root_1 = $.from_html(`<button class="button button-outline button-sm" type="button">Open Account</button>`);
+var root_2 = $.from_html(`<button class="button button-destructive button-sm" type="button">Delete</button>`);
+var root_3 = $.from_html(`<tr><td style="font-weight: 500"> </td><td class="as-muted"> </td><td><div class="cluster" style="--cluster-gap: 0.25rem; flex-wrap: wrap"><span class="badge badge-secondary"> </span> <!></div></td><td><span> </span></td><td><div class="cluster" style="--cluster-gap: 0.375rem"><!> <button class="button button-outline button-sm" type="button">Edit</button> <!></div></td></tr>`);
+var root_4 = $.from_html(`<tr><td colspan="5" class="as-muted">No staff accounts match your search.</td></tr>`);
+var root_5 = $.from_html(`<tr><td style="font-weight: 500"> </td><td class="as-muted"> </td><td><span> </span></td><td><div class="cluster" style="--cluster-gap: 0.375rem"><!> <button class="button button-outline button-sm" type="button">Edit</button> <!></div></td></tr>`);
+var root_6 = $.from_html(`<tr><td colspan="4" class="as-muted">No user accounts found.</td></tr>`);
+var root_7 = $.from_html(`<option> </option>`);
+var root_8 = $.from_html(`<div class="field"><label class="label" for="eu_sr">Staff Role (optional)</label> <select class="select" id="eu_sr"><option>None (regular customer)</option><!></select></div> <div class="field"><label class="label" for="eu_sp">Direct Permission Overrides (CSV)</label> <input class="input as-mono" id="eu_sp" placeholder="customers.read,support.read"/></div>`, 1);
+var root_9 = $.from_html(`<label class="cluster" style="--cluster-gap: 0.5rem; cursor: pointer"><input type="checkbox" class="checkbox"/> <span>Reset / disable 2FA for account recovery</span></label>`);
+var root_10 = $.from_html(`<form><div class="field-group"><div class="field"><label class="label" for="eu_r">Platform Role</label> <select class="select" id="eu_r"><option>user (Customer / Staff)</option><option>admin</option><option>super_admin</option></select></div> <!> <div class="field"><label class="label" for="eu_p">Reset Password (optional, 8–72 chars)</label> <input class="input" id="eu_p" type="password" minlength="8" maxlength="72" placeholder="Leave blank to keep current"/></div> <!> <div class="dialog-footer"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit">Save Changes</button></div></div></form>`);
+var root_11 = $.from_html(`<option>super_admin</option>`);
+var root_12 = $.from_html(`<div class="field"><label class="label" for="nu_sr">Staff Role (optional)</label> <select class="select" id="nu_sr"><option>None (regular customer)</option><!></select></div>`);
+var root_13 = $.from_html(`<form><div class="field-group"><div class="field"><label class="label" for="nu_e">Email</label><input class="input" id="nu_e" type="email" required=""/></div> <div class="section" style="--gap: 0.75rem"><div class="col col-1-2"><div class="field"><label class="label" for="nu_fn">First Name (optional)</label><input class="input" id="nu_fn" placeholder="Jane" maxlength="80"/></div></div> <div class="col col-1-2"><div class="field"><label class="label" for="nu_ln">Last Name (optional)</label><input class="input" id="nu_ln" placeholder="Doe" maxlength="80"/></div></div></div> <div class="field"><label class="label" for="nu_p">Password (8–72 chars)</label><input class="input" id="nu_p" type="password" minlength="8" maxlength="72" required=""/></div> <div class="field"><label class="label" for="nu_r">Platform Role</label> <select class="select" id="nu_r"><option>user (Customer / Staff)</option><option>admin</option><!></select></div> <!> <div class="dialog-footer"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit">Create User</button></div></div></form>`);
+var root_14 = $.from_html(`<header class="as-page-header"><div><h1 class="as-page-title">Users</h1></div> <div><button class="button button-sm" type="button">+ New User</button></div></header> <div class="stack" style="--stack-gap: 1rem"><div class="card"><div class="card-header"><div class="card-title"> </div> <div class="card-action"><input class="input" type="search" style="width: 14rem" placeholder="Search staff…"/></div></div> <div class="card-content"><div class="table-wrap"><table class="table"><thead><tr><th>Email</th><th>Name</th><th>Role</th><th>2FA</th><th>Actions</th></tr></thead><tbody></tbody></table></div></div></div> <div class="card"><div class="card-header"><div class="card-title"> </div> <div class="card-action"><input class="input" type="search" style="width: 14rem" placeholder="Search users…"/></div></div> <div class="card-content"><div class="table-wrap"><table class="table"><thead><tr><th>Email</th><th>Name</th><th>2FA</th><th>Actions</th></tr></thead><tbody></tbody></table></div></div></div></div> <!> <!>`, 1);
 
 export default function UsersView($$anchor, $$props) {
 	$.push($$props, true);
@@ -150,7 +152,7 @@ export default function UsersView($$anchor, $$props) {
 		});
 	}
 
-	var fragment = root_13();
+	var fragment = root_14();
 	var header = $.first_child(fragment);
 	var div = $.sibling($.child(header), 2);
 	var button = $.child(div);
@@ -184,7 +186,7 @@ export default function UsersView($$anchor, $$props) {
 		() => $.get(staffAccounts),
 		(u) => u.id,
 		($$anchor, u) => {
-			var tr = root_2();
+			var tr = root_3();
 			var td = $.child(tr);
 			var text_1 = $.child(td, true);
 
@@ -231,19 +233,42 @@ export default function UsersView($$anchor, $$props) {
 
 			var td_4 = $.sibling(td_3);
 			var div_9 = $.child(td_4);
-			var button_1 = $.child(div_9);
-			var node_1 = $.sibling(button_1, 2);
+			var node_1 = $.child(div_9);
 
 			{
 				var consequent_1 = ($$anchor) => {
-					var button_2 = root_1();
+					var button_1 = root_1();
 
-					$.delegated('click', button_2, () => deleteUser($.get(u)));
-					$.append($$anchor, button_2);
+					$.delegated('click', button_1, async () => {
+						try {
+							await enterActAs($.get(u).id, $.get(u).email);
+							goto('/servers');
+						} catch(err) {
+							notify(err.message, true);
+						}
+					});
+
+					$.append($$anchor, button_1);
 				};
 
 				$.if(node_1, ($$render) => {
-					if ($.get(u).id !== store.me?.user_id) $$render(consequent_1);
+					if ($.get(u).id !== store.me?.user_id && $.get(u).role !== 'super_admin') $$render(consequent_1);
+				});
+			}
+
+			var button_2 = $.sibling(node_1, 2);
+			var node_2 = $.sibling(button_2, 2);
+
+			{
+				var consequent_2 = ($$anchor) => {
+					var button_3 = root_2();
+
+					$.delegated('click', button_3, () => deleteUser($.get(u)));
+					$.append($$anchor, button_3);
+				};
+
+				$.if(node_2, ($$render) => {
+					if ($.get(u).id !== store.me?.user_id) $$render(consequent_2);
 				});
 			}
 
@@ -264,11 +289,11 @@ export default function UsersView($$anchor, $$props) {
 				]
 			);
 
-			$.delegated('click', button_1, () => openEditUser($.get(u)));
+			$.delegated('click', button_2, () => openEditUser($.get(u)));
 			$.append($$anchor, tr);
 		},
 		($$anchor) => {
-			var tr_1 = root_3();
+			var tr_1 = root_4();
 
 			$.append($$anchor, tr_1);
 		}
@@ -305,7 +330,7 @@ export default function UsersView($$anchor, $$props) {
 		() => $.get(customerAccounts),
 		(u) => u.id,
 		($$anchor, u) => {
-			var tr_2 = root_4();
+			var tr_2 = root_5();
 			var td_5 = $.child(tr_2);
 			var text_7 = $.child(td_5, true);
 
@@ -325,19 +350,42 @@ export default function UsersView($$anchor, $$props) {
 
 			var td_8 = $.sibling(td_7);
 			var div_16 = $.child(td_8);
-			var button_3 = $.child(div_16);
-			var node_2 = $.sibling(button_3, 2);
+			var node_3 = $.child(div_16);
 
 			{
-				var consequent_2 = ($$anchor) => {
+				var consequent_3 = ($$anchor) => {
 					var button_4 = root_1();
 
-					$.delegated('click', button_4, () => deleteUser($.get(u)));
+					$.delegated('click', button_4, async () => {
+						try {
+							await enterActAs($.get(u).id, $.get(u).email);
+							goto('/servers');
+						} catch(err) {
+							notify(err.message, true);
+						}
+					});
+
 					$.append($$anchor, button_4);
 				};
 
-				$.if(node_2, ($$render) => {
-					if ($.get(u).id !== store.me?.user_id) $$render(consequent_2);
+				$.if(node_3, ($$render) => {
+					if ($.get(u).id !== store.me?.user_id && $.get(u).role !== 'super_admin') $$render(consequent_3);
+				});
+			}
+
+			var button_5 = $.sibling(node_3, 2);
+			var node_4 = $.sibling(button_5, 2);
+
+			{
+				var consequent_4 = ($$anchor) => {
+					var button_6 = root_2();
+
+					$.delegated('click', button_6, () => deleteUser($.get(u)));
+					$.append($$anchor, button_6);
+				};
+
+				$.if(node_4, ($$render) => {
+					if ($.get(u).id !== store.me?.user_id) $$render(consequent_4);
 				});
 			}
 
@@ -357,11 +405,11 @@ export default function UsersView($$anchor, $$props) {
 				]
 			);
 
-			$.delegated('click', button_3, () => openEditUser($.get(u)));
+			$.delegated('click', button_5, () => openEditUser($.get(u)));
 			$.append($$anchor, tr_2);
 		},
 		($$anchor) => {
-			var tr_3 = root_5();
+			var tr_3 = root_6();
 
 			$.append($$anchor, tr_3);
 		}
@@ -374,7 +422,7 @@ export default function UsersView($$anchor, $$props) {
 	$.reset(div_10);
 	$.reset(div_1);
 
-	var node_3 = $.sibling(div_1, 2);
+	var node_5 = $.sibling(div_1, 2);
 
 	{
 		let $0 = $.derived(() => Boolean($.get(editUserTarget)));
@@ -383,7 +431,7 @@ export default function UsersView($$anchor, $$props) {
 			? `Edit User — ${$.get(editUserTarget).email}`
 			: 'Edit User');
 
-		Dialog(node_3, {
+		Dialog(node_5, {
 			get open() {
 				return $.get($0);
 			},
@@ -397,7 +445,7 @@ export default function UsersView($$anchor, $$props) {
 			},
 
 			children: ($$anchor, $$slotProps) => {
-				var form = root_9();
+				var form = root_10();
 				var div_17 = $.child(form);
 				var div_18 = $.child(div_17);
 				var select = $.sibling($.child(div_18), 2);
@@ -415,21 +463,21 @@ export default function UsersView($$anchor, $$props) {
 				$.reset(select);
 				$.reset(div_18);
 
-				var node_4 = $.sibling(div_18, 2);
+				var node_6 = $.sibling(div_18, 2);
 
 				{
-					var consequent_3 = ($$anchor) => {
-						var fragment_1 = root_7();
+					var consequent_5 = ($$anchor) => {
+						var fragment_1 = root_8();
 						var div_19 = $.first_child(fragment_1);
 						var select_1 = $.sibling($.child(div_19), 2);
 						var option_3 = $.child(select_1);
 
 						option_3.value = option_3.__value = '';
 
-						var node_5 = $.sibling(option_3);
+						var node_7 = $.sibling(option_3);
 
-						$.each(node_5, 17, () => store.data.staffRoles, (sr) => sr.id, ($$anchor, sr) => {
-							var option_4 = root_6();
+						$.each(node_7, 17, () => store.data.staffRoles, (sr) => sr.id, ($$anchor, sr) => {
+							var option_4 = root_7();
 							var text_10 = $.child(option_4, true);
 
 							$.reset(option_4);
@@ -460,22 +508,22 @@ export default function UsersView($$anchor, $$props) {
 						$.append($$anchor, fragment_1);
 					};
 
-					$.if(node_4, ($$render) => {
-						if ($.get(editRole) === 'user') $$render(consequent_3);
+					$.if(node_6, ($$render) => {
+						if ($.get(editRole) === 'user') $$render(consequent_5);
 					});
 				}
 
-				var div_21 = $.sibling(node_4, 2);
+				var div_21 = $.sibling(node_6, 2);
 				var input_3 = $.sibling($.child(div_21), 2);
 
 				$.remove_input_defaults(input_3);
 				$.reset(div_21);
 
-				var node_6 = $.sibling(div_21, 2);
+				var node_8 = $.sibling(div_21, 2);
 
 				{
-					var consequent_4 = ($$anchor) => {
-						var label = root_8();
+					var consequent_6 = ($$anchor) => {
+						var label = root_9();
 						var input_4 = $.child(label);
 
 						$.remove_input_defaults(input_4);
@@ -485,13 +533,13 @@ export default function UsersView($$anchor, $$props) {
 						$.append($$anchor, label);
 					};
 
-					$.if(node_6, ($$render) => {
-						if ($.get(editUserTarget)?.totp_enabled) $$render(consequent_4);
+					$.if(node_8, ($$render) => {
+						if ($.get(editUserTarget)?.totp_enabled) $$render(consequent_6);
 					});
 				}
 
-				var div_22 = $.sibling(node_6, 2);
-				var button_5 = $.child(div_22);
+				var div_22 = $.sibling(node_8, 2);
+				var button_7 = $.child(div_22);
 
 				$.next(2);
 				$.reset(div_22);
@@ -501,7 +549,7 @@ export default function UsersView($$anchor, $$props) {
 				$.bind_select_value(select, () => $.get(editRole), ($$value) => $.set(editRole, $$value));
 				$.bind_value(input_3, () => $.get(editPassword), ($$value) => $.set(editPassword, $$value));
 
-				$.delegated('click', button_5, () => {
+				$.delegated('click', button_7, () => {
 					$.set(editUserTarget, null);
 				});
 
@@ -511,9 +559,9 @@ export default function UsersView($$anchor, $$props) {
 		});
 	}
 
-	var node_7 = $.sibling(node_3, 2);
+	var node_9 = $.sibling(node_5, 2);
 
-	Dialog(node_7, {
+	Dialog(node_9, {
 		get open() {
 			return $.get(showCreate);
 		},
@@ -524,7 +572,7 @@ export default function UsersView($$anchor, $$props) {
 		},
 
 		children: ($$anchor, $$slotProps) => {
-			var form_1 = root_12();
+			var form_1 = root_13();
 			var div_23 = $.child(form_1);
 			var div_24 = $.child(div_23);
 			var input_5 = $.sibling($.child(div_24));
@@ -566,38 +614,38 @@ export default function UsersView($$anchor, $$props) {
 
 			option_6.value = option_6.__value = 'admin';
 
-			var node_8 = $.sibling(option_6);
+			var node_10 = $.sibling(option_6);
 
 			{
-				var consequent_5 = ($$anchor) => {
-					var option_7 = root_10();
+				var consequent_7 = ($$anchor) => {
+					var option_7 = root_11();
 
 					option_7.value = option_7.__value = 'super_admin';
 					$.append($$anchor, option_7);
 				};
 
-				$.if(node_8, ($$render) => {
-					if (store.me?.role === 'super_admin') $$render(consequent_5);
+				$.if(node_10, ($$render) => {
+					if (store.me?.role === 'super_admin') $$render(consequent_7);
 				});
 			}
 
 			$.reset(select_2);
 			$.reset(div_31);
 
-			var node_9 = $.sibling(div_31, 2);
+			var node_11 = $.sibling(div_31, 2);
 
 			{
-				var consequent_6 = ($$anchor) => {
-					var div_32 = root_11();
+				var consequent_8 = ($$anchor) => {
+					var div_32 = root_12();
 					var select_3 = $.sibling($.child(div_32), 2);
 					var option_8 = $.child(select_3);
 
 					option_8.value = option_8.__value = '';
 
-					var node_10 = $.sibling(option_8);
+					var node_12 = $.sibling(option_8);
 
-					$.each(node_10, 17, () => store.data.staffRoles, (sr) => sr.id, ($$anchor, sr) => {
-						var option_9 = root_6();
+					$.each(node_12, 17, () => store.data.staffRoles, (sr) => sr.id, ($$anchor, sr) => {
+						var option_9 = root_7();
 						var text_11 = $.child(option_9, true);
 
 						$.reset(option_9);
@@ -621,13 +669,13 @@ export default function UsersView($$anchor, $$props) {
 					$.append($$anchor, div_32);
 				};
 
-				$.if(node_9, ($$render) => {
-					if ($.get(role) === 'user') $$render(consequent_6);
+				$.if(node_11, ($$render) => {
+					if ($.get(role) === 'user') $$render(consequent_8);
 				});
 			}
 
-			var div_33 = $.sibling(node_9, 2);
-			var button_6 = $.child(div_33);
+			var div_33 = $.sibling(node_11, 2);
+			var button_8 = $.child(div_33);
 
 			$.next(2);
 			$.reset(div_33);
@@ -640,7 +688,7 @@ export default function UsersView($$anchor, $$props) {
 			$.bind_value(input_8, () => $.get(password), ($$value) => $.set(password, $$value));
 			$.bind_select_value(select_2, () => $.get(role), ($$value) => $.set(role, $$value));
 
-			$.delegated('click', button_6, () => {
+			$.delegated('click', button_8, () => {
 				$.set(showCreate, false);
 			});
 

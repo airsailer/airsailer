@@ -857,6 +857,54 @@ fn test_isolation_sync_monitor_loop_and_fw_cache {
     http.Header { name: "Authorization", value: "Bearer ${tok}" }
   ], "{\"staff_role_id\":\"\"}".bytes), true)
 
+  // Scoped staff customer context (POST /api/v1/auth/act-as) & fresh managed application (POST /api/v1/apps/create-managed)
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/auth/act-as", [
+    http.Header { name: "Authorization", value: "Bearer ${norm_tok}" }
+  ], "{\"user_id\":\"${reg_admin.id}\"}".bytes), true).status == 403, "regular user without customers.read cannot act-as another user (403)")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/auth/act-as", [
+    http.Header { name: "Authorization", value: "Bearer ${reg_tok}" }
+  ], "{\"user_id\":\"${boss.id}\"}".bytes), true).status == 403, "regular admin cannot act-as super_admin (403)")
+  r_act_enter = api.handle(http.Request.build("POST", "/api/v1/auth/act-as", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"user_id\":\"${norm_u.id}\"}".bytes), true)
+  assert_true(r_act_enter.status == 200 && (r_act_enter.body_text() ?? "").contains("bwuser@airsailer.io"), "admin enters scoped act-as customer context")
+  r_act_me = api.handle(http.Request.build("GET", "/api/v1/auth/me", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ]), true)
+  assert_true(r_act_me.status == 200 && (r_act_me.body_text() ?? "").contains("norm-vis-proj") && (r_act_me.body_text() ?? "").contains("\"acting_as_email\":\"bwuser@airsailer.io\""), "GET /api/v1/auth/me scopes projects to target customer while acting-as")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/auth/act-as", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"user_id\":\"\"}".bytes), true).status == 200, "admin exits act-as customer context")
+  // Read-only auditor staff can view customer projects but cannot mutate them (403)
+  aud_u = switch cdb.create_user("auditor1@airsailer.io", "AuditorPass123!", "user") {
+    case u: UserRow { u }
+    case ControlError { return }
+  }
+  _ = cdb.set_user_staff_role(aud_u.id, "role_auditor")
+  aud_tok = switch cdb.create_session(aud_u.id, true) { case t: String { t } case ControlError { "" } }
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/auth/act-as", [
+    http.Header { name: "Authorization", value: "Bearer ${aud_tok}" }
+  ], "{\"user_id\":\"${norm_u.id}\"}".bytes), true).status == 200, "read-only auditor enters act-as customer context")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/containers", [
+    http.Header { name: "Authorization", value: "Bearer ${aud_tok}" }
+  ], "{\"project_id\":\"${norm_pid}\",\"name\":\"aud-blocked\",\"vcpus\":1,\"ram_mb\":512,\"disk_gb\":10}".bytes), true).status == 403, "read-only auditor cannot mutate customer project while acting-as (403)")
+  _ = api.handle(http.Request.build("POST", "/api/v1/auth/act-as", [
+    http.Header { name: "Authorization", value: "Bearer ${aud_tok}" }
+  ], "{\"user_id\":\"\"}".bytes), true)
+
+  // Fresh managed application creation (WordPress + HTTPS ingress + staff_only guard)
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/apps/create-managed", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"name\":\"bad-preset\",\"preset\":\"unknown\"}".bytes), true).status == 400, "POST /api/v1/apps/create-managed rejects unknown preset (400)")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/apps/create-managed", [
+    http.Header { name: "Authorization", value: "Bearer ${norm_tok}" }
+  ], "{\"project_id\":\"${norm_pid}\",\"cluster_id\":\"${cls_m_id}\",\"name\":\"wp-blocked\",\"preset\":\"wordpress\"}".bytes), true).status == 403, "POST /api/v1/apps/create-managed blocks non-staff from staff_only region (403)")
+  r_mapp = api.handle(http.Request.build("POST", "/api/v1/apps/create-managed", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"name\":\"fresh-wp\",\"preset\":\"wordpress\",\"instances\":1,\"domain\":\"wp.external.io\",\"tls_mode\":\"self_signed\"}".bytes), true)
+  mapp_txt = r_mapp.body_text() ?? ""
+  assert_true(r_mapp.status == 201 && mapp_txt.contains("\"preset\":\"wordpress\"") && mapp_txt.contains("job_id") && mapp_txt.contains("proxy_id"), "POST /api/v1/apps/create-managed provisions WordPress server and HTTPS ingress")
+
   // Deleting the container pushes /v1/firewall/isolation with targeted flush_ips
   r_d = api.handle(http.Request.build("DELETE", "/api/v1/containers/${cid}", [
     http.Header { name: "Authorization", value: "Bearer ${tok}" }

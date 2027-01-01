@@ -12,7 +12,8 @@ import {
 	closeConfirm,
 	tabForPath,
 	toggleSidebarCollapsed,
-	toggleTheme
+	toggleTheme,
+	exitActAs
 } from "/components/store.js";
 
 import { goto } from "/_alumna/runtime.js";
@@ -26,10 +27,11 @@ var root_3 = $.from_html(`<button class="button button-ghost button-sm" type="bu
 var root_4 = $.from_html(`<button type="button" class="menu-item" style="width: 100%; justify-content: space-between; margin-bottom: 0.25rem"><span>Unread Support Tickets</span> <span class="badge badge-destructive"> </span></button> <hr class="menu-sep"/>`, 1);
 var root_5 = $.from_html(`<button type="button"><div class="cluster" style="justify-content: space-between; gap: 0.375rem"><div style="font-size: var(--text-xs); font-weight: 600"> </div> <span class="badge badge-outline" style="font-size: 0.62rem"> </span></div> <div class="as-muted" style="font-size: var(--text-xs)"> </div></button>`);
 var root_6 = $.from_html(`<div class="as-muted" style="padding: 0.5rem; font-size: var(--text-xs)">No notifications.</div>`);
-var root_7 = $.from_html(`<div class="alert" role="alert"><div class="alert-title">Bootstrap Mode — No Tether Device Enrolled</div> <div class="alert-description">Direct Web UI login is temporarily allowed for super_admin only. Enroll your workstation under <a class="button button-link button-sm" href="/admin/tether">Users &amp; Access → Tether</a> to automatically lock all admin and staff logins to airsailer-tether mTLS.</div></div>`);
-var root_8 = $.from_html(`<div class="toast"><span> </span> <button class="button button-ghost button-sm" type="button" aria-label="Dismiss">✕</button></div>`);
-var root_9 = $.from_html(`<div class="dialog-footer"><button class="button button-outline" type="button">Cancel</button> <button class="button button-destructive" type="button"> </button></div>`);
-var root_10 = $.from_html(`<div class="shell"><button class="shell-backdrop" type="button" tabindex="-1" aria-label="Close menu"></button> <!> <div class="shell-main"><header class="topbar"><button class="button button-ghost button-icon shell-fold" type="button" aria-controls="as-sidebar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"></rect><path d="M9 3v18"></path></svg> <span class="sr-only"> </span></button> <button class="button button-ghost button-icon shell-menu" type="button" aria-controls="as-sidebar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"></path></svg> <span class="sr-only">Open menu</span></button> <hr class="separator separator-vertical" style="height: 1rem"/> <nav aria-label="breadcrumb" style="flex: 1; min-width: 0; overflow: hidden"><ol class="breadcrumb"><li> </li> <li class="breadcrumb-sep" aria-hidden="true">/</li> <li aria-current="page"> </li></ol></nav> <div class="cluster" style="--cluster-gap: 0.375rem; align-items: center; flex-wrap: nowrap; flex-shrink: 0"><button class="button button-ghost button-icon" type="button"><!></button> <button class="button button-ghost button-icon" type="button" popovertarget="as-notif-pop" aria-label="Notifications" style="position: relative"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.73 21a2 2 0 0 1-3.46 0"></path></svg> <!></button> <div id="as-notif-pop" popover="" class="menu" role="menu" tabindex="-1" data-side="bottom" data-align="end" style="width: min(19rem, calc(100vw - 1rem)); min-width: 0; max-height: 22rem; overflow-y: auto; padding: 0.5rem"><div class="cluster" style="justify-content: space-between; padding: 0.25rem 0.375rem"><strong style="font-size: var(--text-sm)">Alerts &amp; Notifications</strong> <!></div> <hr class="menu-sep"/> <!> <!></div> <button class="button button-ghost button-icon" type="button" aria-label="Refresh"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"></path><polyline points="21 3 21 8 16 8"></polyline></svg></button></div></header> <div class="shell-body"><div class="stack" style="--stack-gap: 1rem"><!> <!></div></div></div></div> <!> <!>`, 1);
+var root_7 = $.from_html(`<div class="alert" role="status"><div class="cluster" style="justify-content: space-between; align-items: center; gap: 0.75rem; flex-wrap: wrap"><div><div class="alert-title"> </div> <div class="alert-description">Cloud resources and projects are scoped to this customer. All actions are audited under your staff account.</div></div> <button class="button button-outline button-sm" type="button">Exit Account View</button></div></div>`);
+var root_8 = $.from_html(`<div class="alert" role="alert"><div class="alert-title">Bootstrap Mode — No Tether Device Enrolled</div> <div class="alert-description">Direct Web UI login is temporarily allowed for super_admin only. Enroll your workstation under <a class="button button-link button-sm" href="/admin/tether">Users &amp; Access → Tether</a> to automatically lock all admin and staff logins to airsailer-tether mTLS.</div></div>`);
+var root_9 = $.from_html(`<div class="toast"><span> </span> <button class="button button-ghost button-sm" type="button" aria-label="Dismiss">✕</button></div>`);
+var root_10 = $.from_html(`<div class="dialog-footer"><button class="button button-outline" type="button">Cancel</button> <button class="button button-destructive" type="button"> </button></div>`);
+var root_11 = $.from_html(`<div class="shell"><button class="shell-backdrop" type="button" tabindex="-1" aria-label="Close menu"></button> <!> <div class="shell-main"><header class="topbar"><button class="button button-ghost button-icon shell-fold" type="button" aria-controls="as-sidebar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"></rect><path d="M9 3v18"></path></svg> <span class="sr-only"> </span></button> <button class="button button-ghost button-icon shell-menu" type="button" aria-controls="as-sidebar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"></path></svg> <span class="sr-only">Open menu</span></button> <hr class="separator separator-vertical" style="height: 1rem"/> <nav aria-label="breadcrumb" style="flex: 1; min-width: 0; overflow: hidden"><ol class="breadcrumb"><li> </li> <li class="breadcrumb-sep" aria-hidden="true">/</li> <li aria-current="page"> </li></ol></nav> <div class="cluster" style="--cluster-gap: 0.375rem; align-items: center; flex-wrap: nowrap; flex-shrink: 0"><button class="button button-ghost button-icon" type="button"><!></button> <button class="button button-ghost button-icon" type="button" popovertarget="as-notif-pop" aria-label="Notifications" style="position: relative"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.73 21a2 2 0 0 1-3.46 0"></path></svg> <!></button> <div id="as-notif-pop" popover="" class="menu" role="menu" tabindex="-1" data-side="bottom" data-align="end" style="width: min(19rem, calc(100vw - 1rem)); min-width: 0; max-height: 22rem; overflow-y: auto; padding: 0.5rem"><div class="cluster" style="justify-content: space-between; padding: 0.25rem 0.375rem"><strong style="font-size: var(--text-sm)">Alerts &amp; Notifications</strong> <!></div> <hr class="menu-sep"/> <!> <!></div> <button class="button button-ghost button-icon" type="button" aria-label="Refresh"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"></path><polyline points="21 3 21 8 16 8"></polyline></svg></button></div></header> <div class="shell-body"><div class="stack" style="--stack-gap: 1rem"><!> <!> <!></div></div></div></div> <!> <!>`, 1);
 
 export default function Dash($$anchor, $$props) {
 	$.push($$props, true);
@@ -118,7 +120,7 @@ export default function Dash($$anchor, $$props) {
 		if (typeof fn === 'function') await fn();
 	}
 
-	var fragment = root_10();
+	var fragment = root_11();
 	var div = $.first_child(fragment);
 	var button = $.child(div);
 	var node = $.sibling(button, 2);
@@ -297,67 +299,100 @@ export default function Dash($$anchor, $$props) {
 	{
 		var consequent_4 = ($$anchor) => {
 			var div_11 = root_7();
+			var div_12 = $.child(div_11);
+			var div_13 = $.child(div_12);
+			var div_14 = $.child(div_13);
+			var text_8 = $.child(div_14);
+
+			$.reset(div_14);
+			$.next(2);
+			$.reset(div_13);
+
+			var button_9 = $.sibling(div_13, 2);
+
+			$.reset(div_12);
+			$.reset(div_11);
+			$.template_effect(() => $.set_text(text_8, `Viewing Customer Account: ${store.me.acting_as_email ?? ''}`));
+
+			$.delegated('click', button_9, async () => {
+				await exitActAs();
+				goto('/admin/users');
+			});
 
 			$.append($$anchor, div_11);
 		};
 
 		$.if(node_6, ($$render) => {
-			if (store.me?.tether_bootstrap_warning) $$render(consequent_4);
+			if (store.me?.acting_as_user_id) $$render(consequent_4);
 		});
 	}
 
 	var node_7 = $.sibling(node_6, 2);
 
-	$.snippet(node_7, () => $$props.content ?? $.noop);
+	{
+		var consequent_5 = ($$anchor) => {
+			var div_15 = root_8();
+
+			$.append($$anchor, div_15);
+		};
+
+		$.if(node_7, ($$render) => {
+			if (store.me?.tether_bootstrap_warning) $$render(consequent_5);
+		});
+	}
+
+	var node_8 = $.sibling(node_7, 2);
+
+	$.snippet(node_8, () => $$props.content ?? $.noop);
 	$.reset(div_10);
 	$.reset(div_9);
 	$.reset(div_1);
 	$.reset(div);
 
-	var node_8 = $.sibling(div, 2);
+	var node_9 = $.sibling(div, 2);
 
 	{
-		var consequent_5 = ($$anchor) => {
-			var div_12 = root_8();
-			var span_4 = $.child(div_12);
-			var text_8 = $.child(span_4, true);
+		var consequent_6 = ($$anchor) => {
+			var div_16 = root_9();
+			var span_4 = $.child(div_16);
+			var text_9 = $.child(span_4, true);
 
 			$.reset(span_4);
 
-			var button_9 = $.sibling(span_4, 2);
+			var button_10 = $.sibling(span_4, 2);
 
-			$.reset(div_12);
+			$.reset(div_16);
 
 			$.template_effect(() => {
-				$.set_attribute(div_12, 'role', store.toast.isErr ? 'alert' : 'status');
+				$.set_attribute(div_16, 'role', store.toast.isErr ? 'alert' : 'status');
 
-				$.set_style(div_12, store.toast.isErr
+				$.set_style(div_16, store.toast.isErr
 					? 'border: 1px solid var(--destructive); color: var(--destructive)'
 					: '');
 
-				$.set_text(text_8, store.toast.msg);
+				$.set_text(text_9, store.toast.msg);
 			});
 
-			$.delegated('click', button_9, function (...$$args) {
+			$.delegated('click', button_10, function (...$$args) {
 				clearToast?.apply(this, $$args);
 			});
 
-			$.append($$anchor, div_12);
+			$.append($$anchor, div_16);
 		};
 
-		$.if(node_8, ($$render) => {
-			if (store.toast) $$render(consequent_5);
+		$.if(node_9, ($$render) => {
+			if (store.toast) $$render(consequent_6);
 		});
 	}
 
-	var node_9 = $.sibling(node_8, 2);
+	var node_10 = $.sibling(node_9, 2);
 
 	{
 		let $0 = $.derived(() => Boolean(store.confirm));
 		let $1 = $.derived(() => store.confirm?.title || '');
 		let $2 = $.derived(() => store.confirm?.desc || '');
 
-		Dialog(node_9, {
+		Dialog(node_10, {
 			get open() {
 				return $.get($0);
 			},
@@ -375,21 +410,21 @@ export default function Dash($$anchor, $$props) {
 			},
 
 			children: ($$anchor, $$slotProps) => {
-				var div_13 = root_9();
-				var button_10 = $.child(div_13);
-				var button_11 = $.sibling(button_10, 2);
-				var text_9 = $.child(button_11, true);
+				var div_17 = root_10();
+				var button_11 = $.child(div_17);
+				var button_12 = $.sibling(button_11, 2);
+				var text_10 = $.child(button_12, true);
 
-				$.reset(button_11);
-				$.reset(div_13);
-				$.template_effect(() => $.set_text(text_9, store.confirm?.confirmLabel || 'Confirm'));
+				$.reset(button_12);
+				$.reset(div_17);
+				$.template_effect(() => $.set_text(text_10, store.confirm?.confirmLabel || 'Confirm'));
 
-				$.delegated('click', button_10, function (...$$args) {
+				$.delegated('click', button_11, function (...$$args) {
 					closeConfirm?.apply(this, $$args);
 				});
 
-				$.delegated('click', button_11, runConfirm);
-				$.append($$anchor, div_13);
+				$.delegated('click', button_12, runConfirm);
+				$.append($$anchor, div_17);
 			},
 			$$slots: { default: true }
 		});

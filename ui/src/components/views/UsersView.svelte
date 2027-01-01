@@ -1,5 +1,6 @@
 <script>
-  import { store, api, notify, openConfirm, loadTab } from '../store.svelte';
+  import { goto } from 'alumna';
+  import { store, api, notify, openConfirm, loadTab, enterActAs } from '../store.svelte';
   import Dialog from '../ui/Dialog.svelte';
 
   let showCreate = $state(false);
@@ -158,6 +159,9 @@
                 <td><span class="badge {u.totp_enabled ? 'badge-secondary' : 'badge-outline'}">{u.totp_enabled ? 'Enabled' : 'Off'}</span></td>
                 <td>
                   <div class="cluster" style="--cluster-gap: 0.375rem">
+                    {#if u.id !== store.me?.user_id && u.role !== 'super_admin'}
+                      <button class="button button-outline button-sm" type="button" onclick={async () => { try { await enterActAs(u.id, u.email); goto('/servers'); } catch (err) { notify(err.message, true); } }}>Open Account</button>
+                    {/if}
                     <button class="button button-outline button-sm" type="button" onclick={() => openEditUser(u)}>Edit</button>
                     {#if u.id !== store.me?.user_id}
                       <button class="button button-destructive button-sm" type="button" onclick={() => deleteUser(u)}>Delete</button>
@@ -193,6 +197,9 @@
                 <td><span class="badge {u.totp_enabled ? 'badge-secondary' : 'badge-outline'}">{u.totp_enabled ? 'Enabled' : 'Off'}</span></td>
                 <td>
                   <div class="cluster" style="--cluster-gap: 0.375rem">
+                    {#if u.id !== store.me?.user_id && u.role !== 'super_admin'}
+                      <button class="button button-outline button-sm" type="button" onclick={async () => { try { await enterActAs(u.id, u.email); goto('/servers'); } catch (err) { notify(err.message, true); } }}>Open Account</button>
+                    {/if}
                     <button class="button button-outline button-sm" type="button" onclick={() => openEditUser(u)}>Edit</button>
                     {#if u.id !== store.me?.user_id}
                       <button class="button button-destructive button-sm" type="button" onclick={() => deleteUser(u)}>Delete</button>

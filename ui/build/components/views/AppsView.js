@@ -17,25 +17,40 @@ var root_8 = $.from_html(`<!> <!> <div class="dialog-footer"><!> <button class="
 var root_9 = $.from_html(`<!> <form><div class="field-group"><!></div></form>`, 1);
 var root_10 = $.from_html(`<option> </option>`);
 var root_11 = $.from_html(`<form><div class="field-group"><div class="field"><label class="label" for="mg_srv">Target Cloud Server</label> <select class="select" id="mg_srv" required=""></select></div> <div class="field"><label class="label" for="mg_f">Files Backup URL (S3 / HTTPS .tar.gz or .zip)</label><input class="input as-mono" id="mg_f" placeholder="https://s3.example.com/staging/files.tar.gz" required=""/></div> <div class="field"><label class="label" for="mg_db">Database Dump URL (optional .sql / .sql.gz)</label><input class="input as-mono" id="mg_db" placeholder="https://s3.example.com/staging/db.sql.gz"/></div> <!> <div class="dialog-footer"><button class="button button-outline" type="button">Close</button> <button class="button" type="submit">Start Migration</button></div></div></form>`);
-var root_12 = $.from_html(`<div class="field"><label class="label" for="px_lp">Listen Port</label> <input class="input" id="px_lp" type="number" min="1" max="65535" required=""/></div>`);
-var root_13 = $.from_html(`<div class="field"><label class="label" for="px_bp">App Port</label> <input class="input" id="px_bp" type="number" min="1" max="65535" required=""/></div>`);
-var root_14 = $.from_html(`<div class="field"><label class="label" for="px_dom">Domains (comma-separated)</label> <input class="input as-mono" id="px_dom" placeholder="app.example.com" required=""/></div>`);
-var root_15 = $.from_html(`<div class="field" style="margin-top: 0.5rem"><label class="label" for="px_cpem">Fullchain PEM</label> <textarea class="textarea as-mono" id="px_cpem" rows="3" required=""></textarea></div> <div class="field"><label class="label" for="px_kpem">Private Key PEM</label> <textarea class="textarea as-mono" id="px_kpem" rows="3" required=""></textarea></div>`, 1);
-var root_16 = $.from_html(`<div class="field"><div class="label">TLS Certificate</div> <div class="as-plan-radios" role="radiogroup" aria-label="TLS Certificate"><label><input type="radio" name="as_tls_mode" value="letsencrypt"/> <div><div style="font-weight: 600; font-size: var(--text-sm)">Let's Encrypt</div> <div class="as-muted" style="font-size: var(--text-xs)">Automatic ACME TLS &amp; renewal</div></div></label> <label><input type="radio" name="as_tls_mode" value="self_signed"/> <div><div style="font-weight: 600; font-size: var(--text-sm)">Self-Signed</div> <div class="as-muted" style="font-size: var(--text-xs)">Instant internal/staging TLS</div></div></label></div> <div style="margin-top: 0.35rem"><label class="cluster" style="--cluster-gap: 0.4rem; align-items: center; font-size: var(--text-xs); cursor: pointer"><input type="radio" name="as_tls_mode" value="custom_origin"/> <span>Use Custom / Cloudflare Origin PEM Certificate</span></label></div> <!></div>`);
-var root_17 = $.from_html(`<label class="as-server-pick-row"><span class="cluster" style="--cluster-gap: 0.5rem; align-items: center"><input type="checkbox"/> <span style="font-weight: 500"> </span></span> <span class="as-muted as-mono" style="font-size: var(--text-xs)"> </span></label>`);
-var root_18 = $.from_html(`<div class="as-server-picker"></div>`);
-var root_19 = $.from_html(`<div class="as-muted" style="font-size: var(--text-xs)">No Cloud Servers in this project yet. You can enter a private upstream IP below.</div> <input class="input as-mono" placeholder="10.100.1.2"/>`, 1);
-var root_20 = $.from_html(`<div class="field"><label class="label" for="px_tbp">Target Server Port</label> <input class="input" id="px_tbp" type="number" min="1" max="65535" required=""/></div>`);
-var root_21 = $.from_html(`<form><div class="field-group"><div class="field"><label class="label" for="px_n">Application Name</label> <input class="input" id="px_n" placeholder="web-edge" required=""/></div> <div class="section" style="--gap: 0.75rem"><div class="col col-1-3"><div class="field"><label class="label" for="px_k">Kind</label> <select class="select" id="px_k"><option>HTTPS</option><option>HTTP</option><option>TCP</option></select></div></div> <div class="col col-1-3"><div class="field"><label class="label" for="px_v">Visibility</label> <select class="select" id="px_v"><option>Public</option><option>Private</option></select></div></div> <div class="col col-1-3"><!></div></div> <!> <!> <div class="field"><div class="label">Upstream Cloud Servers</div> <!></div> <!> <div class="dialog-footer"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit">Create Application</button></div></div></form>`);
-var root_22 = $.from_html(`<tr><td><span class="badge badge-outline"> </span></td><td class="as-mono" style="font-size: var(--text-xs)"> </td><td class="as-mono" style="font-size: var(--text-xs)"> </td><td class="as-mono"> </td><td><button class="button button-outline button-sm" type="button">Copy</button></td></tr>`);
-var root_23 = $.from_html(`<tr><td colspan="5" class="as-muted">No public IPv4 or IPv6 ingress addresses detected yet.</td></tr>`);
-var root_24 = $.from_html(`<div class="stack" style="--stack-gap: 0.75rem"><div class="table-wrap"><table class="table"><thead><tr><th>Type</th><th>Host / Domain</th><th>Value</th><th>TTL</th><th></th></tr></thead><tbody></tbody></table></div> <div class="dialog-footer"><button class="button" type="button">Done</button></div></div>`);
-var root_25 = $.from_html(`<header class="as-page-header"><div><h1 class="as-page-title">Applications</h1></div> <div class="cluster" style="--cluster-gap: 0.5rem"><button class="button button-outline button-sm" type="button">Migrate Backup</button> <button class="button button-outline button-sm" type="button">Deploy Git App</button> <button class="button button-sm" type="button">+ New Application</button></div></header> <div class="card"><div class="card-header"><div class="card-title"> </div></div> <div class="card-content"><div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th>Protocol</th><th>Visibility</th><th>Port</th><th>Domains</th><th style="width: 4rem">Actions</th></tr></thead><tbody></tbody></table></div></div></div> <!> <!> <!> <!>`, 1);
+var root_12 = $.from_html(`<form><div class="field-group"><div class="section" style="--gap: 0.75rem"><div class="col col-1-2"><div class="field"><label class="label" for="ma_n">Application Name</label> <input class="input" id="ma_n" placeholder="my-wordpress" required=""/></div></div> <div class="col col-1-2"><div class="field"><label class="label" for="ma_p">Application Stack</label> <select class="select" id="ma_p"><option>WordPress (PHP + Nginx)</option><option>Laravel (PHP + Nginx)</option><option>Ruby on Rails (Puma)</option><option>Node.js</option><option>Avant Web App</option></select></div></div></div> <div class="section" style="--gap: 0.75rem"><div class="col col-1-2"><div class="field"><label class="label" for="ma_cl">Region</label> <select class="select" id="ma_cl"></select></div></div> <div class="col col-1-2"><div class="field"><label class="label" for="ma_inst">Instances</label> <input class="input" id="ma_inst" type="number" min="1" max="10" required=""/></div></div></div> <div class="section" style="--gap: 0.75rem"><div class="col col-1-3"><div class="field"><label class="label" for="ma_cpu">vCPUs</label><input class="input" id="ma_cpu" type="number" min="1" max="64" required=""/></div></div> <div class="col col-1-3"><div class="field"><label class="label" for="ma_ram">RAM (MB)</label><input class="input" id="ma_ram" type="number" min="256" step="256" required=""/></div></div> <div class="col col-1-3"><div class="field"><label class="label" for="ma_dsk">Disk (GB)</label><input class="input" id="ma_dsk" type="number" min="5" required=""/></div></div></div> <div class="section" style="--gap: 0.75rem"><div class="col col-1-2"><div class="field"><label class="label" for="ma_dom">Domain (optional)</label><input class="input as-mono" id="ma_dom" placeholder="blog.example.com"/></div></div> <div class="col col-1-2"><div class="field"><label class="label" for="ma_tls">TLS Certificate</label> <select class="select" id="ma_tls"><option>Let's Encrypt</option><option>Self-Signed</option><option>HTTP Only</option></select></div></div></div> <!> <div class="dialog-footer"><button class="button button-outline" type="button">Close</button> <button class="button" type="submit"> </button></div></div></form>`);
+var root_13 = $.from_html(`<div class="field"><label class="label" for="px_lp">Listen Port</label> <input class="input" id="px_lp" type="number" min="1" max="65535" required=""/></div>`);
+var root_14 = $.from_html(`<div class="field"><label class="label" for="px_bp">App Port</label> <input class="input" id="px_bp" type="number" min="1" max="65535" required=""/></div>`);
+var root_15 = $.from_html(`<div class="field"><label class="label" for="px_dom">Domains (comma-separated)</label> <input class="input as-mono" id="px_dom" placeholder="app.example.com" required=""/></div>`);
+var root_16 = $.from_html(`<div class="field" style="margin-top: 0.5rem"><label class="label" for="px_cpem">Fullchain PEM</label> <textarea class="textarea as-mono" id="px_cpem" rows="3" required=""></textarea></div> <div class="field"><label class="label" for="px_kpem">Private Key PEM</label> <textarea class="textarea as-mono" id="px_kpem" rows="3" required=""></textarea></div>`, 1);
+var root_17 = $.from_html(`<div class="field"><div class="label">TLS Certificate</div> <div class="as-plan-radios" role="radiogroup" aria-label="TLS Certificate"><label><input type="radio" name="as_tls_mode" value="letsencrypt"/> <div><div style="font-weight: 600; font-size: var(--text-sm)">Let's Encrypt</div> <div class="as-muted" style="font-size: var(--text-xs)">Automatic ACME TLS &amp; renewal</div></div></label> <label><input type="radio" name="as_tls_mode" value="self_signed"/> <div><div style="font-weight: 600; font-size: var(--text-sm)">Self-Signed</div> <div class="as-muted" style="font-size: var(--text-xs)">Instant internal/staging TLS</div></div></label></div> <div style="margin-top: 0.35rem"><label class="cluster" style="--cluster-gap: 0.4rem; align-items: center; font-size: var(--text-xs); cursor: pointer"><input type="radio" name="as_tls_mode" value="custom_origin"/> <span>Use Custom / Cloudflare Origin PEM Certificate</span></label></div> <!></div>`);
+var root_18 = $.from_html(`<label class="as-server-pick-row"><span class="cluster" style="--cluster-gap: 0.5rem; align-items: center"><input type="checkbox"/> <span style="font-weight: 500"> </span></span> <span class="as-muted as-mono" style="font-size: var(--text-xs)"> </span></label>`);
+var root_19 = $.from_html(`<div class="as-server-picker"></div>`);
+var root_20 = $.from_html(`<div class="as-muted" style="font-size: var(--text-xs)">No Cloud Servers in this project yet. You can enter a private upstream IP below.</div> <input class="input as-mono" placeholder="10.100.1.2"/>`, 1);
+var root_21 = $.from_html(`<div class="field"><label class="label" for="px_tbp">Target Server Port</label> <input class="input" id="px_tbp" type="number" min="1" max="65535" required=""/></div>`);
+var root_22 = $.from_html(`<form><div class="field-group"><div class="field"><label class="label" for="px_n">Application Name</label> <input class="input" id="px_n" placeholder="web-edge" required=""/></div> <div class="section" style="--gap: 0.75rem"><div class="col col-1-3"><div class="field"><label class="label" for="px_k">Kind</label> <select class="select" id="px_k"><option>HTTPS</option><option>HTTP</option><option>TCP</option></select></div></div> <div class="col col-1-3"><div class="field"><label class="label" for="px_v">Visibility</label> <select class="select" id="px_v"><option>Public</option><option>Private</option></select></div></div> <div class="col col-1-3"><!></div></div> <!> <!> <div class="field"><div class="label">Upstream Cloud Servers</div> <!></div> <!> <div class="dialog-footer"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit">Create Application</button></div></div></form>`);
+var root_23 = $.from_html(`<div class="as-plan-radios" role="radiogroup" aria-label="Application mode" style="margin-bottom: 1rem"><label><input type="radio" name="as_app_mode" value="managed"/> <div><div style="font-weight: 600; font-size: var(--text-sm)">New Managed Application</div> <div class="as-muted" style="font-size: var(--text-xs)">WordPress, Laravel, Rails, Node.js, or Avant</div></div></label> <label><input type="radio" name="as_app_mode" value="proxy"/> <div><div style="font-weight: 600; font-size: var(--text-sm)">Attach Proxy to Existing Server(s)</div> <div class="as-muted" style="font-size: var(--text-xs)">Route HTTP, HTTPS, or TCP to existing servers</div></div></label></div> <!>`, 1);
+var root_24 = $.from_html(`<tr><td><span class="badge badge-outline"> </span></td><td class="as-mono" style="font-size: var(--text-xs)"> </td><td class="as-mono" style="font-size: var(--text-xs)"> </td><td class="as-mono"> </td><td><button class="button button-outline button-sm" type="button">Copy</button></td></tr>`);
+var root_25 = $.from_html(`<tr><td colspan="5" class="as-muted">No public IPv4 or IPv6 ingress addresses detected yet.</td></tr>`);
+var root_26 = $.from_html(`<div class="stack" style="--stack-gap: 0.75rem"><div class="table-wrap"><table class="table"><thead><tr><th>Type</th><th>Host / Domain</th><th>Value</th><th>TTL</th><th></th></tr></thead><tbody></tbody></table></div> <div class="dialog-footer"><button class="button" type="button">Done</button></div></div>`);
+var root_27 = $.from_html(`<header class="as-page-header"><div><h1 class="as-page-title">Applications</h1></div> <div class="cluster" style="--cluster-gap: 0.5rem"><button class="button button-outline button-sm" type="button">Migrate Backup</button> <button class="button button-outline button-sm" type="button">Deploy Git App</button> <button class="button button-sm" type="button">+ New Application</button></div></header> <div class="card"><div class="card-header"><div class="card-title"> </div></div> <div class="card-content"><div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th>Protocol</th><th>Visibility</th><th>Port</th><th>Domains</th><th style="width: 4rem">Actions</th></tr></thead><tbody></tbody></table></div></div></div> <!> <!> <!> <!>`, 1);
 
 export default function AppsView($$anchor, $$props) {
 	$.push($$props, true);
 
 	let showCreate = $.state(false);
+	let createMode = $.state('managed' // 'managed' | 'proxy'
+	);
+	let maName = $.state('');
+	let maPreset = $.state('wordpress');
+	let maCluster = $.state('');
+	let maInstances = $.state(1);
+	let maDomain = $.state('');
+	let maTls = $.state('letsencrypt');
+	let maVcpus = $.state(2);
+	let maRam = $.state(2048);
+	let maDisk = $.state(20);
+	let maJob = $.state(null);
+	let maBusy = $.state(false);
 
 	// 4-Step Git App Onboarding Wizard
 	let showGitWizard = $.state(false);
@@ -119,6 +134,17 @@ export default function AppsView($$anchor, $$props) {
 	}
 
 	function openCreate() {
+		$.set(createMode, 'managed');
+		$.set(maName, '');
+		$.set(maPreset, 'wordpress');
+		$.set(maCluster, store.data.clusters[0]?.id || '', true);
+		$.set(maInstances, 1);
+		$.set(maDomain, '');
+		$.set(maTls, 'letsencrypt');
+		$.set(maVcpus, 2);
+		$.set(maRam, 2048);
+		$.set(maDisk, 20);
+		$.set(maJob, null);
 		$.set(pName, '');
 		$.set(pProtocol, 'https');
 		$.set(pTlsMode, 'letsencrypt');
@@ -132,6 +158,50 @@ export default function AppsView($$anchor, $$props) {
 		$.set(pKeyPem, '');
 		$.set(showCreate, true);
 		ensureServersLoaded();
+
+		if (!store.data.clusters.length) {
+			api('GET', '/api/v1/clusters').then((r) => {
+				store.data.clusters = r || [];
+
+				if (!$.get(maCluster) && store.data.clusters[0]) $.set(maCluster, store.data.clusters[0].id, true);
+			}).catch(() => {});
+		}
+	}
+
+	async function submitManagedApp(e) {
+		e.preventDefault();
+		$.set(maBusy, true);
+		$.set(maJob, null);
+
+		try {
+			const r = await api('POST', '/api/v1/apps/create-managed', {
+				project_id: store.activeProject,
+				cluster_id: $.get(maCluster),
+				name: $.get(maName).trim(),
+				preset: $.get(maPreset),
+				instances: Number($.get(maInstances)),
+				domain: $.get(maDomain).trim(),
+				tls_mode: $.get(maDomain).trim() ? $.get(maTls) : 'none',
+				vcpus: Number($.get(maVcpus)),
+				ram_mb: Number($.get(maRam)),
+				disk_gb: Number($.get(maDisk))
+			});
+
+			if (r.job_id) {
+				$.set(maJob, await api('GET', `/api/v1/jobs/${encodeURIComponent(r.job_id)}`), true);
+			}
+
+			notify(`Managed ${$.get(maPreset)} app '${$.get(maName).trim()}' created`);
+			await loadTab('applications', true);
+
+			if (r.proxy_id) {
+				await openDnsRecommendations(r.proxy_id);
+			}
+		} catch(err) {
+			notify(err.message, true);
+		} finally {
+			$.set(maBusy, false);
+		}
 	}
 
 	async function openDnsRecommendations(proxyId) {
@@ -288,7 +358,7 @@ export default function AppsView($$anchor, $$props) {
 		});
 	}
 
-	var fragment = root_25();
+	var fragment = root_27();
 	var header = $.first_child(fragment);
 	var div = $.sibling($.child(header), 2);
 	var button = $.child(div);
@@ -834,289 +904,531 @@ export default function AppsView($$anchor, $$props) {
 			return $.get(showCreate);
 		},
 		title: 'Create Application',
+		maxWidth: '40rem',
 		onclose: () => {
 			$.set(showCreate, false);
 		},
 
 		children: ($$anchor, $$slotProps) => {
-			var form_2 = root_21();
-			var div_39 = $.child(form_2);
-			var div_40 = $.child(div_39);
-			var input_10 = $.sibling($.child(div_40), 2);
+			var fragment_8 = root_23();
+			var div_39 = $.first_child(fragment_8);
+			var label = $.child(div_39);
+			let classes;
+			var input_10 = $.child(label);
 
 			$.remove_input_defaults(input_10);
-			$.reset(div_40);
+			$.next(2);
+			$.reset(label);
 
-			var div_41 = $.sibling(div_40, 2);
-			var div_42 = $.child(div_41);
-			var div_43 = $.child(div_42);
-			var select_3 = $.sibling($.child(div_43), 2);
-			var option_10 = $.child(select_3);
+			var label_1 = $.sibling(label, 2);
+			let classes_1;
+			var input_11 = $.child(label_1);
 
-			option_10.value = option_10.__value = 'https';
+			$.remove_input_defaults(input_11);
+			$.next(2);
+			$.reset(label_1);
+			$.reset(div_39);
 
-			var option_11 = $.sibling(option_10);
-
-			option_11.value = option_11.__value = 'http';
-
-			var option_12 = $.sibling(option_11);
-
-			option_12.value = option_12.__value = 'tcp';
-			$.reset(select_3);
-			$.reset(div_43);
-			$.reset(div_42);
-
-			var div_44 = $.sibling(div_42, 2);
-			var div_45 = $.child(div_44);
-			var select_4 = $.sibling($.child(div_45), 2);
-			var option_13 = $.child(select_4);
-
-			option_13.value = option_13.__value = 'public';
-
-			var option_14 = $.sibling(option_13);
-
-			option_14.value = option_14.__value = 'private';
-			$.reset(select_4);
-			$.reset(div_45);
-			$.reset(div_44);
-
-			var div_46 = $.sibling(div_44, 2);
-			var node_10 = $.child(div_46);
-
-			{
-				var consequent_8 = ($$anchor) => {
-					var div_47 = root_12();
-					var input_11 = $.sibling($.child(div_47), 2);
-
-					$.remove_input_defaults(input_11);
-					$.reset(div_47);
-					$.bind_value(input_11, () => $.get(pListenPort), ($$value) => $.set(pListenPort, $$value));
-					$.append($$anchor, div_47);
-				};
-
-				var alternate_1 = ($$anchor) => {
-					var div_48 = root_13();
-					var input_12 = $.sibling($.child(div_48), 2);
-
-					$.remove_input_defaults(input_12);
-					$.reset(div_48);
-					$.bind_value(input_12, () => $.get(pBackendPort), ($$value) => $.set(pBackendPort, $$value));
-					$.append($$anchor, div_48);
-				};
-
-				$.if(node_10, ($$render) => {
-					if ($.get(pProtocol) === 'tcp') $$render(consequent_8); else $$render(alternate_1, -1);
-				});
-			}
-
-			$.reset(div_46);
-			$.reset(div_41);
-
-			var node_11 = $.sibling(div_41, 2);
+			var node_10 = $.sibling(div_39, 2);
 
 			{
 				var consequent_9 = ($$anchor) => {
-					var div_49 = root_14();
-					var input_13 = $.sibling($.child(div_49), 2);
+					var form_2 = root_12();
+					var div_40 = $.child(form_2);
+					var div_41 = $.child(div_40);
+					var div_42 = $.child(div_41);
+					var div_43 = $.child(div_42);
+					var input_12 = $.sibling($.child(div_43), 2);
+
+					$.remove_input_defaults(input_12);
+					$.reset(div_43);
+					$.reset(div_42);
+
+					var div_44 = $.sibling(div_42, 2);
+					var div_45 = $.child(div_44);
+					var select_3 = $.sibling($.child(div_45), 2);
+					var option_10 = $.child(select_3);
+
+					option_10.value = option_10.__value = 'wordpress';
+
+					var option_11 = $.sibling(option_10);
+
+					option_11.value = option_11.__value = 'laravel';
+
+					var option_12 = $.sibling(option_11);
+
+					option_12.value = option_12.__value = 'rails';
+
+					var option_13 = $.sibling(option_12);
+
+					option_13.value = option_13.__value = 'nodejs';
+
+					var option_14 = $.sibling(option_13);
+
+					option_14.value = option_14.__value = 'avant';
+					$.reset(select_3);
+					$.reset(div_45);
+					$.reset(div_44);
+					$.reset(div_41);
+
+					var div_46 = $.sibling(div_41, 2);
+					var div_47 = $.child(div_46);
+					var div_48 = $.child(div_47);
+					var select_4 = $.sibling($.child(div_48), 2);
+
+					$.each(select_4, 21, () => store.data.clusters, (cl) => cl.id, ($$anchor, cl) => {
+						var option_15 = root_10();
+						var text_8 = $.child(option_15);
+
+						$.reset(option_15);
+
+						var option_15_value = {};
+
+						$.template_effect(() => {
+							$.set_text(text_8, `${$.get(cl).code ?? ''} — ${$.get(cl).display_name ?? ''}`);
+
+							if (option_15_value !== (option_15_value = $.get(cl).id)) {
+								option_15.value = (option_15.__value = $.get(cl).id) ?? '';
+							}
+						});
+
+						$.append($$anchor, option_15);
+					});
+
+					$.reset(select_4);
+					$.reset(div_48);
+					$.reset(div_47);
+
+					var div_49 = $.sibling(div_47, 2);
+					var div_50 = $.child(div_49);
+					var input_13 = $.sibling($.child(div_50), 2);
 
 					$.remove_input_defaults(input_13);
+					$.reset(div_50);
 					$.reset(div_49);
-					$.bind_value(input_13, () => $.get(pDomains), ($$value) => $.set(pDomains, $$value));
-					$.append($$anchor, div_49);
-				};
+					$.reset(div_46);
 
-				$.if(node_11, ($$render) => {
-					if ($.get(pProtocol) === 'http' || $.get(pProtocol) === 'https') $$render(consequent_9);
-				});
-			}
-
-			var node_12 = $.sibling(node_11, 2);
-
-			{
-				var consequent_11 = ($$anchor) => {
-					var div_50 = root_16();
-					var div_51 = $.sibling($.child(div_50), 2);
-					var label = $.child(div_51);
-					let classes;
-					var input_14 = $.child(label);
+					var div_51 = $.sibling(div_46, 2);
+					var div_52 = $.child(div_51);
+					var div_53 = $.child(div_52);
+					var input_14 = $.sibling($.child(div_53));
 
 					$.remove_input_defaults(input_14);
-					$.next(2);
-					$.reset(label);
-
-					var label_1 = $.sibling(label, 2);
-					let classes_1;
-					var input_15 = $.child(label_1);
-
-					$.remove_input_defaults(input_15);
-					$.next(2);
-					$.reset(label_1);
-					$.reset(div_51);
-
-					var div_52 = $.sibling(div_51, 2);
-					var label_2 = $.child(div_52);
-					var input_16 = $.child(label_2);
-
-					$.remove_input_defaults(input_16);
-					$.next(2);
-					$.reset(label_2);
+					$.reset(div_53);
 					$.reset(div_52);
 
-					var node_13 = $.sibling(div_52, 2);
+					var div_54 = $.sibling(div_52, 2);
+					var div_55 = $.child(div_54);
+					var input_15 = $.sibling($.child(div_55));
+
+					$.remove_input_defaults(input_15);
+					$.reset(div_55);
+					$.reset(div_54);
+
+					var div_56 = $.sibling(div_54, 2);
+					var div_57 = $.child(div_56);
+					var input_16 = $.sibling($.child(div_57));
+
+					$.remove_input_defaults(input_16);
+					$.reset(div_57);
+					$.reset(div_56);
+					$.reset(div_51);
+
+					var div_58 = $.sibling(div_51, 2);
+					var div_59 = $.child(div_58);
+					var div_60 = $.child(div_59);
+					var input_17 = $.sibling($.child(div_60));
+
+					$.remove_input_defaults(input_17);
+					$.reset(div_60);
+					$.reset(div_59);
+
+					var div_61 = $.sibling(div_59, 2);
+					var div_62 = $.child(div_61);
+					var select_5 = $.sibling($.child(div_62), 2);
+					var option_16 = $.child(select_5);
+
+					option_16.value = option_16.__value = 'letsencrypt';
+
+					var option_17 = $.sibling(option_16);
+
+					option_17.value = option_17.__value = 'self_signed';
+
+					var option_18 = $.sibling(option_17);
+
+					option_18.value = option_18.__value = 'none';
+					$.reset(select_5);
+					$.reset(div_62);
+					$.reset(div_61);
+					$.reset(div_58);
+
+					var node_11 = $.sibling(div_58, 2);
 
 					{
-						var consequent_10 = ($$anchor) => {
-							var fragment_8 = root_15();
-							var div_53 = $.first_child(fragment_8);
-							var textarea = $.sibling($.child(div_53), 2);
+						var consequent_8 = ($$anchor) => {
+							{
+								let $0 = $.derived(() => $.get(maJob).steps || []);
 
-							$.remove_textarea_child(textarea);
-							$.reset(div_53);
+								LiveOperationStepper($$anchor, {
+									get title() {
+										return $.get(maJob).title;
+									},
 
-							var div_54 = $.sibling(div_53, 2);
-							var textarea_1 = $.sibling($.child(div_54), 2);
+									get status() {
+										return $.get(maJob).status;
+									},
 
-							$.remove_textarea_child(textarea_1);
-							$.reset(div_54);
-							$.bind_value(textarea, () => $.get(pCertPem), ($$value) => $.set(pCertPem, $$value));
-							$.bind_value(textarea_1, () => $.get(pKeyPem), ($$value) => $.set(pKeyPem, $$value));
-							$.append($$anchor, fragment_8);
+									get steps() {
+										return $.get($0);
+									}
+								});
+							}
 						};
 
-						$.if(node_13, ($$render) => {
-							if ($.get(pTlsMode) === 'custom_origin') $$render(consequent_10);
+						$.if(node_11, ($$render) => {
+							if ($.get(maJob)) $$render(consequent_8);
 						});
 					}
 
-					$.reset(div_50);
+					var div_63 = $.sibling(node_11, 2);
+					var button_15 = $.child(div_63);
+					var button_16 = $.sibling(button_15, 2);
+					var text_9 = $.child(button_16, true);
 
-					$.template_effect(() => {
-						classes = $.set_class(label, 1, 'as-plan-radio', null, classes, { 'as-plan-radio-active': $.get(pTlsMode) === 'letsencrypt' });
-						$.set_checked(input_14, $.get(pTlsMode) === 'letsencrypt');
-						classes_1 = $.set_class(label_1, 1, 'as-plan-radio', null, classes_1, { 'as-plan-radio-active': $.get(pTlsMode) === 'self_signed' });
-						$.set_checked(input_15, $.get(pTlsMode) === 'self_signed');
-						$.set_checked(input_16, $.get(pTlsMode) === 'custom_origin');
+					$.reset(button_16);
+					$.reset(div_63);
+					$.reset(div_40);
+					$.reset(form_2);
+
+					$.template_effect(
+						($0) => {
+							select_5.disabled = $0;
+							button_16.disabled = $.get(maBusy);
+							$.set_text(text_9, $.get(maBusy) ? 'Provisioning…' : 'Create Application');
+						},
+						[() => !$.get(maDomain).trim()]
+					);
+
+					$.event('submit', form_2, submitManagedApp);
+					$.bind_value(input_12, () => $.get(maName), ($$value) => $.set(maName, $$value));
+					$.bind_select_value(select_3, () => $.get(maPreset), ($$value) => $.set(maPreset, $$value));
+					$.bind_select_value(select_4, () => $.get(maCluster), ($$value) => $.set(maCluster, $$value));
+					$.bind_value(input_13, () => $.get(maInstances), ($$value) => $.set(maInstances, $$value));
+					$.bind_value(input_14, () => $.get(maVcpus), ($$value) => $.set(maVcpus, $$value));
+					$.bind_value(input_15, () => $.get(maRam), ($$value) => $.set(maRam, $$value));
+					$.bind_value(input_16, () => $.get(maDisk), ($$value) => $.set(maDisk, $$value));
+					$.bind_value(input_17, () => $.get(maDomain), ($$value) => $.set(maDomain, $$value));
+					$.bind_select_value(select_5, () => $.get(maTls), ($$value) => $.set(maTls, $$value));
+
+					$.delegated('click', button_15, () => {
+						$.set(showCreate, false);
 					});
 
-					$.delegated('change', input_14, () => {
-						$.set(pTlsMode, 'letsencrypt');
-					});
-
-					$.delegated('change', input_15, () => {
-						$.set(pTlsMode, 'self_signed');
-					});
-
-					$.delegated('change', input_16, () => {
-						$.set(pTlsMode, 'custom_origin');
-					});
-
-					$.append($$anchor, div_50);
+					$.append($$anchor, form_2);
 				};
 
-				$.if(node_12, ($$render) => {
-					if ($.get(pProtocol) === 'https') $$render(consequent_11);
-				});
-			}
-
-			var div_55 = $.sibling(node_12, 2);
-			var node_14 = $.sibling($.child(div_55), 2);
-
-			{
-				var consequent_12 = ($$anchor) => {
-					var div_56 = root_18();
-
-					$.each(div_56, 21, () => $.get(projectServers), (srv) => srv.id, ($$anchor, srv) => {
-						var label_3 = root_17();
-						var span_2 = $.child(label_3);
-						var input_17 = $.child(span_2);
-
-						$.remove_input_defaults(input_17);
-
-						var span_3 = $.sibling(input_17, 2);
-						var text_8 = $.child(span_3, true);
-
-						$.reset(span_3);
-						$.reset(span_2);
-
-						var span_4 = $.sibling(span_2, 2);
-						var text_9 = $.child(span_4, true);
-
-						$.reset(span_4);
-						$.reset(label_3);
-
-						$.template_effect(
-							($0) => {
-								$.set_checked(input_17, $0);
-								$.set_text(text_8, $.get(srv).name);
-								$.set_text(text_9, $.get(srv).primary_ip);
-							},
-							[() => $.get(pSelectedServers).includes($.get(srv).id)]
-						);
-
-						$.delegated('change', input_17, () => toggleServer($.get(srv).id));
-						$.append($$anchor, label_3);
-					});
-
-					$.reset(div_56);
-					$.append($$anchor, div_56);
-				};
-
-				var alternate_2 = ($$anchor) => {
-					var fragment_9 = root_19();
-					var input_18 = $.sibling($.first_child(fragment_9), 2);
+				var alternate_3 = ($$anchor) => {
+					var form_3 = root_22();
+					var div_64 = $.child(form_3);
+					var div_65 = $.child(div_64);
+					var input_18 = $.sibling($.child(div_65), 2);
 
 					$.remove_input_defaults(input_18);
-					$.bind_value(input_18, () => $.get(pManualIp), ($$value) => $.set(pManualIp, $$value));
-					$.append($$anchor, fragment_9);
+					$.reset(div_65);
+
+					var div_66 = $.sibling(div_65, 2);
+					var div_67 = $.child(div_66);
+					var div_68 = $.child(div_67);
+					var select_6 = $.sibling($.child(div_68), 2);
+					var option_19 = $.child(select_6);
+
+					option_19.value = option_19.__value = 'https';
+
+					var option_20 = $.sibling(option_19);
+
+					option_20.value = option_20.__value = 'http';
+
+					var option_21 = $.sibling(option_20);
+
+					option_21.value = option_21.__value = 'tcp';
+					$.reset(select_6);
+					$.reset(div_68);
+					$.reset(div_67);
+
+					var div_69 = $.sibling(div_67, 2);
+					var div_70 = $.child(div_69);
+					var select_7 = $.sibling($.child(div_70), 2);
+					var option_22 = $.child(select_7);
+
+					option_22.value = option_22.__value = 'public';
+
+					var option_23 = $.sibling(option_22);
+
+					option_23.value = option_23.__value = 'private';
+					$.reset(select_7);
+					$.reset(div_70);
+					$.reset(div_69);
+
+					var div_71 = $.sibling(div_69, 2);
+					var node_12 = $.child(div_71);
+
+					{
+						var consequent_10 = ($$anchor) => {
+							var div_72 = root_13();
+							var input_19 = $.sibling($.child(div_72), 2);
+
+							$.remove_input_defaults(input_19);
+							$.reset(div_72);
+							$.bind_value(input_19, () => $.get(pListenPort), ($$value) => $.set(pListenPort, $$value));
+							$.append($$anchor, div_72);
+						};
+
+						var alternate_1 = ($$anchor) => {
+							var div_73 = root_14();
+							var input_20 = $.sibling($.child(div_73), 2);
+
+							$.remove_input_defaults(input_20);
+							$.reset(div_73);
+							$.bind_value(input_20, () => $.get(pBackendPort), ($$value) => $.set(pBackendPort, $$value));
+							$.append($$anchor, div_73);
+						};
+
+						$.if(node_12, ($$render) => {
+							if ($.get(pProtocol) === 'tcp') $$render(consequent_10); else $$render(alternate_1, -1);
+						});
+					}
+
+					$.reset(div_71);
+					$.reset(div_66);
+
+					var node_13 = $.sibling(div_66, 2);
+
+					{
+						var consequent_11 = ($$anchor) => {
+							var div_74 = root_15();
+							var input_21 = $.sibling($.child(div_74), 2);
+
+							$.remove_input_defaults(input_21);
+							$.reset(div_74);
+							$.bind_value(input_21, () => $.get(pDomains), ($$value) => $.set(pDomains, $$value));
+							$.append($$anchor, div_74);
+						};
+
+						$.if(node_13, ($$render) => {
+							if ($.get(pProtocol) === 'http' || $.get(pProtocol) === 'https') $$render(consequent_11);
+						});
+					}
+
+					var node_14 = $.sibling(node_13, 2);
+
+					{
+						var consequent_13 = ($$anchor) => {
+							var div_75 = root_17();
+							var div_76 = $.sibling($.child(div_75), 2);
+							var label_2 = $.child(div_76);
+							let classes_2;
+							var input_22 = $.child(label_2);
+
+							$.remove_input_defaults(input_22);
+							$.next(2);
+							$.reset(label_2);
+
+							var label_3 = $.sibling(label_2, 2);
+							let classes_3;
+							var input_23 = $.child(label_3);
+
+							$.remove_input_defaults(input_23);
+							$.next(2);
+							$.reset(label_3);
+							$.reset(div_76);
+
+							var div_77 = $.sibling(div_76, 2);
+							var label_4 = $.child(div_77);
+							var input_24 = $.child(label_4);
+
+							$.remove_input_defaults(input_24);
+							$.next(2);
+							$.reset(label_4);
+							$.reset(div_77);
+
+							var node_15 = $.sibling(div_77, 2);
+
+							{
+								var consequent_12 = ($$anchor) => {
+									var fragment_10 = root_16();
+									var div_78 = $.first_child(fragment_10);
+									var textarea = $.sibling($.child(div_78), 2);
+
+									$.remove_textarea_child(textarea);
+									$.reset(div_78);
+
+									var div_79 = $.sibling(div_78, 2);
+									var textarea_1 = $.sibling($.child(div_79), 2);
+
+									$.remove_textarea_child(textarea_1);
+									$.reset(div_79);
+									$.bind_value(textarea, () => $.get(pCertPem), ($$value) => $.set(pCertPem, $$value));
+									$.bind_value(textarea_1, () => $.get(pKeyPem), ($$value) => $.set(pKeyPem, $$value));
+									$.append($$anchor, fragment_10);
+								};
+
+								$.if(node_15, ($$render) => {
+									if ($.get(pTlsMode) === 'custom_origin') $$render(consequent_12);
+								});
+							}
+
+							$.reset(div_75);
+
+							$.template_effect(() => {
+								classes_2 = $.set_class(label_2, 1, 'as-plan-radio', null, classes_2, { 'as-plan-radio-active': $.get(pTlsMode) === 'letsencrypt' });
+								$.set_checked(input_22, $.get(pTlsMode) === 'letsencrypt');
+								classes_3 = $.set_class(label_3, 1, 'as-plan-radio', null, classes_3, { 'as-plan-radio-active': $.get(pTlsMode) === 'self_signed' });
+								$.set_checked(input_23, $.get(pTlsMode) === 'self_signed');
+								$.set_checked(input_24, $.get(pTlsMode) === 'custom_origin');
+							});
+
+							$.delegated('change', input_22, () => {
+								$.set(pTlsMode, 'letsencrypt');
+							});
+
+							$.delegated('change', input_23, () => {
+								$.set(pTlsMode, 'self_signed');
+							});
+
+							$.delegated('change', input_24, () => {
+								$.set(pTlsMode, 'custom_origin');
+							});
+
+							$.append($$anchor, div_75);
+						};
+
+						$.if(node_14, ($$render) => {
+							if ($.get(pProtocol) === 'https') $$render(consequent_13);
+						});
+					}
+
+					var div_80 = $.sibling(node_14, 2);
+					var node_16 = $.sibling($.child(div_80), 2);
+
+					{
+						var consequent_14 = ($$anchor) => {
+							var div_81 = root_19();
+
+							$.each(div_81, 21, () => $.get(projectServers), (srv) => srv.id, ($$anchor, srv) => {
+								var label_5 = root_18();
+								var span_2 = $.child(label_5);
+								var input_25 = $.child(span_2);
+
+								$.remove_input_defaults(input_25);
+
+								var span_3 = $.sibling(input_25, 2);
+								var text_10 = $.child(span_3, true);
+
+								$.reset(span_3);
+								$.reset(span_2);
+
+								var span_4 = $.sibling(span_2, 2);
+								var text_11 = $.child(span_4, true);
+
+								$.reset(span_4);
+								$.reset(label_5);
+
+								$.template_effect(
+									($0) => {
+										$.set_checked(input_25, $0);
+										$.set_text(text_10, $.get(srv).name);
+										$.set_text(text_11, $.get(srv).primary_ip);
+									},
+									[() => $.get(pSelectedServers).includes($.get(srv).id)]
+								);
+
+								$.delegated('change', input_25, () => toggleServer($.get(srv).id));
+								$.append($$anchor, label_5);
+							});
+
+							$.reset(div_81);
+							$.append($$anchor, div_81);
+						};
+
+						var alternate_2 = ($$anchor) => {
+							var fragment_11 = root_20();
+							var input_26 = $.sibling($.first_child(fragment_11), 2);
+
+							$.remove_input_defaults(input_26);
+							$.bind_value(input_26, () => $.get(pManualIp), ($$value) => $.set(pManualIp, $$value));
+							$.append($$anchor, fragment_11);
+						};
+
+						$.if(node_16, ($$render) => {
+							if ($.get(projectServers).length > 0) $$render(consequent_14); else $$render(alternate_2, -1);
+						});
+					}
+
+					$.reset(div_80);
+
+					var node_17 = $.sibling(div_80, 2);
+
+					{
+						var consequent_15 = ($$anchor) => {
+							var div_82 = root_21();
+							var input_27 = $.sibling($.child(div_82), 2);
+
+							$.remove_input_defaults(input_27);
+							$.reset(div_82);
+							$.bind_value(input_27, () => $.get(pBackendPort), ($$value) => $.set(pBackendPort, $$value));
+							$.append($$anchor, div_82);
+						};
+
+						$.if(node_17, ($$render) => {
+							if ($.get(pProtocol) === 'tcp') $$render(consequent_15);
+						});
+					}
+
+					var div_83 = $.sibling(node_17, 2);
+					var button_17 = $.child(div_83);
+
+					$.next(2);
+					$.reset(div_83);
+					$.reset(div_64);
+					$.reset(form_3);
+					$.event('submit', form_3, createProxy);
+					$.bind_value(input_18, () => $.get(pName), ($$value) => $.set(pName, $$value));
+					$.bind_select_value(select_6, () => $.get(pProtocol), ($$value) => $.set(pProtocol, $$value));
+					$.bind_select_value(select_7, () => $.get(pVis), ($$value) => $.set(pVis, $$value));
+
+					$.delegated('click', button_17, () => {
+						$.set(showCreate, false);
+					});
+
+					$.append($$anchor, form_3);
 				};
 
-				$.if(node_14, ($$render) => {
-					if ($.get(projectServers).length > 0) $$render(consequent_12); else $$render(alternate_2, -1);
+				$.if(node_10, ($$render) => {
+					if ($.get(createMode) === 'managed') $$render(consequent_9); else $$render(alternate_3, -1);
 				});
 			}
 
-			$.reset(div_55);
-
-			var node_15 = $.sibling(div_55, 2);
-
-			{
-				var consequent_13 = ($$anchor) => {
-					var div_57 = root_20();
-					var input_19 = $.sibling($.child(div_57), 2);
-
-					$.remove_input_defaults(input_19);
-					$.reset(div_57);
-					$.bind_value(input_19, () => $.get(pBackendPort), ($$value) => $.set(pBackendPort, $$value));
-					$.append($$anchor, div_57);
-				};
-
-				$.if(node_15, ($$render) => {
-					if ($.get(pProtocol) === 'tcp') $$render(consequent_13);
-				});
-			}
-
-			var div_58 = $.sibling(node_15, 2);
-			var button_15 = $.child(div_58);
-
-			$.next(2);
-			$.reset(div_58);
-			$.reset(div_39);
-			$.reset(form_2);
-			$.event('submit', form_2, createProxy);
-			$.bind_value(input_10, () => $.get(pName), ($$value) => $.set(pName, $$value));
-			$.bind_select_value(select_3, () => $.get(pProtocol), ($$value) => $.set(pProtocol, $$value));
-			$.bind_select_value(select_4, () => $.get(pVis), ($$value) => $.set(pVis, $$value));
-
-			$.delegated('click', button_15, () => {
-				$.set(showCreate, false);
+			$.template_effect(() => {
+				classes = $.set_class(label, 1, 'as-plan-radio', null, classes, { 'as-plan-radio-active': $.get(createMode) === 'managed' });
+				$.set_checked(input_10, $.get(createMode) === 'managed');
+				classes_1 = $.set_class(label_1, 1, 'as-plan-radio', null, classes_1, { 'as-plan-radio-active': $.get(createMode) === 'proxy' });
+				$.set_checked(input_11, $.get(createMode) === 'proxy');
 			});
 
-			$.append($$anchor, form_2);
+			$.delegated('change', input_10, () => {
+				$.set(createMode, 'managed');
+			});
+
+			$.delegated('change', input_11, () => {
+				$.set(createMode, 'proxy');
+			});
+
+			$.append($$anchor, fragment_8);
 		},
 		$$slots: { default: true }
 	});
 
-	var node_16 = $.sibling(node_9, 2);
+	var node_18 = $.sibling(node_9, 2);
 
 	{
 		let $0 = $.derived(() => Boolean($.get(dnsRecs)));
@@ -1129,7 +1441,7 @@ export default function AppsView($$anchor, $$props) {
 			? 'This domain is managed automatically by Airsailer DNS.'
 			: 'Create these DNS records at your external DNS provider so traffic and Let’s Encrypt validation reach your application.');
 
-		Dialog(node_16, {
+		Dialog(node_18, {
 			get open() {
 				return $.get($0);
 			},
@@ -1147,14 +1459,14 @@ export default function AppsView($$anchor, $$props) {
 			},
 
 			children: ($$anchor, $$slotProps) => {
-				var fragment_10 = $.comment();
-				var node_17 = $.first_child(fragment_10);
+				var fragment_12 = $.comment();
+				var node_19 = $.first_child(fragment_12);
 
 				{
-					var consequent_14 = ($$anchor) => {
-						var div_59 = root_24();
-						var div_60 = $.child(div_59);
-						var table_1 = $.child(div_60);
+					var consequent_16 = ($$anchor) => {
+						var div_84 = root_26();
+						var div_85 = $.child(div_84);
+						var table_1 = $.child(div_85);
 						var tbody_1 = $.sibling($.child(table_1));
 
 						$.each(
@@ -1163,47 +1475,47 @@ export default function AppsView($$anchor, $$props) {
 							() => $.get(dnsRecs).records || [],
 							$.index,
 							($$anchor, rec) => {
-								var tr_2 = root_22();
+								var tr_2 = root_24();
 								var td_6 = $.child(tr_2);
 								var span_5 = $.child(td_6);
-								var text_10 = $.child(span_5, true);
+								var text_12 = $.child(span_5, true);
 
 								$.reset(span_5);
 								$.reset(td_6);
 
 								var td_7 = $.sibling(td_6);
-								var text_11 = $.child(td_7, true);
+								var text_13 = $.child(td_7, true);
 
 								$.reset(td_7);
 
 								var td_8 = $.sibling(td_7);
-								var text_12 = $.child(td_8, true);
+								var text_14 = $.child(td_8, true);
 
 								$.reset(td_8);
 
 								var td_9 = $.sibling(td_8);
-								var text_13 = $.child(td_9, true);
+								var text_15 = $.child(td_9, true);
 
 								$.reset(td_9);
 
 								var td_10 = $.sibling(td_9);
-								var button_16 = $.child(td_10);
+								var button_18 = $.child(td_10);
 
 								$.reset(td_10);
 								$.reset(tr_2);
 
 								$.template_effect(() => {
-									$.set_text(text_10, $.get(rec).rtype);
-									$.set_text(text_11, $.get(rec).domain);
-									$.set_text(text_12, $.get(rec).value);
-									$.set_text(text_13, $.get(rec).ttl);
+									$.set_text(text_12, $.get(rec).rtype);
+									$.set_text(text_13, $.get(rec).domain);
+									$.set_text(text_14, $.get(rec).value);
+									$.set_text(text_15, $.get(rec).ttl);
 								});
 
-								$.delegated('click', button_16, () => copyText($.get(rec).value, `${$.get(rec).rtype} record`));
+								$.delegated('click', button_18, () => copyText($.get(rec).value, `${$.get(rec).rtype} record`));
 								$.append($$anchor, tr_2);
 							},
 							($$anchor) => {
-								var tr_3 = root_23();
+								var tr_3 = root_25();
 
 								$.append($$anchor, tr_3);
 							}
@@ -1211,27 +1523,27 @@ export default function AppsView($$anchor, $$props) {
 
 						$.reset(tbody_1);
 						$.reset(table_1);
-						$.reset(div_60);
+						$.reset(div_85);
 
-						var div_61 = $.sibling(div_60, 2);
-						var button_17 = $.child(div_61);
+						var div_86 = $.sibling(div_85, 2);
+						var button_19 = $.child(div_86);
 
-						$.reset(div_61);
-						$.reset(div_59);
+						$.reset(div_86);
+						$.reset(div_84);
 
-						$.delegated('click', button_17, () => {
+						$.delegated('click', button_19, () => {
 							$.set(dnsRecs, null);
 						});
 
-						$.append($$anchor, div_59);
+						$.append($$anchor, div_84);
 					};
 
-					$.if(node_17, ($$render) => {
-						if ($.get(dnsRecs)) $$render(consequent_14);
+					$.if(node_19, ($$render) => {
+						if ($.get(dnsRecs)) $$render(consequent_16);
 					});
 				}
 
-				$.append($$anchor, fragment_10);
+				$.append($$anchor, fragment_12);
 			},
 			$$slots: { default: true }
 		});

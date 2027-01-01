@@ -251,6 +251,27 @@ export function tabForPath(p) {
 	return 'computing';
 }
 
+export async function enterActAs(userId, email = '') {
+	await api('POST', '/api/v1/auth/act-as', { user_id: userId });
+	_cacheGen++;
+	_swr.clear();
+	store.activeProject = '';
+	await boot(true);
+
+	notify(email
+		? `Now viewing account: ${email}`
+		: 'Switched to customer account');
+}
+
+export async function exitActAs() {
+	await api('POST', '/api/v1/auth/act-as', { user_id: '' });
+	_cacheGen++;
+	_swr.clear();
+	store.activeProject = '';
+	await boot(true);
+	notify('Returned to your own account');
+}
+
 export function isAdmin() {
 	return Boolean(store.me && (store.me.role === 'super_admin' || store.me.role === 'admin'));
 }

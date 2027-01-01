@@ -2,7 +2,7 @@
   import { onMount, untrack } from 'svelte';
   import { route } from 'alumna';
   import {
-    store, api, ensureBoot, loadTab, notify, clearToast, closeConfirm, tabForPath, toggleSidebarCollapsed, toggleTheme
+    store, api, ensureBoot, loadTab, notify, clearToast, closeConfirm, tabForPath, toggleSidebarCollapsed, toggleTheme, exitActAs
   } from '../store.svelte';
   import { goto } from 'alumna';
   import { on_menu_toggle, menu_keydown } from '../ui/Place.svelte';
@@ -209,6 +209,17 @@
 
     <div class="shell-body">
       <div class="stack" style="--stack-gap: 1rem">
+        {#if store.me?.acting_as_user_id}
+          <div class="alert" role="status">
+            <div class="cluster" style="justify-content: space-between; align-items: center; gap: 0.75rem; flex-wrap: wrap">
+              <div>
+                <div class="alert-title">Viewing Customer Account: {store.me.acting_as_email}</div>
+                <div class="alert-description">Cloud resources and projects are scoped to this customer. All actions are audited under your staff account.</div>
+              </div>
+              <button class="button button-outline button-sm" type="button" onclick={async () => { await exitActAs(); goto('/admin/users'); }}>Exit Account View</button>
+            </div>
+          </div>
+        {/if}
         {#if store.me?.tether_bootstrap_warning}
           <div class="alert" role="alert">
             <div class="alert-title">Bootstrap Mode — No Tether Device Enrolled</div>
