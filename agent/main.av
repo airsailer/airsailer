@@ -34,6 +34,7 @@ fn print_usage {
   puts("Usage:")
   puts("  airsailer-agent setup [--interactive] [--mode=local|production] [--10g] [--vg=vg] [--thinpool=airsailer] [--thinpool-gb=0] [--write-config=/etc/airsailer/agent.json] [--write-nginx-mtls=/etc/nginx/sites-enabled/airsailer-agent-mtls.conf]")
   puts("  airsailer-agent join  --control=https://HOST:9444 --token=TOKEN --ca-sha256=FP [--node-ip=IP] [--config=/etc/airsailer/agent.json]")
+  puts("  airsailer-agent leave [--ifname=wg-airsailer] [--certs-dir=/etc/airsailer/certs]")
   puts("  airsailer-agent wg-keygen")
   puts("  airsailer-agent wg-up --spec=/etc/airsailer/wg-mesh.json")
   puts("  airsailer-agent wg-status [--ifname=wg-airsailer]")
@@ -54,6 +55,24 @@ fn run_agent_join(args: Array(String), cfg_path: String) {
   puts(format_join_success_summary(res, cfg_path))
 }
 
+fn run_agent_leave(args: Array(String)) {
+  ifname = "wg-airsailer"
+  certs_dir = "/etc/airsailer/certs"
+  for i in 2..args.size {
+    a = args[i]
+    if a.starts_with("--ifname=") { ifname = a.slice(9, a.size).strip() }
+    if a.starts_with("--certs-dir=") { certs_dir = a.slice(12, a.size).strip() }
+  }
+  _ = WgManager.system().teardown(ifname)
+  _ = process.output("nft", ["delete", "table", "inet", "airsailer_wg"])
+  _ = process.output("nft", ["delete", "table", "inet", "airsailer_isolation"])
+  _ = fs.delete("${certs_dir}/ca.crt")
+  _ = fs.delete("${certs_dir}/node.crt")
+  _ = fs.delete("${certs_dir}/node.key")
+  _ = fs.delete("/etc/airsailer/wg-mesh.json")
+  puts("airsailer-agent leave complete: tore down '${ifname}', removed airsailer nftables, and wiped cluster certificates in '${certs_dir}'.")
+}
+
 fn main {
   args = process.args()
   if args.size < 2 {
@@ -61,6 +80,11 @@ fn main {
     return
   }
   cmd = args[1]
+
+  if cmd == "leave" {
+    run_agent_leave(args)
+    return
+  }
 
   if cmd == "setup" {
     interactive = false
