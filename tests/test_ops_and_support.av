@@ -888,9 +888,12 @@ fn test_isolation_sync_monitor_loop_and_fw_cache {
   assert_true(api.handle(http.Request.build("POST", "/api/v1/containers", [
     http.Header { name: "Authorization", value: "Bearer ${aud_tok}" }
   ], "{\"project_id\":\"${norm_pid}\",\"name\":\"aud-blocked\",\"vcpus\":1,\"ram_mb\":512,\"disk_gb\":10}".bytes), true).status == 403, "read-only auditor cannot mutate customer project while acting-as (403)")
-  _ = api.handle(http.Request.build("POST", "/api/v1/auth/act-as", [
+  // Revoking auditor's staff role immediately drops active acting_as scope on next request
+  _ = cdb.set_user_staff_role(aud_u.id, "")
+  r_aud_revoked = api.handle(http.Request.build("GET", "/api/v1/auth/me", [
     http.Header { name: "Authorization", value: "Bearer ${aud_tok}" }
-  ], "{\"user_id\":\"\"}".bytes), true)
+  ]), true)
+  assert_true(r_aud_revoked.status == 200 && (r_aud_revoked.body_text() ?? "").contains("\"acting_as_user_id\":\"\"") && !(r_aud_revoked.body_text() ?? "").contains("norm-vis-proj"), "revoking staff role immediately drops active acting_as scope")
 
   // Fresh managed application creation (WordPress + HTTPS ingress + staff_only guard)
   assert_true(api.handle(http.Request.build("POST", "/api/v1/apps/create-managed", [

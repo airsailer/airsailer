@@ -1243,7 +1243,7 @@ pub class ControlDb {
       return nil
     }
     thash = hash_session_token(raw_token)
-    st = self.prep("SELECT s.user_id, u.email, u.role, u.totp_enabled, s.totp_verified, s.expires_at, COALESCE(sp.permissions_csv, ''), COALESCE(sr.permissions_csv, ''), COALESCE(u.first_name, ''), COALESCE(u.last_name, ''), COALESCE(u.staff_role_id, ''), COALESCE(s.acting_as_user_id, ''), COALESCE(au.email, '') FROM sessions s JOIN users u ON u.id = s.user_id LEFT JOIN staff_permissions sp ON sp.user_id = u.id LEFT JOIN staff_roles sr ON sr.id = u.staff_role_id LEFT JOIN users au ON au.id = s.acting_as_user_id WHERE s.token_hash = ?1")?
+    st = self.prep("SELECT s.user_id, u.email, u.role, u.totp_enabled, s.totp_verified, s.expires_at, COALESCE(sp.permissions_csv, ''), COALESCE(sr.permissions_csv, ''), COALESCE(u.first_name, ''), COALESCE(u.last_name, ''), COALESCE(u.staff_role_id, ''), COALESCE(s.acting_as_user_id, ''), COALESCE(au.email, ''), COALESCE(au.role, '') FROM sessions s JOIN users u ON u.id = s.user_id LEFT JOIN staff_permissions sp ON sp.user_id = u.id LEFT JOIN staff_roles sr ON sr.id = u.staff_role_id LEFT JOIN users au ON au.id = s.acting_as_user_id WHERE s.token_hash = ?1")?
     defer { _ = st.close() }
     bind_t(st, 1, thash)?
     if !step_checked(st)? {
@@ -1254,15 +1254,29 @@ pub class ControlDb {
       _ = self.delete_session(raw_token)
       return nil
     }
+    u_role = st.col_text(2)
     eff_perms = merge_perm_csvs(st.col_text(6), st.col_text(7))
     act_uid = st.col_text(11)
     act_em = st.col_text(12)
-    // If target user was deleted, automatically drop acting_as scope.
-    if act_uid.size > 0 && act_em.size == 0 { act_uid = "" }
+    act_role = st.col_text(13)
+    // Live-revalidate acting_as on every request: drop immediately if target deleted,
+    // actor lost customers.read/admin role, or target was promoted to super_admin.
+    if act_uid.size > 0 {
+      has_cust_read = u_role == "admin" || u_role == "super_admin"
+      if !has_cust_read {
+        for p in eff_perms.split(",") {
+          if p.strip() == "customers.read" { has_cust_read = true }
+        }
+      }
+      if act_em.size == 0 || !has_cust_read || (act_role == "super_admin" && u_role != "super_admin") {
+        act_uid = ""
+        act_em = ""
+      }
+    }
     SessionRow {
       user_id: st.col_text(0),
       email: st.col_text(1),
-      role: st.col_text(2),
+      role: u_role,
       totp_enabled: st.col_int(3) == 1,
       totp_verified: st.col_int(4) == 1,
       expires_at: exp,

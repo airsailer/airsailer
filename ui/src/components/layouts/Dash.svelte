@@ -2,7 +2,7 @@
   import { onMount, untrack } from 'svelte';
   import { route } from 'alumna';
   import {
-    store, api, ensureBoot, loadTab, notify, clearToast, closeConfirm, tabForPath, toggleSidebarCollapsed, toggleTheme, exitActAs
+    store, api, ensureBoot, loadTab, notify, clearToast, closeConfirm, tabForPath, toggleSidebarCollapsed, toggleTheme, exitActAs, isAdmin
   } from '../store.svelte';
   import { goto } from 'alumna';
   import { on_menu_toggle, menu_keydown } from '../ui/Place.svelte';
@@ -216,7 +216,7 @@
                 <div class="alert-title">Viewing Customer Account: {store.me.acting_as_email}</div>
                 <div class="alert-description">Cloud resources and projects are scoped to this customer. All actions are audited under your staff account.</div>
               </div>
-              <button class="button button-outline button-sm" type="button" onclick={async () => { await exitActAs(); goto('/admin/users'); }}>Exit Account View</button>
+              <button class="button button-outline button-sm" type="button" onclick={async () => { try { await exitActAs(); goto(isAdmin() ? '/admin/users' : '/support'); } catch (err) { notify(err.message, true); } }}>Exit Account View</button>
             </div>
           </div>
         {/if}

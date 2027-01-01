@@ -13,7 +13,8 @@ import {
 	tabForPath,
 	toggleSidebarCollapsed,
 	toggleTheme,
-	exitActAs
+	exitActAs,
+	isAdmin
 } from "/components/store.js";
 
 import { goto } from "/_alumna/runtime.js";
@@ -315,8 +316,12 @@ export default function Dash($$anchor, $$props) {
 			$.template_effect(() => $.set_text(text_8, `Viewing Customer Account: ${store.me.acting_as_email ?? ''}`));
 
 			$.delegated('click', button_9, async () => {
-				await exitActAs();
-				goto('/admin/users');
+				try {
+					await exitActAs();
+					goto(isAdmin() ? '/admin/users' : '/support');
+				} catch(err) {
+					notify(err.message, true);
+				}
 			});
 
 			$.append($$anchor, div_11);

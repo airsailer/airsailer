@@ -158,12 +158,7 @@ pub class ControlApi {
       return false
     }
     if sess.acting_as_user_id.size > 0 {
-      has_w = cdb.user_has_staff_perm(sess.user_id, "customers.write")
-      || cdb.user_has_staff_perm(sess.user_id, "servers.write")
-      || cdb.user_has_staff_perm(sess.user_id, "apps.write")
-      || cdb.user_has_staff_perm(sess.user_id, "services.write")
-      || cdb.user_has_staff_perm(sess.user_id, "dns.write")
-      if !has_w { return false }
+      if !cdb.user_has_staff_perm(sess.user_id, "customers.write") { return false }
       return switch cdb.user_can_write_project(sess.acting_as_user_id, project_id) {
         case ok: Bool { ok }
         case ControlError { false }
@@ -1503,7 +1498,7 @@ pub class ControlApi {
     }
     project_id = doc.str("project_id") ?? ""
     if project_id.size == 0 {
-      projs = switch cdb.list_projects_for_user(sess.user_id) {
+      projs = switch cdb.list_projects_for_user(self.effective_user_id(sess)) {
         case ps: Array(ProjectRow) { ps }
         case err: ControlError { return err_resp(500, err.message()) }
       }
@@ -2206,7 +2201,7 @@ pub class ControlApi {
     }
     project_id = doc.str("project_id") ?? ""
     if project_id.size == 0 {
-      projs = switch cdb.list_projects_for_user(sess.user_id) {
+      projs = switch cdb.list_projects_for_user(self.effective_user_id(sess)) {
         case ps: Array(ProjectRow) { ps }
         case err: ControlError { return err_resp(500, err.message()) }
       }
@@ -2766,7 +2761,7 @@ pub class ControlApi {
     }
     project_id = doc.str("project_id") ?? ""
     if project_id.size == 0 {
-      projs = switch cdb.list_projects_for_user(sess.user_id) {
+      projs = switch cdb.list_projects_for_user(self.effective_user_id(sess)) {
         case ps: Array(ProjectRow) { ps }
         case err: ControlError { return err_resp(500, err.message()) }
       }
@@ -4365,9 +4360,16 @@ pub class ControlApi {
   // --- Organizations & Project Membership ---
 
   fn handle_list_orgs(cdb: ControlDb, sess: SessionRow): http.Response {
-    orgs = switch cdb.list_organizations_for_user(sess.user_id, is_admin(sess)) {
-      case xs: Array(OrganizationRow) { xs }
-      case err: ControlError { return err_resp(500, err.message()) }
+    orgs = if sess.acting_as_user_id.size > 0 {
+      switch cdb.list_organizations_for_user(sess.acting_as_user_id, false) {
+        case xs: Array(OrganizationRow) { xs }
+        case err: ControlError { return err_resp(500, err.message()) }
+      }
+    } else {
+      switch cdb.list_organizations_for_user(sess.user_id, is_admin(sess)) {
+        case xs: Array(OrganizationRow) { xs }
+        case err: ControlError { return err_resp(500, err.message()) }
+      }
     }
     parts: Array(String) = []
     for o in orgs {
@@ -4521,7 +4523,12 @@ pub class ControlApi {
     parts: Array(String) = []
     for z in zones {
       if filter_pid.size > 0 && z.project_id != filter_pid { continue }
-      if !self.can_access_project(cdb, sess, z.project_id) { continue }
+      if sess.acting_as_user_id.size > 0 {
+        owns = switch cdb.user_owns_project(sess.acting_as_user_id, z.project_id) { case b: Bool { b } case ControlError { false } }
+        if !owns { continue }
+      } else if !self.can_access_project(cdb, sess, z.project_id) {
+        continue
+      }
       b = json.Json.object()
       b.set("id", z.id)
       b.set("project_id", z.project_id)
@@ -4542,7 +4549,7 @@ pub class ControlApi {
     }
     pid = (doc.str("project_id") ?? "").strip()
     if pid.size == 0 {
-      projs = switch cdb.list_projects_for_user(sess.user_id) {
+      projs = switch cdb.list_projects_for_user(self.effective_user_id(sess)) {
         case ps: Array(ProjectRow) { ps }
         case err: ControlError { return err_resp(500, err.message()) }
       }
@@ -5082,7 +5089,7 @@ pub class ControlApi {
   fn resolve_project_for_backup(cdb: ControlDb, sess: SessionRow, pid_in: String): String | ControlError {
     pid = pid_in.strip()
     if pid.size == 0 {
-      projs = cdb.list_projects_for_user(sess.user_id)?
+      projs = cdb.list_projects_for_user(self.effective_user_id(sess))?
       if projs.size > 0 { pid = projs[0].id }
     }
     pid
@@ -5665,7 +5672,12 @@ pub class ControlApi {
     }
     parts: Array(String) = []
     for s in svcs {
-      if filter_pid.size == 0 && !self.can_access_project(cdb, sess, s.project_id) { continue }
+      if sess.acting_as_user_id.size > 0 {
+        owns = switch cdb.user_owns_project(sess.acting_as_user_id, s.project_id) { case b: Bool { b } case ControlError { false } }
+        if !owns { continue }
+      } else if filter_pid.size == 0 && !self.can_access_project(cdb, sess, s.project_id) {
+        continue
+      }
       b = json.Json.object()
       b.set("id", s.id)
       b.set("project_id", s.project_id)
@@ -5688,7 +5700,7 @@ pub class ControlApi {
     }
     pid = (doc.str("project_id") ?? "").strip()
     if pid.size == 0 {
-      projs = switch cdb.list_projects_for_user(sess.user_id) {
+      projs = switch cdb.list_projects_for_user(self.effective_user_id(sess)) {
         case ps: Array(ProjectRow) { ps }
         case err: ControlError { return err_resp(500, err.message()) }
       }
@@ -6596,9 +6608,13 @@ pub class ControlApi {
       }
       return err_resp(502, "managed app provisioning failed: ${deploy_err}")
     }
-    ma_attrs = switch cdb.get_node_cluster_and_cordon(nodes[0].id) { case xs: Array(String) { xs } case ControlError { ["cls_hil1"] } }
-    ma_cid = if ma_attrs.size > 0 && ma_attrs[0].size > 0 { ma_attrs[0] } else { "cls_hil1" }
-    self.sync_cluster_isolation_policies(cdb, ma_cid)
+    ma_clusters: Array(String) = []
+    for cn in c_nodes {
+      ca = switch cdb.get_node_cluster_and_cordon(cn.id) { case xs: Array(String) { xs } case ControlError { ["cls_hil1"] } }
+      ccid = if ca.size > 0 && ca[0].size > 0 { ca[0] } else { "cls_hil1" }
+      if !ma_clusters.has(ccid) { ma_clusters.push(ccid) }
+    }
+    for ccid in ma_clusters { self.sync_cluster_isolation_policies(cdb, ccid) }
     if jid.size > 0 {
       _ = cdb.update_operation_step(jid, 0, "done", "${cids.size} Cloud Server(s) ready")
       _ = cdb.update_operation_step(jid, 1, "done", "${preset} stack ready on port ${app_port}")
@@ -6625,7 +6641,7 @@ pub class ControlApi {
           }
           _ = cdb.delete_container(cids[i])
         }
-        self.sync_cluster_isolation_policies(cdb, ma_cid)
+        for ccid in ma_clusters { self.sync_cluster_isolation_policies(cdb, ccid) }
         if jid.size > 0 {
           _ = cdb.update_operation_step(jid, 2, "failed", "proxy configuration failed")
           _ = cdb.finish_operation_job(jid, "failed", "proxy configuration failed")
@@ -6660,7 +6676,7 @@ pub class ControlApi {
     }
     project_id = (doc.str("project_id") ?? "").strip()
     if project_id.size == 0 {
-      projs = switch cdb.list_projects_for_user(sess.user_id) {
+      projs = switch cdb.list_projects_for_user(self.effective_user_id(sess)) {
         case ps: Array(ProjectRow) { ps }
         case err: ControlError { return err_resp(500, err.message()) }
       }
@@ -6859,7 +6875,7 @@ pub class ControlApi {
     }
     project_id = (doc.str("project_id") ?? "").strip()
     if project_id.size == 0 {
-      projs = switch cdb.list_projects_for_user(sess.user_id) {
+      projs = switch cdb.list_projects_for_user(self.effective_user_id(sess)) {
         case ps: Array(ProjectRow) { ps }
         case err: ControlError { return err_resp(500, err.message()) }
       }
@@ -6914,7 +6930,7 @@ pub class ControlApi {
     }
     project_id = (doc.str("project_id") ?? "").strip()
     if project_id.size == 0 {
-      projs = switch cdb.list_projects_for_user(sess.user_id) {
+      projs = switch cdb.list_projects_for_user(self.effective_user_id(sess)) {
         case ps: Array(ProjectRow) { ps }
         case err: ControlError { return err_resp(500, err.message()) }
       }
