@@ -2,8 +2,9 @@
   import { onMount, untrack } from 'svelte';
   import { route } from 'alumna';
   import {
-    store, api, ensureBoot, loadTab, notify, clearToast, closeConfirm, tabForPath, toggleSidebarCollapsed
+    store, api, ensureBoot, loadTab, notify, clearToast, closeConfirm, tabForPath, toggleSidebarCollapsed, toggleTheme
   } from '../store.svelte';
+  import { goto } from 'alumna';
   import { on_menu_toggle, menu_keydown } from '../ui/Place.svelte';
   import Dialog from '../ui/Dialog.svelte';
 
@@ -32,7 +33,9 @@
 
   let currentTab = $derived(tabForPath(route.path));
   let activeProjObj = $derived(store.projects.find(p => p.id === store.activeProject) || store.projects[0] || null);
-  let unreadCount = $derived(store.data.notifications.filter(n => !n.read).length);
+  let unreadNotifCount = $derived(store.data.notifications.filter(n => !n.read).length);
+  let unreadSupportCount = $derived(Number(store.me?.unread_support || 0));
+  let unreadCount = $derived(unreadNotifCount + unreadSupportCount);
 
   onMount(() => {
     ensureBoot();
@@ -106,6 +109,20 @@
         <button
           class="button button-ghost button-icon"
           type="button"
+          onclick={toggleTheme}
+          aria-label={store.theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+          title={store.theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+        >
+          {#if store.theme === 'dark'}
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          {:else}
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+          {/if}
+        </button>
+
+        <button
+          class="button button-ghost button-icon"
+          type="button"
           popovertarget="as-notif-pop"
           aria-label="Notifications"
           style="position: relative"
@@ -128,17 +145,36 @@
           onkeydown={menu_keydown}
         >
           <div class="cluster" style="justify-content: space-between; padding: 0.25rem 0.375rem">
-            <strong style="font-size: var(--text-sm)">Notifications</strong>
-            {#if unreadCount > 0}
+            <strong style="font-size: var(--text-sm)">Alerts &amp; Notifications</strong>
+            {#if unreadNotifCount > 0}
               <button class="button button-ghost button-sm" type="button" onclick={markAllNotificationsRead}>Mark all read</button>
             {/if}
           </div>
           <hr class="menu-sep" />
+          {#if unreadSupportCount > 0}
+            <button
+              type="button"
+              class="menu-item"
+              style="width: 100%; justify-content: space-between; margin-bottom: 0.25rem"
+              onclick={() => { document.getElementById('as-notif-pop')?.hidePopover?.(); goto('/support'); }}
+            >
+              <span>Unread Support Tickets</span>
+              <span class="badge badge-destructive">{unreadSupportCount}</span>
+            </button>
+            <hr class="menu-sep" />
+          {/if}
           {#each store.data.notifications as n (n.id)}
-            <div style="padding: 0.375rem; border-radius: var(--radius-sm); opacity: {n.read ? 0.65 : 1}">
-              <div style="font-size: var(--text-xs); font-weight: 600">{n.title}</div>
+            <button
+              type="button"
+              style="display: block; width: 100%; text-align: left; background: none; border: 0; cursor: pointer; padding: 0.375rem; border-radius: var(--radius-sm); opacity: {n.read ? 0.65 : 1}"
+              onclick={() => { if (n.kind === 'support') { document.getElementById('as-notif-pop')?.hidePopover?.(); goto('/support'); } }}
+            >
+              <div class="cluster" style="justify-content: space-between; gap: 0.375rem">
+                <div style="font-size: var(--text-xs); font-weight: 600">{n.title}</div>
+                <span class="badge badge-outline" style="font-size: 0.62rem">{n.kind}</span>
+              </div>
               <div class="as-muted" style="font-size: var(--text-xs)">{n.body}</div>
-            </div>
+            </button>
           {:else}
             <div class="as-muted" style="padding: 0.5rem; font-size: var(--text-xs)">No notifications.</div>
           {/each}

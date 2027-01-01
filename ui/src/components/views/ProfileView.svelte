@@ -2,7 +2,40 @@
   import { store, api, notify, boot, setToken } from '../store.svelte';
   import { generateQrMatrix } from '../qr.svelte';
 
+  let firstName = $state('');
+  let lastName = $state('');
+  let nameBusy = $state(false);
+  let nameSynced = $state(false);
   let curPw = $state('');
+
+  $effect(() => {
+    if (!nameSynced && store.me) {
+      firstName = store.me.first_name || '';
+      lastName = store.me.last_name || '';
+      nameSynced = true;
+    }
+  });
+
+  async function saveProfileName(e) {
+    e.preventDefault();
+    nameBusy = true;
+    try {
+      const r = await api('PUT', '/api/v1/me/profile', {
+        first_name: firstName.trim(),
+        last_name: lastName.trim()
+      });
+      if (store.me) {
+        store.me.first_name = r.first_name;
+        store.me.last_name = r.last_name;
+        store.me.display_name = r.display_name;
+      }
+      notify('Display name updated');
+    } catch (err) {
+      notify(err.message, true);
+    } finally {
+      nameBusy = false;
+    }
+  }
   let newPw = $state('');
   let confirmPw = $state('');
   let pwBusy = $state(false);
@@ -118,6 +151,26 @@
           </div>
         </div>
       </div>
+      <hr class="separator" style="margin: 1rem 0" />
+      <form onsubmit={saveProfileName}>
+        <div class="section" style="--gap: 0.75rem; align-items: end">
+          <div class="col col-1-3">
+            <div class="field">
+              <label class="label" for="pf_fn">First Name (optional)</label>
+              <input class="input" id="pf_fn" bind:value={firstName} placeholder="Jane" maxlength="80" />
+            </div>
+          </div>
+          <div class="col col-1-3">
+            <div class="field">
+              <label class="label" for="pf_ln">Last Name (optional)</label>
+              <input class="input" id="pf_ln" bind:value={lastName} placeholder="Doe" maxlength="80" />
+            </div>
+          </div>
+          <div class="col col-1-3">
+            <button class="button button-sm" type="submit" disabled={nameBusy}>{nameBusy ? 'Saving…' : 'Save Name'}</button>
+          </div>
+        </div>
+      </form>
     </div>
   </div>
 

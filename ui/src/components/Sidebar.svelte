@@ -249,8 +249,8 @@
 
   <div class="sidebar-content">
     <div class="sidebar-group">
-      <div class="sidebar-label">Workspace</div>
-      <nav class="sidebar-menu" aria-label="Workspace">
+      <div class="sidebar-label">Cloud</div>
+      <nav class="sidebar-menu" aria-label="Cloud">
         {@render navLink('/servers', 'Cloud Servers', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/></svg>')}
         {@render navLink('/apps', 'Applications', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18"/></svg>')}
         {@render navLink('/databases', 'Databases', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4.03 3 9 3s9-1.34 9-3V5"/></svg>')}

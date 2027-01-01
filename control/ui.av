@@ -24,15 +24,21 @@ const asset_alumna_vendor_chunk_d1fdgal9_js_gz = embed_bytes("../ui/build/_alumn
 const asset_alumna_vendor_chunk_d_by7gnj_js = embed_string("../ui/build/_alumna/vendor/chunk-D_BY7gnj.js")
 const asset_alumna_vendor_chunk_d_by7gnj_js_gz = embed_bytes("../ui/build/_alumna/vendor/chunk-D_BY7gnj.js.gz")
 const asset_alumna_vendor_chunk_r7rtlf7l_js = embed_string("../ui/build/_alumna/vendor/chunk-R7RTLF7l.js")
+const asset_alumna_vendor_chunk_wg86xlyr_js = embed_string("../ui/build/_alumna/vendor/chunk-Wg86XlYr.js")
+const asset_alumna_vendor_chunk_wg86xlyr_js_gz = embed_bytes("../ui/build/_alumna/vendor/chunk-Wg86XlYr.js.gz")
+const asset_alumna_vendor_svelte_index_bzhlktt8_js = embed_string("../ui/build/_alumna/vendor/svelte-index-BzHlKtT8.js")
 const asset_alumna_vendor_svelte_index_cujmtacc_js = embed_string("../ui/build/_alumna/vendor/svelte-index-CujMtacc.js")
 const asset_alumna_vendor_svelte_index_d4h1y1as_js = embed_string("../ui/build/_alumna/vendor/svelte-index-D4H1y1As.js")
 const asset_alumna_vendor_svelte_internal_client_dnqrbxec_js = embed_string("../ui/build/_alumna/vendor/svelte-internal-client-DNQRbXEc.js")
 const asset_alumna_vendor_svelte_internal_client_dnqrbxec_js_gz = embed_bytes("../ui/build/_alumna/vendor/svelte-internal-client-DNQRbXEc.js.gz")
+const asset_alumna_vendor_svelte_internal_client_dpwdxxhh_js = embed_string("../ui/build/_alumna/vendor/svelte-internal-client-DPwDxxhH.js")
+const asset_alumna_vendor_svelte_internal_client_dpwdxxhh_js_gz = embed_bytes("../ui/build/_alumna/vendor/svelte-internal-client-DPwDxxhH.js.gz")
 const asset_alumna_vendor_svelte_internal_client_dzfvrfmj_js = embed_string("../ui/build/_alumna/vendor/svelte-internal-client-DzfvrfMJ.js")
 const asset_alumna_vendor_svelte_internal_client_dzfvrfmj_js_gz = embed_bytes("../ui/build/_alumna/vendor/svelte-internal-client-DzfvrfMJ.js.gz")
 const asset_alumna_vendor_svelte_internal_flags_legacy_u0qhmkdm_js = embed_string("../ui/build/_alumna/vendor/svelte-internal-flags-legacy-u0qHMkDm.js")
 const asset_alumna_vendor_svelte_reactivity_bwl2d_ix_js = embed_string("../ui/build/_alumna/vendor/svelte-reactivity-BWL2D_IX.js")
 const asset_alumna_vendor_svelte_reactivity_dtaxvjzk_js = embed_string("../ui/build/_alumna/vendor/svelte-reactivity-DTAXVJZk.js")
+const asset_alumna_vendor_svelte_reactivity_mpic7sjs_js = embed_string("../ui/build/_alumna/vendor/svelte-reactivity-mPic7sjs.js")
 const asset_components_liveoperationstepper_js = embed_string("../ui/build/components/LiveOperationStepper.js")
 const asset_components_liveoperationstepper_js_gz = embed_bytes("../ui/build/components/LiveOperationStepper.js.gz")
 const asset_components_login_js = embed_string("../ui/build/components/Login.js")
@@ -99,11 +105,11 @@ const asset_middlewares_guest_js = embed_string("../ui/build/middlewares/guest.j
 const asset_middlewares_guest_js_gz = embed_bytes("../ui/build/middlewares/guest.js.gz")
 
 pub fn ui_csp_header: String {
-  "default-src 'self'; script-src 'self' 'sha256-sGnmi3CqntPtrNhSYKDg2Fj1WY2+yji2l3U+WQHsnd0=' 'sha256-AZOLKqDGtXw26xVySTwkBqU+u2FPRP3LY1vPshkWJhE='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'"
+  "default-src 'self'; script-src 'self' 'sha256-JY2wp65sQwghd+6LZXMD7fRqi1VrE+olVskzkGWpTC8=' 'sha256-LhVnllhoap4637s7KT1DsqpViyu1BkpmoAXzFXG9OoE='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'"
 }
 
 pub fn ui_login_csp_header: String {
-  "default-src 'self'; script-src 'self' 'sha256-sGnmi3CqntPtrNhSYKDg2Fj1WY2+yji2l3U+WQHsnd0=' 'sha256-AZOLKqDGtXw26xVySTwkBqU+u2FPRP3LY1vPshkWJhE='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'"
+  "default-src 'self'; script-src 'self' 'sha256-JY2wp65sQwghd+6LZXMD7fRqi1VrE+olVskzkGWpTC8=' 'sha256-LhVnllhoap4637s7KT1DsqpViyu1BkpmoAXzFXG9OoE='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'"
 }
 
 pub fn render_dashboard_html: String {
@@ -139,6 +145,12 @@ pub fn lookup_ui_asset(path: String): UiAsset? {
   if path == "/_alumna/vendor/chunk-R7RTLF7l.js" {
     return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=31536000, immutable", body: asset_alumna_vendor_chunk_r7rtlf7l_js, gzip_body: "".bytes }
   }
+  if path == "/_alumna/vendor/chunk-Wg86XlYr.js" {
+    return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=31536000, immutable", body: asset_alumna_vendor_chunk_wg86xlyr_js, gzip_body: asset_alumna_vendor_chunk_wg86xlyr_js_gz }
+  }
+  if path == "/_alumna/vendor/svelte-index-BzHlKtT8.js" {
+    return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=31536000, immutable", body: asset_alumna_vendor_svelte_index_bzhlktt8_js, gzip_body: "".bytes }
+  }
   if path == "/_alumna/vendor/svelte-index-CujMtacc.js" {
     return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=31536000, immutable", body: asset_alumna_vendor_svelte_index_cujmtacc_js, gzip_body: "".bytes }
   }
@@ -147,6 +159,9 @@ pub fn lookup_ui_asset(path: String): UiAsset? {
   }
   if path == "/_alumna/vendor/svelte-internal-client-DNQRbXEc.js" {
     return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=31536000, immutable", body: asset_alumna_vendor_svelte_internal_client_dnqrbxec_js, gzip_body: asset_alumna_vendor_svelte_internal_client_dnqrbxec_js_gz }
+  }
+  if path == "/_alumna/vendor/svelte-internal-client-DPwDxxhH.js" {
+    return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=31536000, immutable", body: asset_alumna_vendor_svelte_internal_client_dpwdxxhh_js, gzip_body: asset_alumna_vendor_svelte_internal_client_dpwdxxhh_js_gz }
   }
   if path == "/_alumna/vendor/svelte-internal-client-DzfvrfMJ.js" {
     return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=31536000, immutable", body: asset_alumna_vendor_svelte_internal_client_dzfvrfmj_js, gzip_body: asset_alumna_vendor_svelte_internal_client_dzfvrfmj_js_gz }
@@ -159,6 +174,9 @@ pub fn lookup_ui_asset(path: String): UiAsset? {
   }
   if path == "/_alumna/vendor/svelte-reactivity-DTAXVJZk.js" {
     return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=31536000, immutable", body: asset_alumna_vendor_svelte_reactivity_dtaxvjzk_js, gzip_body: "".bytes }
+  }
+  if path == "/_alumna/vendor/svelte-reactivity-mPic7sjs.js" {
+    return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=31536000, immutable", body: asset_alumna_vendor_svelte_reactivity_mpic7sjs_js, gzip_body: "".bytes }
   }
   if path == "/components/LiveOperationStepper.js" {
     return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_liveoperationstepper_js, gzip_body: asset_components_liveoperationstepper_js_gz }

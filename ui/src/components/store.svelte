@@ -60,7 +60,7 @@ function emptyData() {
 export const store = $state({
   token: loadSavedToken(),
   rememberMe: HAS_DOM ? Boolean(localStorage.getItem('as_token')) : false,
-  theme: HAS_DOM ? (localStorage.getItem('as_theme') || 'dark') : 'dark',
+  theme: HAS_DOM ? (localStorage.getItem('as_theme') === 'dark' ? 'dark' : 'light') : 'light',
   loginError: '',
   totpError: '',
   loading: false,
@@ -159,6 +159,8 @@ export function applyTheme() {
   const root = document.documentElement;
   root.classList.remove('dark', 'light');
   root.classList.add(store.theme === 'light' ? 'light' : 'dark');
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute('content', store.theme === 'dark' ? 'oklch(0.145 0 0)' : 'oklch(1 0 0)');
   localStorage.setItem('as_theme', store.theme);
 }
 
@@ -484,13 +486,15 @@ export async function loadTab(tab, force = false, paramId = '') {
       if (seq !== _tabSeq) return;
       store.data.adminDns = d;
     } else if (tab === 'admin_ops') {
-      const [smtp, users] = await Promise.all([
+      const [smtp, users, nodes] = await Promise.all([
         g('/api/v1/admin/smtp', d => { store.data.smtp = d; }).catch(() => null),
-        g('/api/v1/users', d => { store.data.users = d || []; }).catch(() => [])
+        g('/api/v1/users', d => { store.data.users = d || []; }).catch(() => []),
+        g('/api/v1/nodes', d => { store.data.nodes = d || []; }).catch(() => [])
       ]);
       if (seq !== _tabSeq) return;
       store.data.smtp = smtp;
       store.data.users = users || [];
+      store.data.nodes = nodes || [];
     } else if (tab === 'computing') {
       const [cts, nodes, clusters] = await Promise.all([
         g('/api/v1/containers', d => { store.data.computing = d || []; }),

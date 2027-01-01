@@ -34,15 +34,35 @@
   let bkpLoaded = $state(false);
 
   let ipPools = $state([]);
+  let newIpNodeId = $state('');
   let newIpAddr = $state('');
   let newIpKind = $state('dedicated');
   let newIpPrice = $state(0);
 
+  const ALL_STAFF_PERMS = [
+    ['customers.read', 'Read customers'],
+    ['support.read', 'Read support tickets'],
+    ['support.reply', 'Reply to tickets'],
+    ['support.transfer', 'Transfer tickets'],
+    ['support.close', 'Close tickets'],
+    ['nodes.read', 'View nodes'],
+    ['nodes.manage', 'Manage nodes & IP pools'],
+    ['dns.manage', 'Manage DNS service'],
+    ['billing.read', 'Read billing/plans']
+  ];
+  let staffRoles = $state([]);
+  let editRoleId = $state('');
+  let roleName = $state('');
+  let roleDesc = $state('');
+  let rolePerms = $state([]);
+  let staffRoleAssignId = $state('');
+
   async function loadExtras() {
     try {
-      const [bs, ips] = await Promise.all([
+      const [bs, ips, roles] = await Promise.all([
         api('GET', '/api/v1/admin/backup-service'),
-        api('GET', '/api/v1/admin/ips')
+        api('GET', '/api/v1/admin/ips'),
+        api('GET', '/api/v1/admin/staff-roles')
       ]);
       bkpEnabled = Boolean(bs.backup_enabled);
       bkpEndpoint = bs.s3_endpoint || '';
@@ -51,8 +71,91 @@
       bkpAccess = bs.s3_access_key || '';
       bkpPriceGb = bs.price_gb_cents_mo || 0;
       ipPools = ips || [];
+      staffRoles = roles || [];
       bkpLoaded = true;
     } catch {}
+  }
+
+  function toggleRolePerm(p) {
+    if (rolePerms.includes(p)) {
+      rolePerms = rolePerms.filter(x => x !== p);
+    } else {
+      rolePerms = [...rolePerms, p];
+    }
+  }
+
+  function startEditRole(r) {
+    editRoleId = r.id;
+    roleName = r.name;
+    roleDesc = r.description || '';
+    rolePerms = (r.permissions || '').split(',').map(x => x.trim()).filter(Boolean);
+  }
+
+  function resetRoleForm() {
+    editRoleId = '';
+    roleName = '';
+    roleDesc = '';
+    rolePerms = [];
+  }
+
+  async function saveStaffRole(e) {
+    e.preventDefault();
+    try {
+      const payload = { name: roleName.trim(), description: roleDesc.trim(), permissions: rolePerms.join(',') };
+      if (editRoleId) {
+        await api('PUT', `/api/v1/admin/staff-roles/${encodeURIComponent(editRoleId)}`, payload);
+        notify('Staff role updated');
+      } else {
+        await api('POST', '/api/v1/admin/staff-roles', payload);
+        notify('Staff role created');
+      }
+      resetRoleForm();
+      await loadExtras();
+    } catch (err) {
+      notify(err.message, true);
+    }
+  }
+
+  async function deleteStaffRole(r) {
+    try {
+      await api('DELETE', `/api/v1/admin/staff-roles/${encodeURIComponent(r.id)}`);
+      notify('Staff role deleted');
+      await loadExtras();
+    } catch (err) {
+      notify(err.message, true);
+    }
+  }
+
+  async function assignUserStaffRole(e) {
+    e.preventDefault();
+    if (!staffUserId) return;
+    try {
+      await api('PUT', `/api/v1/admin/users/${encodeURIComponent(staffUserId)}/staff-role`, {
+        staff_role_id: staffRoleAssignId
+      });
+      notify('User staff role updated');
+      await loadTab('admin_ops', true);
+    } catch (err) {
+      notify(err.message, true);
+    }
+  }
+
+  async function toggleIpManaged(ip) {
+    try {
+      await api('PATCH', `/api/v1/admin/ips/${encodeURIComponent(ip.id)}`, {
+        managed: !ip.managed
+      });
+      notify(ip.managed ? 'IP set to Unmanaged' : 'IP set to Managed');
+      await loadExtras();
+    } catch (err) {
+      notify(err.message, true);
+    }
+  }
+
+  function nodeNameById(nid) {
+    if (!nid) return 'Unassigned';
+    const nd = store.data.nodes.find(n => n.id === nid);
+    return nd ? nd.name : nid;
   }
 
   $effect(() => {
@@ -82,9 +185,11 @@
     e.preventDefault();
     try {
       await api('POST', '/api/v1/admin/ips', {
+        node_id: newIpNodeId,
         ip_address: newIpAddr.trim(),
         kind: newIpKind,
-        price_cents_mo: Number(newIpPrice)
+        price_cents_mo: Number(newIpPrice),
+        managed: true
       });
       newIpAddr = '';
       notify('Public IP added to pool');
@@ -253,11 +358,11 @@
     <div class="col col-1-2">
       <div class="card">
         <div class="card-header">
-          <div class="card-title">Staff Permissions</div>
-          <div class="card-description">Grant scoped read-only customer or support permissions to regular user accounts.</div>
+          <div class="card-title">Assign Staff Role &amp; Permissions</div>
+          <div class="card-description">Assign a reusable staff role (or custom overrides) to a user account.</div>
         </div>
         <div class="card-content">
-          <form onsubmit={saveStaffPerms}>
+          <form onsubmit={assignUserStaffRole} style="margin-bottom: 1rem">
             <div class="field-group">
               <div class="field">
                 <label class="label" for="st_uid">User Account</label>
@@ -269,10 +374,89 @@
                 </select>
               </div>
               <div class="field">
-                <label class="label" for="st_p">Permissions CSV</label>
+                <label class="label" for="st_role">Staff Role</label>
+                <select class="select" id="st_role" bind:value={staffRoleAssignId}>
+                  <option value="">None (regular customer)</option>
+                  {#each staffRoles as sr (sr.id)}
+                    <option value={sr.id}>{sr.name}</option>
+                  {/each}
+                </select>
+              </div>
+              <div><button class="button button-sm" type="submit" disabled={!staffUserId}>Assign Role</button></div>
+            </div>
+          </form>
+          <hr class="separator" style="margin: 0.75rem 0" />
+          <form onsubmit={saveStaffPerms}>
+            <div class="field-group">
+              <div class="field">
+                <label class="label" for="st_p">Direct Permission Overrides (CSV)</label>
                 <input class="input as-mono" id="st_p" bind:value={staffPerms} placeholder="customers.read,support.read,support.reply" />
               </div>
-              <div><button class="button button-sm" type="submit">Update Staff Permissions</button></div>
+              <div><button class="button button-outline button-sm" type="submit" disabled={!staffUserId}>Save Overrides</button></div>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-header">
+      <div class="card-title">Custom Staff Roles</div>
+      <div class="card-description">Create and manage reusable staff roles with scoped permissions.</div>
+    </div>
+    <div class="card-content">
+      <div class="section" style="--gap: 1rem">
+        <div class="col col-1-2">
+          <div class="table-wrap">
+            <table class="table">
+              <thead><tr><th>Role</th><th>Permissions</th><th>Actions</th></tr></thead>
+              <tbody>
+                {#each staffRoles as r (r.id)}
+                  <tr>
+                    <td>
+                      <div style="font-weight: 500">{r.name} {#if r.is_builtin}<span class="badge badge-outline" style="font-size: 0.65rem">Built-in</span>{/if}</div>
+                      {#if r.description}<div class="as-muted" style="font-size: var(--text-xs)">{r.description}</div>{/if}
+                    </td>
+                    <td class="as-mono" style="font-size: var(--text-xs)">{r.permissions || '—'}</td>
+                    <td>
+                      <div class="cluster" style="--cluster-gap: 0.375rem">
+                        <button class="button button-outline button-sm" type="button" onclick={() => startEditRole(r)}>Edit</button>
+                        {#if !r.is_builtin}
+                          <button class="button button-destructive button-sm" type="button" onclick={() => deleteStaffRole(r)}>Delete</button>
+                        {/if}
+                      </div>
+                    </td>
+                  </tr>
+                {:else}
+                  <tr><td colspan="3" class="as-muted">No staff roles defined.</td></tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div class="col col-1-2">
+          <form onsubmit={saveStaffRole}>
+            <div class="field-group">
+              <div class="field"><label class="label" for="sr_nm">{editRoleId ? 'Edit Role Name' : 'New Role Name'}</label><input class="input" id="sr_nm" bind:value={roleName} placeholder="NOC Engineer" required /></div>
+              <div class="field"><label class="label" for="sr_ds">Description</label><input class="input" id="sr_ds" bind:value={roleDesc} placeholder="Optional summary" /></div>
+              <div class="field">
+                <span class="label">Permissions</span>
+                <div class="cluster" style="--cluster-gap: 0.5rem; flex-wrap: wrap; margin-top: 0.25rem">
+                  {#each ALL_STAFF_PERMS as [perm, lbl]}
+                    <label class="cluster" style="--cluster-gap: 0.375rem; font-size: var(--text-xs); cursor: pointer">
+                      <input type="checkbox" class="checkbox" checked={rolePerms.includes(perm)} onchange={() => toggleRolePerm(perm)} />
+                      <span>{lbl}</span>
+                    </label>
+                  {/each}
+                </div>
+              </div>
+              <div class="cluster" style="--cluster-gap: 0.5rem">
+                <button class="button button-sm" type="submit">{editRoleId ? 'Update Role' : '+ Create Role'}</button>
+                {#if editRoleId}
+                  <button class="button button-outline button-sm" type="button" onclick={resetRoleForm}>Cancel</button>
+                {/if}
+              </div>
             </div>
           </form>
         </div>
@@ -325,31 +509,49 @@
         <div class="card-content">
           <form onsubmit={addIpPool} style="margin-bottom: 0.75rem">
             <div class="section" style="--gap: 0.5rem">
-              <div class="col col-1-3"><input class="input as-mono" bind:value={newIpAddr} placeholder="203.0.113.50" required /></div>
-              <div class="col col-1-3">
+              <div class="col col-1-4">
+                <select class="select" bind:value={newIpNodeId} required>
+                  <option value="">Select node…</option>
+                  {#each store.data.nodes as nd (nd.id)}
+                    <option value={nd.id}>{nd.name} ({nd.public_ip || 'no IP'})</option>
+                  {/each}
+                </select>
+              </div>
+              <div class="col col-1-4"><input class="input as-mono" bind:value={newIpAddr} placeholder="203.0.113.50" required /></div>
+              <div class="col col-1-4">
                 <select class="select" bind:value={newIpKind}>
                   <option value="dedicated">Dedicated</option>
                   <option value="floating">Floating</option>
                 </select>
               </div>
-              <div class="col col-1-3"><input class="input" type="number" min="0" bind:value={newIpPrice} placeholder="cents/mo" /></div>
+              <div class="col col-1-4"><input class="input" type="number" min="0" bind:value={newIpPrice} placeholder="cents/mo" /></div>
             </div>
             <div style="margin-top: 0.5rem"><button class="button button-sm" type="submit">+ Add Public IP</button></div>
           </form>
           <div class="table-wrap">
             <table class="table">
-              <thead><tr><th>IP</th><th>Kind</th><th>Price</th><th>Assigned</th><th></th></tr></thead>
+              <thead><tr><th>IP</th><th>Node</th><th>Kind</th><th>Price</th><th>Managed</th><th>Assigned</th><th></th></tr></thead>
               <tbody>
                 {#each ipPools as ip (ip.id)}
                   <tr>
                     <td class="as-mono">{ip.ip_address}</td>
+                    <td class="as-mono" style="font-size: var(--text-xs)">{nodeNameById(ip.node_id)}</td>
                     <td><span class="badge badge-outline">{ip.kind}</span></td>
                     <td class="as-mono">{ip.price_cents_mo > 0 ? `${fmtUsd(ip.price_cents_mo)}/mo` : 'Free'}</td>
+                    <td>
+                      <button
+                        class="button button-sm {ip.managed ? 'button-secondary' : 'button-outline'}"
+                        type="button"
+                        disabled={Boolean(ip.assigned_container_id && ip.managed)}
+                        title={ip.assigned_container_id ? 'Unassign from cloud server before disabling management' : 'Toggle managed state'}
+                        onclick={() => toggleIpManaged(ip)}
+                      >{ip.managed ? 'On' : 'Off'}</button>
+                    </td>
                     <td class="as-mono" style="font-size: var(--text-xs)">{ip.assigned_container_id || 'Available'}</td>
-                    <td><button class="button button-destructive button-sm" type="button" onclick={() => removeIpPool(ip)}>Remove</button></td>
+                    <td><button class="button button-destructive button-sm" type="button" disabled={Boolean(ip.assigned_container_id)} onclick={() => removeIpPool(ip)}>Remove</button></td>
                   </tr>
                 {:else}
-                  <tr><td colspan="5" class="as-muted">No extra public IPs configured.</td></tr>
+                  <tr><td colspan="7" class="as-muted">No extra public IPs configured.</td></tr>
                 {/each}
               </tbody>
             </table>

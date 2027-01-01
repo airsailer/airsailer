@@ -273,12 +273,46 @@ pub class AgentService {
     ""
   }
 
+  fn detect_public_ipv4s: Array(String) {
+    out: Array(String) = []
+    switch CommandRunner.system().run("ip", ["-4", "-o", "addr", "show", "scope", "global"]) {
+      case res: process.Output {
+        if res.status == 0 {
+          for line in res.stdout.split("\n") {
+            toks = line.strip().split(" ")
+            for i in 0..toks.size {
+              if toks[i] == "inet" && i + 1 < toks.size {
+                raw = toks[i + 1].strip()
+                ip = if idx = raw.index_of("/") { raw.slice(0, idx) } else { raw }
+                parts = ip.split(".")
+                if parts.size != 4 { continue }
+                o0 = parts[0].to_i() ?? -1
+                o1 = parts[1].to_i() ?? -1
+                if o0 <= 0 || o0 == 10 || o0 == 127 || o0 >= 224 { continue }
+                if o0 == 169 && o1 == 254 { continue }
+                if o0 == 172 && o1 >= 16 && o1 <= 31 { continue }
+                if o0 == 192 && o1 == 168 { continue }
+                if o0 == 100 && o1 >= 64 && o1 <= 127 { continue }
+                if !out.has(ip) { out.push(ip) }
+              }
+            }
+          }
+        }
+      }
+      case SailError { }
+    }
+    out
+  }
+
   fn render_host_status_json: String {
     hs = self.sail.host_status()
     b = json.Json.object()
     b.set("node_id", self.config.node_id)
     b.set("arch", self.detect_host_arch())
     b.set("public_ipv6", self.detect_public_ipv6())
+    _ = b.key("detected_public_ips").arr()
+    for pip in self.detect_public_ipv4s() { _ = b.add(pip) }
+    _ = b.end()
     hdd_tot_gb = 0
     hdd_used_gb = 0
     if self.config.lvm_hdd_vg.size > 0 && self.config.lvm_hdd_thinpool.size > 0 {

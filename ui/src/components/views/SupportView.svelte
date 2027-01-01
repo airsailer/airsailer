@@ -1,30 +1,89 @@
 <script>
-  import { goto } from 'alumna';
+  import { onDestroy } from 'svelte';
+  import { goto, route } from 'alumna';
   import { store, api, notify, loadTab, isStaff } from '../store.svelte';
   import Dialog from '../ui/Dialog.svelte';
 
   let showNew = $state(false);
   let showTransfer = $state(false);
   let transferUid = $state('');
+  let staffList = $state([]);
   let subj = $state('');
   let firstMsg = $state('');
   let replyBody = $state('');
   let queueFilter = $state('all');
+  let typers = $state([]);
+  let lastTypingSent = 0;
+  let liveTimer = null;
 
-  let activeTicket = $derived(store.data.supportTickets.find(t => t.id === store.data.activeTicketId) || null);
+  let routeTid = $derived(route.params?.id || '');
+  let activeTicket = $derived(routeTid ? (store.data.supportTickets.find(t => t.id === routeTid) || null) : null);
   let filteredTickets = $derived(
-    queueFilter === 'all'
+    (queueFilter === 'all'
       ? store.data.supportTickets
       : queueFilter === 'unassigned'
         ? store.data.supportTickets.filter(t => t.status !== 'closed' && !t.holder_user_id)
         : queueFilter === 'mine'
           ? store.data.supportTickets.filter(t => t.holder_user_id === store.me?.user_id && t.status !== 'closed')
-          : store.data.supportTickets.filter(t => t.status === queueFilter)
+          : queueFilter === 'open'
+            ? store.data.supportTickets.filter(t => t.status !== 'closed')
+            : store.data.supportTickets.filter(t => t.status === queueFilter)
+    ).slice().sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0))
   );
 
-  async function selectTicket(id) {
+  function fmtDate(ms) {
+    if (!ms) return '—';
+    try { return new Date(ms).toLocaleString(); } catch { return '—'; }
+  }
+
+  function stopLive() {
+    if (liveTimer) {
+      clearInterval(liveTimer);
+      liveTimer = null;
+    }
+    typers = [];
+  }
+
+  async function pollLive(tid) {
+    if (!tid) return;
+    try {
+      const r = await api('GET', `/api/v1/support/tickets/${encodeURIComponent(tid)}/live`);
+      if (route.params?.id !== tid) return;
+      if (Array.isArray(r.messages)) {
+        store.data.supportMessages = r.messages;
+      }
+      typers = Array.isArray(r.meta?.typing) ? r.meta.typing : [];
+    } catch {}
+  }
+
+  $effect(() => {
+    const tid = routeTid;
+    stopLive();
+    if (!tid) return;
+    store.data.activeTicketId = tid;
+    pollLive(tid);
+    liveTimer = setInterval(() => pollLive(tid), 1500);
+    return () => stopLive();
+  });
+
+  onDestroy(() => stopLive());
+
+  function onReplyInput() {
+    if (!activeTicket || activeTicket.status === 'closed') return;
+    const now = Date.now();
+    if (now - lastTypingSent < 2000) return;
+    lastTypingSent = now;
+    api('POST', `/api/v1/support/tickets/${encodeURIComponent(activeTicket.id)}/typing`, {}).catch(() => {});
+  }
+
+  function openTicket(id) {
     store.data.activeTicketId = id;
     goto('/support/' + encodeURIComponent(id));
+  }
+
+  function backToList() {
+    store.data.activeTicketId = '';
+    goto('/support');
   }
 
   async function createTicket(e) {
@@ -35,10 +94,11 @@
         message: firstMsg.trim()
       });
       showNew = false;
-      subj = ''; firstMsg = '';
-      store.data.activeTicketId = r.id;
+      subj = '';
+      firstMsg = '';
       notify('Support ticket opened');
-      await loadTab('support');
+      await loadTab('support', true);
+      goto('/support/' + encodeURIComponent(r.id));
     } catch (err) {
       notify(err.message, true);
     }
@@ -52,6 +112,8 @@
         message: replyBody.trim()
       });
       replyBody = '';
+      lastTypingSent = 0;
+      await pollLive(activeTicket.id);
       await loadTab('support', true, activeTicket.id);
     } catch (err) {
       notify(err.message, true);
@@ -62,6 +124,12 @@
     if (!activeTicket) return;
     if (action === 'transfer') {
       transferUid = '';
+      try {
+        staffList = await api('GET', '/api/v1/support/staff');
+      } catch (err) {
+        notify(err.message, true);
+        return;
+      }
       showTransfer = true;
       return;
     }
@@ -97,92 +165,144 @@
     <h1 class="as-page-title">Support</h1>
     <p class="as-page-desc">Open and manage technical support tickets with platform staff.</p>
   </div>
-  <div>
+  <div class="cluster" style="--cluster-gap: 0.5rem">
+    {#if activeTicket}
+      <button class="button button-outline button-sm" type="button" onclick={backToList}>← Back to Tickets</button>
+    {/if}
     <button class="button button-sm" type="button" onclick={() => { showNew = true; }}>+ New Ticket</button>
   </div>
 </header>
 
-<div class="section" style="--gap: 1rem">
-  <div class="col col-1-2">
-    <div class="card">
-      <div class="card-header">
-        <div class="card-title">Tickets ({filteredTickets.length})</div>
+{#if activeTicket}
+  <div class="card">
+    <div class="card-header">
+      <div class="stack" style="--stack-gap: 0.25rem">
+        <div class="cluster" style="--cluster-gap: 0.5rem; align-items: center; flex-wrap: wrap">
+          <div class="card-title">{activeTicket.subject}</div>
+          <span class="badge {activeTicket.status === 'closed' ? 'badge-outline' : 'badge-secondary'}">{activeTicket.status}</span>
+        </div>
+        <div class="card-description">
+          Opened by {activeTicket.user_name || 'Customer'} ({activeTicket.user_email})
+          {#if activeTicket.holder_name} · Assigned to {activeTicket.holder_name}{/if}
+        </div>
       </div>
-      <div class="card-content">
-        {#if isStaff()}
-          <div class="cluster" style="--cluster-gap: 0.375rem; margin-bottom: 0.75rem; flex-wrap: wrap">
-            {#each [['all', 'All'], ['unassigned', 'Unassigned'], ['mine', 'Mine'], ['open', 'Active'], ['closed', 'Closed']] as [k, lbl]}
-              <button class="button button-sm {queueFilter === k ? '' : 'button-outline'}" type="button" onclick={() => { queueFilter = k; }}>{lbl}</button>
-            {/each}
+      {#if isStaff() && activeTicket.status !== 'closed'}
+        <div class="card-action">
+          <div class="cluster" style="--cluster-gap: 0.375rem; flex-wrap: wrap">
+            <button class="button button-outline button-sm" type="button" onclick={() => ticketAction('take')}>Take</button>
+            <button class="button button-outline button-sm" type="button" onclick={() => ticketAction('transfer')}>Transfer</button>
+            <button class="button button-destructive button-sm" type="button" onclick={() => ticketAction('close')}>Close</button>
           </div>
-        {/if}
-        <div class="stack" style="--stack-gap: 0.5rem">
-          {#each filteredTickets as t (t.id)}
-            <button
-              class="card"
-              type="button"
-              style="text-align: left; padding: 0.75rem; cursor: pointer; border-color: {t.id === store.data.activeTicketId ? 'var(--primary)' : 'var(--border)'}"
-              onclick={() => selectTicket(t.id)}
-            >
-              <div class="cluster" style="justify-content: space-between">
-                <strong style="font-size: var(--text-sm)">{t.subject}</strong>
-                <span class="badge {t.status === 'closed' ? 'badge-outline' : 'badge-secondary'}">{t.status}</span>
+        </div>
+      {/if}
+    </div>
+    <div class="card-content">
+      <div class="stack" style="--stack-gap: 0.625rem; margin-bottom: 1rem">
+        {#each store.data.supportMessages as m (m.id)}
+          <div style="padding: 0.75rem; border-radius: var(--radius-md); background: var(--muted)">
+            <div class="cluster" style="justify-content: space-between; font-size: var(--text-xs); margin-bottom: 0.25rem">
+              <div class="cluster" style="--cluster-gap: 0.375rem; align-items: center">
+                <strong>{m.sender_name || (m.sender_kind === 'staff' ? 'Staff' : 'Customer')}</strong>
+                <span class="badge badge-outline" style="font-size: 0.65rem">{m.sender_kind}</span>
               </div>
-              <div class="as-muted" style="font-size: var(--text-xs); margin-top: 0.25rem">{t.id}</div>
-            </button>
-          {:else}
-            <p class="as-muted">No support tickets found.</p>
+              <span class="as-muted">{fmtDate(m.created_at)}</span>
+            </div>
+            <div style="font-size: var(--text-sm); white-space: pre-wrap; word-break: break-word">{m.body}</div>
+          </div>
+        {:else}
+          <p class="as-muted">No messages yet.</p>
+        {/each}
+      </div>
+
+      {#if typers.length > 0}
+        <div class="as-muted" style="font-size: var(--text-xs); font-style: italic; margin-bottom: 0.75rem">
+          {typers.join(', ')} {typers.length === 1 ? 'is' : 'are'} writing…
+        </div>
+      {/if}
+
+      {#if activeTicket.status !== 'closed'}
+        <form onsubmit={sendReply}>
+          <div class="field-group">
+            <div class="field">
+              <label class="label" for="sp_rep">Reply</label>
+              <textarea
+                class="textarea"
+                id="sp_rep"
+                rows="3"
+                bind:value={replyBody}
+                oninput={onReplyInput}
+                placeholder="Write a reply…"
+                required
+              ></textarea>
+            </div>
+            <div><button class="button button-sm" type="submit">Send Reply</button></div>
+          </div>
+        </form>
+      {/if}
+    </div>
+  </div>
+{:else}
+  <div class="card">
+    <div class="card-header">
+      <div class="card-title">Tickets ({filteredTickets.length})</div>
+      <div class="card-description">Most recently updated tickets appear first.</div>
+    </div>
+    <div class="card-content">
+      {#if isStaff()}
+        <div class="cluster" style="--cluster-gap: 0.375rem; margin-bottom: 0.75rem; flex-wrap: wrap">
+          {#each [['all', 'All'], ['unassigned', 'Unassigned'], ['mine', 'Mine'], ['open', 'Active'], ['closed', 'Closed']] as [k, lbl]}
+            <button class="button button-sm {queueFilter === k ? '' : 'button-outline'}" type="button" onclick={() => { queueFilter = k; }}>{lbl}</button>
           {/each}
         </div>
+      {/if}
+      <div class="table-wrap">
+        <table class="table">
+          <thead>
+            <tr>
+              <th>Subject</th>
+              {#if isStaff()}<th>Customer</th>{/if}
+              <th>Status</th>
+              <th>Assigned To</th>
+              <th>Updated</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            {#each filteredTickets as t (t.id)}
+              <tr>
+                <td>
+                  <div class="cluster" style="--cluster-gap: 0.375rem; align-items: center">
+                    {#if t.unread}
+                      <span class="badge badge-destructive" style="width: 8px; height: 8px; padding: 0; border-radius: 999px" title="Unread"></span>
+                    {/if}
+                    <button
+                      type="button"
+                      class="button button-link button-sm"
+                      style="padding: 0; height: auto; font-weight: {t.unread ? 600 : 500}; text-align: left"
+                      onclick={() => openTicket(t.id)}
+                    >{t.subject}</button>
+                  </div>
+                </td>
+                {#if isStaff()}
+                  <td style="font-size: var(--text-xs)">
+                    <div>{t.user_name || 'Customer'}</div>
+                    <div class="as-muted">{t.user_email}</div>
+                  </td>
+                {/if}
+                <td><span class="badge {t.status === 'closed' ? 'badge-outline' : 'badge-secondary'}">{t.status}</span></td>
+                <td style="font-size: var(--text-xs)">{t.holder_name || 'Unassigned'}</td>
+                <td class="as-muted" style="font-size: var(--text-xs); white-space: nowrap">{fmtDate(t.updated_at)}</td>
+                <td><button class="button button-outline button-sm" type="button" onclick={() => openTicket(t.id)}>Open</button></td>
+              </tr>
+            {:else}
+              <tr><td colspan={isStaff() ? 6 : 5} class="as-muted">No support tickets found.</td></tr>
+            {/each}
+          </tbody>
+        </table>
       </div>
     </div>
   </div>
-
-  <div class="col col-1-2">
-    {#if activeTicket}
-      <div class="card">
-        <div class="card-header">
-          <div class="card-title">{activeTicket.subject}</div>
-          <div class="card-description">Status: {activeTicket.status}</div>
-          {#if isStaff() && activeTicket.status !== 'closed'}
-            <div class="card-action">
-              <div class="cluster" style="--cluster-gap: 0.375rem">
-                <button class="button button-outline button-sm" type="button" onclick={() => ticketAction('take')}>Take</button>
-                <button class="button button-outline button-sm" type="button" onclick={() => ticketAction('transfer')}>Transfer</button>
-                <button class="button button-destructive button-sm" type="button" onclick={() => ticketAction('close')}>Close</button>
-              </div>
-            </div>
-          {/if}
-        </div>
-        <div class="card-content">
-          <div class="stack" style="--stack-gap: 0.5rem; margin-bottom: 1rem">
-            {#each store.data.supportMessages as m (m.id)}
-              <div style="padding: 0.625rem; border-radius: var(--radius-md); background: var(--muted)">
-                <div class="cluster" style="justify-content: space-between; font-size: var(--text-xs); margin-bottom: 0.25rem">
-                  <strong>{m.sender_kind}</strong>
-                </div>
-                <div style="font-size: var(--text-sm); white-space: pre-wrap">{m.body}</div>
-              </div>
-            {/each}
-          </div>
-          {#if activeTicket.status !== 'closed'}
-            <form onsubmit={sendReply}>
-              <div class="field-group">
-                <div class="field">
-                  <label class="label" for="sp_rep">Reply</label>
-                  <textarea class="textarea" id="sp_rep" rows="3" bind:value={replyBody} required></textarea>
-                </div>
-                <div><button class="button button-sm" type="submit">Send Reply</button></div>
-              </div>
-            </form>
-          {/if}
-        </div>
-      </div>
-    {:else}
-      <div class="card"><div class="card-content as-muted">Select a support ticket to view messages.</div></div>
-    {/if}
-  </div>
-</div>
+{/if}
 
 <Dialog open={showNew} title="Open Support Ticket" onclose={() => { showNew = false; }}>
   <form onsubmit={createTicket}>
@@ -197,13 +317,21 @@
   </form>
 </Dialog>
 
-<Dialog open={showTransfer} title="Transfer Support Ticket" description="Enter the target staff user ID to transfer this ticket." maxWidth="28rem" onclose={() => { showTransfer = false; }}>
+<Dialog open={showTransfer} title="Transfer Support Ticket" description="Choose a staff member to take ownership of this ticket." maxWidth="28rem" onclose={() => { showTransfer = false; }}>
   <form onsubmit={submitTransfer}>
     <div class="field-group">
-      <div class="field"><label class="label" for="st_to">Staff User ID</label><input class="input as-mono" id="st_to" bind:value={transferUid} required /></div>
+      <div class="field">
+        <label class="label" for="st_to">Staff Member</label>
+        <select class="select" id="st_to" bind:value={transferUid} required>
+          <option value="">Select a staff member…</option>
+          {#each staffList.filter(s => s.id !== activeTicket?.holder_user_id) as s (s.id)}
+            <option value={s.id}>{s.display_name} ({s.email}) — {s.role_name}</option>
+          {/each}
+        </select>
+      </div>
       <div class="dialog-footer">
         <button class="button button-outline" type="button" onclick={() => { showTransfer = false; }}>Cancel</button>
-        <button class="button" type="submit">Transfer</button>
+        <button class="button" type="submit" disabled={!transferUid}>Transfer</button>
       </div>
     </div>
   </form>

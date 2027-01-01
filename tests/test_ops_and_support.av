@@ -717,6 +717,82 @@ fn test_isolation_sync_monitor_loop_and_fw_cache {
     http.Header { name: "Authorization", value: "Bearer ${tok}" }
   ], "{\"cluster_id\":\"cls_hil1\",\"cordoned\":false,\"allowed_plan_modes\":\"all\"}".bytes), true).status == 200, "restore n1 to cls_hil1 uncordoned all-plans")
 
+  // Profile first/last name, custom staff roles, staff transfer list, live typing, and per-node managed IP toggle
+  r_prof = api.handle(http.Request.build("PUT", "/api/v1/me/profile", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"first_name\":\"Ada\",\"last_name\":\"Lovelace\"}".bytes), true)
+  assert_true(r_prof.status == 200 && (r_prof.body_text() ?? "").contains("\"display_name\":\"Ada Lovelace\""), "PUT /api/v1/me/profile sets optional first & last name")
+
+  r_srole = api.handle(http.Request.build("POST", "/api/v1/admin/staff-roles", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"name\":\"NOC Ops\",\"description\":\"Network and IP ops\",\"permissions\":\"nodes.read,nodes.manage,support.read\"}".bytes), true)
+  srole_id = if doc = json.Json.parse(r_srole.body_text() ?? "") { doc.str("id") ?? "" } else { "" }
+  assert_true(r_srole.status == 201 && srole_id.size > 0, "POST /api/v1/admin/staff-roles creates custom staff role")
+  assert_true(api.handle(http.Request.build("DELETE", "/api/v1/admin/staff-roles/role_support_agent", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ]), true).status == 409, "DELETE built-in staff role rejected (409)")
+  assert_true(api.handle(http.Request.build("PUT", "/api/v1/admin/users/${norm_u.id}/staff-role", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"staff_role_id\":\"${srole_id}\"}".bytes), true).status == 200, "PUT /api/v1/admin/users/:id/staff-role assigns custom staff role")
+  r_st_list = api.handle(http.Request.build("GET", "/api/v1/support/staff", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ]), true)
+  assert_true(r_st_list.status == 200 && (r_st_list.body_text() ?? "").contains("Ada Lovelace") && (r_st_list.body_text() ?? "").contains("NOC Ops"), "GET /api/v1/support/staff lists staff with display names and role names")
+
+  // Support ticket live typing + customer->staff notification
+  _ = cdb.set_setting("support_enabled", "1")
+  r_tk_n = api.handle(http.Request.build("POST", "/api/v1/support/tickets", [
+    http.Header { name: "Authorization", value: "Bearer ${norm_tok}" }
+  ], "{\"subject\":\"Live typing test\",\"message\":\"Hello support\"}".bytes), true)
+  tk_n_id = if doc = json.Json.parse(r_tk_n.body_text() ?? "") { doc.str("id") ?? "" } else { "" }
+  assert_true(r_tk_n.status == 201 && tk_n_id.size > 0, "customer opens support ticket")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/support/tickets/${tk_n_id}/typing", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ]), true).status == 200, "staff sends live typing indicator")
+  r_live = api.handle(http.Request.build("GET", "/api/v1/support/tickets/${tk_n_id}/live", [
+    http.Header { name: "Authorization", value: "Bearer ${norm_tok}" }
+  ]), true)
+  assert_true(r_live.status == 200 && (r_live.body_text() ?? "").contains("Ada Lovelace"), "GET /api/v1/support/tickets/:id/live shows active typer display name")
+
+  // Per-node auto-detected unmanaged IP -> cannot assign -> toggle managed=true -> assign -> cannot unmanage while assigned
+  _ = cdb.upsert_detected_node_public_ip("cls_hil1", n1.id, "203.0.113.88")
+  r_ips_adm = api.handle(http.Request.build("GET", "/api/v1/admin/ips", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ]), true)
+  assert_true(r_ips_adm.status == 200 && (r_ips_adm.body_text() ?? "").contains("203.0.113.88") && (r_ips_adm.body_text() ?? "").contains("\"managed\":false"), "auto-detected secondary node IP starts unmanaged")
+  det_ip_id = ""
+  if arr_doc = json.Json.parse(r_ips_adm.body_text() ?? "") {
+    if arr = arr_doc.arr() {
+      for item in arr {
+        if (item.str("ip_address") ?? "") == "203.0.113.88" { det_ip_id = item.str("id") ?? "" }
+      }
+    }
+  }
+  assert_true(det_ip_id.size > 0, "located auto-detected IP entry id")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/ips/${det_ip_id}/assign", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"container_id\":\"${cid}\"}".bytes), true).status == 409, "unmanaged public IP cannot be assigned (409)")
+  // Staff with nodes.manage (via custom NOC Ops role) can toggle managed=true
+  assert_true(api.handle(http.Request.build("PATCH", "/api/v1/admin/ips/${det_ip_id}", [
+    http.Header { name: "Authorization", value: "Bearer ${norm_tok}" }
+  ], "{\"managed\":true}".bytes), true).status == 200, "staff with nodes.manage role can toggle IP managed=true")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/ips/${det_ip_id}/assign", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"container_id\":\"${cid}\"}".bytes), true).status == 200, "managed per-node IP assigns cleanly to server on same node")
+  assert_true(api.handle(http.Request.build("PATCH", "/api/v1/admin/ips/${det_ip_id}", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"managed\":false}".bytes), true).status == 409, "cannot toggle managed=false while IP is assigned to a cloud server (409)")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/ips/${det_ip_id}/unassign", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ]), true).status == 200, "unassign per-node IP succeeds")
+  assert_true(api.handle(http.Request.build("PATCH", "/api/v1/admin/ips/${det_ip_id}", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"managed\":false}".bytes), true).status == 200, "toggle managed=false succeeds after unassign")
+  // Clean up custom role assignment on norm_u
+  _ = api.handle(http.Request.build("PUT", "/api/v1/admin/users/${norm_u.id}/staff-role", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"staff_role_id\":\"\"}".bytes), true)
+
   // Deleting the container pushes /v1/firewall/isolation with targeted flush_ips
   r_d = api.handle(http.Request.build("DELETE", "/api/v1/containers/${cid}", [
     http.Header { name: "Authorization", value: "Bearer ${tok}" }

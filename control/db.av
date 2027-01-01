@@ -27,6 +27,18 @@ pub struct SessionRow {
   pub totp_verified: Bool
   pub expires_at: Int
   pub staff_permissions: String = ""
+  pub first_name: String = ""
+  pub last_name: String = ""
+  pub staff_role_id: String = ""
+}
+
+pub struct StaffRoleRow {
+  pub id: String
+  pub name: String
+  pub description: String
+  pub permissions_csv: String
+  pub is_builtin: Bool
+  pub updated_at: Int
 }
 
 pub struct NodeRow {
@@ -322,9 +334,12 @@ pub struct SupportTicketRow {
   pub id: String
   pub user_id: String
   pub user_email: String
+  pub user_name: String = ""
   pub subject: String
   pub status: String
   pub holder_user_id: String
+  pub holder_name: String = ""
+  pub unread_for_viewer: Bool = false
   pub created_at: Int
   pub updated_at: Int
 }
@@ -334,6 +349,7 @@ pub struct SupportMessageRow {
   pub ticket_id: String
   pub sender_user_id: String
   pub sender_kind: String
+  pub sender_name: String = ""
   pub body: String
   pub created_at: Int
 }
@@ -433,6 +449,27 @@ fn step_checked(st: sqlite.Stmt): Bool | ControlError {
   }
 }
 
+pub fn format_display_name(first_name: String, last_name: String, fallback: String): String {
+  f = first_name.strip()
+  l = last_name.strip()
+  if f.size > 0 && l.size > 0 { return "${f} ${l}" }
+  if f.size > 0 { return f }
+  if l.size > 0 { return l }
+  fallback
+}
+
+pub fn merge_perm_csvs(a: String, b: String): String {
+  out: Array(String) = []
+  for raw in [a, b] {
+    if raw.strip().size == 0 { continue }
+    for part in raw.split(",") {
+      p = part.strip()
+      if p.size > 0 && !out.has(p) { out.push(p) }
+    }
+  }
+  out.join(",")
+}
+
 pub class ControlDb {
   db: sqlite.Db
 
@@ -503,6 +540,9 @@ pub class ControlDb {
     _ = self.exec_sql("ALTER TABLE users ADD COLUMN totp_locked_until INTEGER NOT NULL DEFAULT 0;")
     _ = self.exec_sql("ALTER TABLE users ADD COLUMN login_failed_attempts INTEGER NOT NULL DEFAULT 0;")
     _ = self.exec_sql("ALTER TABLE users ADD COLUMN login_locked_until INTEGER NOT NULL DEFAULT 0;")
+    _ = self.exec_sql("ALTER TABLE users ADD COLUMN first_name TEXT NOT NULL DEFAULT '';")
+    _ = self.exec_sql("ALTER TABLE users ADD COLUMN last_name TEXT NOT NULL DEFAULT '';")
+    _ = self.exec_sql("ALTER TABLE users ADD COLUMN staff_role_id TEXT NOT NULL DEFAULT '';")
 
     self.exec_sql("CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, totp_verified INTEGER NOT NULL DEFAULT 0, totp_attempts INTEGER NOT NULL DEFAULT 0, expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL);")?
     // Safe additive migration for pre-existing databases created before totp_attempts.
@@ -593,7 +633,14 @@ pub class ControlDb {
     self.exec_sql("CREATE TABLE IF NOT EXISTS notifications (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, kind TEXT NOT NULL DEFAULT 'info', title TEXT NOT NULL, body TEXT NOT NULL, read_at INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);")?
     self.exec_sql("CREATE TABLE IF NOT EXISTS password_reset_tokens (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires_at INTEGER NOT NULL, used_at INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);")?
     self.exec_sql("CREATE TABLE IF NOT EXISTS staff_permissions (user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, permissions_csv TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL);")?
+    self.exec_sql("CREATE TABLE IF NOT EXISTS staff_roles (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, description TEXT NOT NULL DEFAULT '', permissions_csv TEXT NOT NULL DEFAULT '', is_builtin INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);")?
+    _ = self.exec_sql("INSERT OR IGNORE INTO staff_roles (id, name, description, permissions_csv, is_builtin, created_at, updated_at) VALUES ('role_support_agent', 'Support Agent', 'Handle customer tickets, replies, transfers, and read-only customer lookup.', 'customers.read,support.read,support.reply,support.transfer,support.close', 1, 0, 0);")
+    _ = self.exec_sql("INSERT OR IGNORE INTO staff_roles (id, name, description, permissions_csv, is_builtin, created_at, updated_at) VALUES ('role_auditor', 'Read-Only Auditor', 'Read-only access to customer accounts, support tickets, nodes, and billing.', 'customers.read,support.read,nodes.read,billing.read', 1, 0, 0);")
+    _ = self.exec_sql("INSERT OR IGNORE INTO staff_roles (id, name, description, permissions_csv, is_builtin, created_at, updated_at) VALUES ('role_infra_ops', 'Infrastructure Operator', 'Manage compute nodes, public IP pools, and DNS service.', 'customers.read,nodes.read,nodes.manage,dns.manage', 1, 0, 0);")
     self.exec_sql("CREATE TABLE IF NOT EXISTS support_tickets (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, subject TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'unread' CHECK(status IN ('unread', 'open', 'closed')), holder_user_id TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);")?
+    _ = self.exec_sql("ALTER TABLE support_tickets ADD COLUMN customer_last_read_at INTEGER NOT NULL DEFAULT 0;")
+    _ = self.exec_sql("ALTER TABLE support_tickets ADD COLUMN staff_last_read_at INTEGER NOT NULL DEFAULT 0;")
+    _ = self.exec_sql("ALTER TABLE support_tickets ADD COLUMN last_sender_kind TEXT NOT NULL DEFAULT 'customer';")
     self.exec_sql("CREATE TABLE IF NOT EXISTS support_messages (id TEXT PRIMARY KEY, ticket_id TEXT NOT NULL REFERENCES support_tickets(id) ON DELETE CASCADE, sender_user_id TEXT NOT NULL, sender_kind TEXT NOT NULL CHECK(sender_kind IN ('customer', 'staff', 'system')), body TEXT NOT NULL, created_at INTEGER NOT NULL);")?
     self.exec_sql("CREATE TABLE IF NOT EXISTS server_monitors (container_id TEXT PRIMARY KEY REFERENCES containers(id) ON DELETE CASCADE, enabled INTEGER NOT NULL DEFAULT 0, check_port INTEGER NOT NULL DEFAULT 80, check_path TEXT NOT NULL DEFAULT '/', interval_sec INTEGER NOT NULL DEFAULT 30, fail_threshold INTEGER NOT NULL DEFAULT 3, max_reboots INTEGER NOT NULL DEFAULT 3, window_minutes INTEGER NOT NULL DEFAULT 60, cooldown_sec INTEGER NOT NULL DEFAULT 60, paused_reason TEXT NOT NULL DEFAULT '', grace_until_ms INTEGER NOT NULL DEFAULT 0, consecutive_failures INTEGER NOT NULL DEFAULT 0, auto_reboots INTEGER NOT NULL DEFAULT 0, window_start_ms INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT 'ACTIVE', updated_at INTEGER NOT NULL);")?
     self.exec_sql("CREATE TABLE IF NOT EXISTS operation_jobs (id TEXT PRIMARY KEY, project_id TEXT NOT NULL DEFAULT '', user_id TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL, title TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'running' CHECK(status IN ('running', 'done', 'failed')), error_msg TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);")?
@@ -603,6 +650,8 @@ pub class ControlDb {
     self.exec_sql("CREATE TABLE IF NOT EXISTS backup_runs (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, target_kind TEXT NOT NULL, target_id TEXT NOT NULL, target_name TEXT NOT NULL, object_key TEXT NOT NULL, size_bytes INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL CHECK(status IN ('running', 'done', 'failed')), error_msg TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL);")?
     self.exec_sql("CREATE INDEX IF NOT EXISTS idx_backup_runs_target ON backup_runs(target_kind, target_id, created_at DESC);")?
     self.exec_sql("CREATE TABLE IF NOT EXISTS ip_pools (id TEXT PRIMARY KEY, cluster_id TEXT NOT NULL DEFAULT 'cls_hil1', ip_address TEXT NOT NULL UNIQUE, kind TEXT NOT NULL CHECK(kind IN ('dedicated', 'floating')), price_cents_mo INTEGER NOT NULL DEFAULT 0, assigned_container_id TEXT NOT NULL DEFAULT '', assigned_project_id TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL);")?
+    _ = self.exec_sql("ALTER TABLE ip_pools ADD COLUMN node_id TEXT NOT NULL DEFAULT '';")
+    _ = self.exec_sql("ALTER TABLE ip_pools ADD COLUMN managed INTEGER NOT NULL DEFAULT 1;")
     self.exec_sql("CREATE TABLE IF NOT EXISTS custom_templates (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, source_container_id TEXT NOT NULL DEFAULT '', arch TEXT NOT NULL DEFAULT 'amd64', version INTEGER NOT NULL DEFAULT 1, artifact_url TEXT NOT NULL DEFAULT '', sha256 TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);")?
     _ = self.exec_sql("ALTER TABLE server_plans ADD COLUMN bandwidth_mbps INTEGER NOT NULL DEFAULT 0;")
     _ = self.exec_sql("ALTER TABLE containers ADD COLUMN bandwidth_mbps INTEGER NOT NULL DEFAULT 0;")
@@ -1173,7 +1222,7 @@ pub class ControlDb {
       return nil
     }
     thash = hash_session_token(raw_token)
-    st = self.prep("SELECT s.user_id, u.email, u.role, u.totp_enabled, s.totp_verified, s.expires_at, COALESCE(sp.permissions_csv, '') FROM sessions s JOIN users u ON u.id = s.user_id LEFT JOIN staff_permissions sp ON sp.user_id = u.id WHERE s.token_hash = ?1")?
+    st = self.prep("SELECT s.user_id, u.email, u.role, u.totp_enabled, s.totp_verified, s.expires_at, COALESCE(sp.permissions_csv, ''), COALESCE(sr.permissions_csv, ''), COALESCE(u.first_name, ''), COALESCE(u.last_name, ''), COALESCE(u.staff_role_id, '') FROM sessions s JOIN users u ON u.id = s.user_id LEFT JOIN staff_permissions sp ON sp.user_id = u.id LEFT JOIN staff_roles sr ON sr.id = u.staff_role_id WHERE s.token_hash = ?1")?
     defer { _ = st.close() }
     bind_t(st, 1, thash)?
     if !step_checked(st)? {
@@ -1184,6 +1233,7 @@ pub class ControlDb {
       _ = self.delete_session(raw_token)
       return nil
     }
+    eff_perms = merge_perm_csvs(st.col_text(6), st.col_text(7))
     SessionRow {
       user_id: st.col_text(0),
       email: st.col_text(1),
@@ -1191,7 +1241,10 @@ pub class ControlDb {
       totp_enabled: st.col_int(3) == 1,
       totp_verified: st.col_int(4) == 1,
       expires_at: exp,
-      staff_permissions: st.col_text(6)
+      staff_permissions: eff_perms,
+      first_name: st.col_text(8),
+      last_name: st.col_text(9),
+      staff_role_id: st.col_text(10)
     }
   }
 
@@ -4727,14 +4780,132 @@ pub class ControlDb {
     uid
   }
 
-  // --- Staff Permissions & Support System ---
+  // --- Staff Permissions, Custom Roles & Support System ---
 
   pub fn get_staff_permissions(user_id: String): String | ControlError {
-    st = self.prep("SELECT permissions_csv FROM staff_permissions WHERE user_id = ?1")?
+    st = self.prep("SELECT COALESCE(sp.permissions_csv, ''), COALESCE(sr.permissions_csv, '') FROM users u LEFT JOIN staff_permissions sp ON sp.user_id = u.id LEFT JOIN staff_roles sr ON sr.id = u.staff_role_id WHERE u.id = ?1")?
     defer { _ = st.close() }
     bind_t(st, 1, user_id)?
-    if step_checked(st)? { return st.col_text(0) }
+    if step_checked(st)? { return merge_perm_csvs(st.col_text(0), st.col_text(1)) }
     ""
+  }
+
+  pub fn get_user_profile_meta(user_id: String): Array(String) | ControlError {
+    st = self.prep("SELECT COALESCE(first_name, ''), COALESCE(last_name, ''), COALESCE(staff_role_id, '') FROM users WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, user_id)?
+    if step_checked(st)? { return [st.col_text(0), st.col_text(1), st.col_text(2)] }
+    ["", "", ""]
+  }
+
+  pub fn update_user_profile_name(user_id: String, first_name: String, last_name: String): Void | ControlError {
+    st = self.prep("UPDATE users SET first_name = ?1, last_name = ?2 WHERE id = ?3")?
+    defer { _ = st.close() }
+    bind_t(st, 1, first_name.strip())?
+    bind_t(st, 2, last_name.strip())?
+    bind_t(st, 3, user_id)?
+    _ = step_checked(st)?
+  }
+
+  pub fn set_user_staff_role(user_id: String, role_id: String): Void | ControlError {
+    rid = role_id.strip()
+    if rid.size > 0 {
+      st_chk = self.prep("SELECT 1 FROM staff_roles WHERE id = ?1")?
+      defer { _ = st_chk.close() }
+      bind_t(st_chk, 1, rid)?
+      if !step_checked(st_chk)? { return ControlError.new_err("staff role '${rid}' not found") }
+    }
+    st = self.prep("UPDATE users SET staff_role_id = ?1 WHERE id = ?2")?
+    defer { _ = st.close() }
+    bind_t(st, 1, rid)?
+    bind_t(st, 2, user_id)?
+    _ = step_checked(st)?
+  }
+
+  pub fn list_staff_roles: Array(StaffRoleRow) | ControlError {
+    st = self.prep("SELECT id, name, description, permissions_csv, is_builtin, updated_at FROM staff_roles ORDER BY is_builtin DESC, name ASC")?
+    defer { _ = st.close() }
+    out: Array(StaffRoleRow) = []
+    while step_checked(st)? {
+      out.push(StaffRoleRow {
+        id: st.col_text(0),
+        name: st.col_text(1),
+        description: st.col_text(2),
+        permissions_csv: st.col_text(3),
+        is_builtin: st.col_int(4) == 1,
+        updated_at: st.col_int(5)
+      })
+    }
+    out
+  }
+
+  pub fn create_staff_role(name: String, description: String, perms_csv: String): StaffRoleRow | ControlError {
+    id = "srole_${random_token_hex(8)}"
+    ts = time.now().unix_ms()
+    nm = name.strip()
+    ds = description.strip()
+    pc = perms_csv.strip()
+    st = self.prep("INSERT INTO staff_roles (id, name, description, permissions_csv, is_builtin, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, 0, ?5, ?5)")?
+    defer { _ = st.close() }
+    bind_t(st, 1, id)?
+    bind_t(st, 2, nm)?
+    bind_t(st, 3, ds)?
+    bind_t(st, 4, pc)?
+    bind_i(st, 5, ts)?
+    _ = step_checked(st)?
+    StaffRoleRow { id: id, name: nm, description: ds, permissions_csv: pc, is_builtin: false, updated_at: ts }
+  }
+
+  pub fn update_staff_role(role_id: String, name: String, description: String, perms_csv: String): Bool | ControlError {
+    ts = time.now().unix_ms()
+    st_chk = self.prep("SELECT 1 FROM staff_roles WHERE id = ?1")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, role_id)?
+    if !step_checked(st_chk)? { return false }
+    st = self.prep("UPDATE staff_roles SET name = ?1, description = ?2, permissions_csv = ?3, updated_at = ?4 WHERE id = ?5")?
+    defer { _ = st.close() }
+    bind_t(st, 1, name.strip())?
+    bind_t(st, 2, description.strip())?
+    bind_t(st, 3, perms_csv.strip())?
+    bind_i(st, 4, ts)?
+    bind_t(st, 5, role_id)?
+    _ = step_checked(st)?
+    true
+  }
+
+  pub fn delete_staff_role(role_id: String): Bool | ControlError {
+    st_chk = self.prep("SELECT is_builtin FROM staff_roles WHERE id = ?1")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, role_id)?
+    if !step_checked(st_chk)? { return false }
+    if st_chk.col_int(0) == 1 {
+      return ControlError.new_err("conflict: built-in staff roles cannot be deleted")
+    }
+    st_u = self.prep("UPDATE users SET staff_role_id = '' WHERE staff_role_id = ?1")?
+    defer { _ = st_u.close() }
+    bind_t(st_u, 1, role_id)?
+    _ = step_checked(st_u)?
+    st = self.prep("DELETE FROM staff_roles WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, role_id)?
+    _ = step_checked(st)?
+    true
+  }
+
+  pub fn list_staff_users: Array(Array(String)) | ControlError {
+    st = self.prep("SELECT u.id, u.email, u.role, COALESCE(u.first_name, ''), COALESCE(u.last_name, ''), COALESCE(sr.name, ''), COALESCE(sp.permissions_csv, ''), COALESCE(sr.permissions_csv, '') FROM users u LEFT JOIN staff_roles sr ON sr.id = u.staff_role_id LEFT JOIN staff_permissions sp ON sp.user_id = u.id ORDER BY u.email ASC")?
+    defer { _ = st.close() }
+    out: Array(Array(String)) = []
+    while step_checked(st)? {
+      role = st.col_text(2)
+      eff = merge_perm_csvs(st.col_text(6), st.col_text(7))
+      if role == "super_admin" || role == "admin" || eff.size > 0 {
+        dname = format_display_name(st.col_text(3), st.col_text(4), "Staff")
+        rlabel = if st.col_text(5).size > 0 { st.col_text(5) } else { role }
+        out.push([st.col_text(0), st.col_text(1), dname, rlabel, role])
+      }
+    }
+    out
   }
 
   pub fn set_staff_permissions(user_id: String, perms_csv: String): Void | ControlError {
@@ -4767,7 +4938,7 @@ pub class ControlDb {
     defer {
       if !committed { _ = self.exec_sql("ROLLBACK;") }
     }
-    st = self.prep("INSERT INTO support_tickets (id, user_id, subject, status, holder_user_id, created_at, updated_at) VALUES (?1, ?2, ?3, 'unread', '', ?4, ?4)")?
+    st = self.prep("INSERT INTO support_tickets (id, user_id, subject, status, holder_user_id, created_at, updated_at, customer_last_read_at, staff_last_read_at, last_sender_kind) VALUES (?1, ?2, ?3, 'unread', '', ?4, ?4, ?4, 0, 'customer')")?
     defer { _ = st.close() }
     bind_t(st, 1, tid)?
     bind_t(st, 2, user_id)?
@@ -4790,74 +4961,125 @@ pub class ControlDb {
   }
 
   pub fn list_support_tickets(for_user_id: String, is_staff_viewer: Bool, view: String = "active"): Array(SupportTicketRow) | ControlError {
+    base_sel = "SELECT t.id, t.user_id, u.email, COALESCE(u.first_name, ''), COALESCE(u.last_name, ''), t.subject, t.status, t.holder_user_id, COALESCE(hu.first_name, ''), COALESCE(hu.last_name, ''), COALESCE(hu.email, ''), t.created_at, t.updated_at, COALESCE(t.customer_last_read_at, 0), COALESCE(t.staff_last_read_at, 0), COALESCE(t.last_sender_kind, 'customer') FROM support_tickets t JOIN users u ON u.id = t.user_id LEFT JOIN users hu ON hu.id = t.holder_user_id"
     st = if !is_staff_viewer {
-      s = self.prep("SELECT t.id, t.user_id, u.email, t.subject, t.status, t.holder_user_id, t.created_at, t.updated_at FROM support_tickets t JOIN users u ON u.id = t.user_id WHERE t.user_id = ?1 ORDER BY t.updated_at DESC")?
+      s = self.prep("${base_sel} WHERE t.user_id = ?1 ORDER BY t.updated_at DESC")?
       bind_t(s, 1, for_user_id)?
       s
     } else if view == "unassigned" {
-      // Oldest-first so longest-waiting customers are always served first.
-      self.prep("SELECT t.id, t.user_id, u.email, t.subject, t.status, t.holder_user_id, t.created_at, t.updated_at FROM support_tickets t JOIN users u ON u.id = t.user_id WHERE t.status = 'unread' AND t.holder_user_id = '' ORDER BY t.created_at ASC")?
+      self.prep("${base_sel} WHERE t.status != 'closed' AND t.holder_user_id = '' ORDER BY t.updated_at DESC")?
     } else if view == "mine" {
-      s = self.prep("SELECT t.id, t.user_id, u.email, t.subject, t.status, t.holder_user_id, t.created_at, t.updated_at FROM support_tickets t JOIN users u ON u.id = t.user_id WHERE t.holder_user_id = ?1 AND t.status != 'closed' ORDER BY t.created_at ASC")?
+      s = self.prep("${base_sel} WHERE t.holder_user_id = ?1 AND t.status != 'closed' ORDER BY t.updated_at DESC")?
       bind_t(s, 1, for_user_id)?
       s
     } else if view == "closed" {
-      self.prep("SELECT t.id, t.user_id, u.email, t.subject, t.status, t.holder_user_id, t.created_at, t.updated_at FROM support_tickets t JOIN users u ON u.id = t.user_id WHERE t.status = 'closed' ORDER BY t.updated_at DESC")?
+      self.prep("${base_sel} WHERE t.status = 'closed' ORDER BY t.updated_at DESC")?
     } else {
-      self.prep("SELECT t.id, t.user_id, u.email, t.subject, t.status, t.holder_user_id, t.created_at, t.updated_at FROM support_tickets t JOIN users u ON u.id = t.user_id WHERE t.status IN ('unread', 'open') ORDER BY t.created_at ASC")?
+      self.prep("${base_sel} ORDER BY t.updated_at DESC")?
     }
     defer { _ = st.close() }
     out: Array(SupportTicketRow) = []
     while step_checked(st)? {
+      upd = st.col_int(12)
+      cust_rd = st.col_int(13)
+      staff_rd = st.col_int(14)
+      last_sk = st.col_text(15)
+      status = st.col_text(6)
+      holder_id = st.col_text(7)
+      unread = if !is_staff_viewer {
+        last_sk == "staff" && upd > cust_rd
+      } else {
+        status != "closed" && ((holder_id.size == 0) || (holder_id == for_user_id && last_sk == "customer" && upd > staff_rd))
+      }
+      hname = if holder_id.size > 0 { format_display_name(st.col_text(8), st.col_text(9), if st.col_text(10).size > 0 { st.col_text(10) } else { "Staff" }) } else { "" }
       out.push(SupportTicketRow {
         id: st.col_text(0),
         user_id: st.col_text(1),
         user_email: st.col_text(2),
-        subject: st.col_text(3),
-        status: st.col_text(4),
-        holder_user_id: st.col_text(5),
-        created_at: st.col_int(6),
-        updated_at: st.col_int(7)
+        user_name: format_display_name(st.col_text(3), st.col_text(4), "Customer"),
+        subject: st.col_text(5),
+        status: status,
+        holder_user_id: holder_id,
+        holder_name: hname,
+        unread_for_viewer: unread,
+        created_at: st.col_int(11),
+        updated_at: upd
       })
     }
     out
   }
 
   pub fn get_support_ticket(id: String): SupportTicketRow? | ControlError {
-    st = self.prep("SELECT t.id, t.user_id, u.email, t.subject, t.status, t.holder_user_id, t.created_at, t.updated_at FROM support_tickets t JOIN users u ON u.id = t.user_id WHERE t.id = ?1")?
+    st = self.prep("SELECT t.id, t.user_id, u.email, COALESCE(u.first_name, ''), COALESCE(u.last_name, ''), t.subject, t.status, t.holder_user_id, COALESCE(hu.first_name, ''), COALESCE(hu.last_name, ''), COALESCE(hu.email, ''), t.created_at, t.updated_at FROM support_tickets t JOIN users u ON u.id = t.user_id LEFT JOIN users hu ON hu.id = t.holder_user_id WHERE t.id = ?1")?
     defer { _ = st.close() }
     bind_t(st, 1, id)?
     if step_checked(st)? {
+      hid = st.col_text(7)
+      hname = if hid.size > 0 { format_display_name(st.col_text(8), st.col_text(9), if st.col_text(10).size > 0 { st.col_text(10) } else { "Staff" }) } else { "" }
       return SupportTicketRow {
         id: st.col_text(0),
         user_id: st.col_text(1),
         user_email: st.col_text(2),
-        subject: st.col_text(3),
-        status: st.col_text(4),
-        holder_user_id: st.col_text(5),
-        created_at: st.col_int(6),
-        updated_at: st.col_int(7)
+        user_name: format_display_name(st.col_text(3), st.col_text(4), "Customer"),
+        subject: st.col_text(5),
+        status: st.col_text(6),
+        holder_user_id: hid,
+        holder_name: hname,
+        created_at: st.col_int(11),
+        updated_at: st.col_int(12)
       }
     }
     nil
   }
 
   pub fn list_support_messages(ticket_id: String): Array(SupportMessageRow) | ControlError {
-    st = self.prep("SELECT id, ticket_id, sender_user_id, sender_kind, body, created_at FROM support_messages WHERE ticket_id = ?1 ORDER BY created_at ASC")?
+    st = self.prep("SELECT m.id, m.ticket_id, m.sender_user_id, m.sender_kind, COALESCE(u.first_name, ''), COALESCE(u.last_name, ''), m.body, m.created_at FROM support_messages m LEFT JOIN users u ON u.id = m.sender_user_id WHERE m.ticket_id = ?1 ORDER BY m.created_at ASC")?
     defer { _ = st.close() }
     bind_t(st, 1, ticket_id)?
     out: Array(SupportMessageRow) = []
     while step_checked(st)? {
+      sk = st.col_text(3)
+      fb = if sk == "staff" { "Staff" } else if sk == "system" { "System" } else { "Customer" }
       out.push(SupportMessageRow {
         id: st.col_text(0),
         ticket_id: st.col_text(1),
         sender_user_id: st.col_text(2),
-        sender_kind: st.col_text(3),
-        body: st.col_text(4),
-        created_at: st.col_int(5)
+        sender_kind: sk,
+        sender_name: format_display_name(st.col_text(4), st.col_text(5), fb),
+        body: st.col_text(6),
+        created_at: st.col_int(7)
       })
     }
     out
+  }
+
+  pub fn mark_support_ticket_read(ticket_id: String, is_staff_viewer: Bool): Void | ControlError {
+    ts = time.now().unix_ms()
+    sql = if is_staff_viewer {
+      "UPDATE support_tickets SET staff_last_read_at = ?1 WHERE id = ?2"
+    } else {
+      "UPDATE support_tickets SET customer_last_read_at = ?1 WHERE id = ?2"
+    }
+    st = self.prep(sql)?
+    defer { _ = st.close() }
+    bind_i(st, 1, ts)?
+    bind_t(st, 2, ticket_id)?
+    _ = step_checked(st)?
+  }
+
+  pub fn count_unread_support_for_user(user_id: String, is_staff_viewer: Bool): Int | ControlError {
+    st = if !is_staff_viewer {
+      s = self.prep("SELECT COUNT(*) FROM support_tickets WHERE user_id = ?1 AND last_sender_kind = 'staff' AND updated_at > COALESCE(customer_last_read_at, 0)")?
+      bind_t(s, 1, user_id)?
+      s
+    } else {
+      s = self.prep("SELECT COUNT(*) FROM support_tickets WHERE status != 'closed' AND (holder_user_id = '' OR (holder_user_id = ?1 AND last_sender_kind = 'customer' AND updated_at > COALESCE(staff_last_read_at, 0)))")?
+      bind_t(s, 1, user_id)?
+      s
+    }
+    defer { _ = st.close() }
+    if step_checked(st)? { return st.col_int(0) }
+    0
   }
 
   pub fn add_support_message(ticket_id: String, sender_user_id: String, sender_kind: String, body: String): SupportMessageRow | ControlError {
@@ -4873,11 +5095,13 @@ pub class ControlDb {
     bind_i(st, 6, ts)?
     _ = step_checked(st)?
     next_st = if sender_kind == "staff" { "open" } else { "unread" }
-    st_u = self.prep("UPDATE support_tickets SET status = CASE WHEN status = 'closed' THEN 'closed' ELSE ?1 END, updated_at = ?2 WHERE id = ?3")?
+    read_col = if sender_kind == "staff" { "staff_last_read_at" } else { "customer_last_read_at" }
+    st_u = self.prep("UPDATE support_tickets SET status = CASE WHEN status = 'closed' THEN 'closed' ELSE ?1 END, updated_at = ?2, last_sender_kind = ?3, ${read_col} = ?2 WHERE id = ?4")?
     defer { _ = st_u.close() }
     bind_t(st_u, 1, next_st)?
     bind_i(st_u, 2, ts)?
-    bind_t(st_u, 3, ticket_id)?
+    bind_t(st_u, 3, sender_kind)?
+    bind_t(st_u, 4, ticket_id)?
     _ = step_checked(st_u)?
     SupportMessageRow { id: mid, ticket_id: ticket_id, sender_user_id: sender_user_id, sender_kind: sender_kind, body: body.strip(), created_at: ts }
   }
@@ -5288,10 +5512,10 @@ pub class ControlDb {
 
   // --- Dedicated & Floating Public IP Pools ---
 
-  pub fn create_ip_pool_entry(cluster_id: String, ip_address: String, kind: String, price_cents_mo: Int): String | ControlError {
+  pub fn create_ip_pool_entry(cluster_id: String, ip_address: String, kind: String, price_cents_mo: Int, node_id: String = "", managed: Bool = true): String | ControlError {
     id = "pip_${random_token_hex(8)}"
     ts = time.now().unix_ms()
-    st = self.prep("INSERT INTO ip_pools (id, cluster_id, ip_address, kind, price_cents_mo, assigned_container_id, assigned_project_id, created_at) VALUES (?1, ?2, ?3, ?4, ?5, '', '', ?6)")?
+    st = self.prep("INSERT INTO ip_pools (id, cluster_id, ip_address, kind, price_cents_mo, assigned_container_id, assigned_project_id, created_at, node_id, managed) VALUES (?1, ?2, ?3, ?4, ?5, '', '', ?6, ?7, ?8)")?
     defer { _ = st.close() }
     bind_t(st, 1, id)?
     bind_t(st, 2, if cluster_id.strip().size > 0 { cluster_id.strip() } else { "cls_hil1" })?
@@ -5299,15 +5523,53 @@ pub class ControlDb {
     bind_t(st, 4, kind.strip().to_lower())?
     bind_i(st, 5, if price_cents_mo >= 0 { price_cents_mo } else { 0 })?
     bind_i(st, 6, ts)?
+    bind_t(st, 7, node_id.strip())?
+    bind_i(st, 8, if managed { 1 } else { 0 })?
     _ = step_checked(st)?
     id
   }
 
+  pub fn upsert_detected_node_public_ip(cluster_id: String, node_id: String, ip_address: String): Void | ControlError {
+    id = "pip_${random_token_hex(8)}"
+    ts = time.now().unix_ms()
+    st = self.prep("INSERT INTO ip_pools (id, cluster_id, ip_address, kind, price_cents_mo, assigned_container_id, assigned_project_id, created_at, node_id, managed) VALUES (?1, ?2, ?3, 'dedicated', 0, '', '', ?4, ?5, 0) ON CONFLICT(ip_address) DO NOTHING")?
+    defer { _ = st.close() }
+    bind_t(st, 1, id)?
+    bind_t(st, 2, if cluster_id.strip().size > 0 { cluster_id.strip() } else { "cls_hil1" })?
+    bind_t(st, 3, ip_address.strip())?
+    bind_i(st, 4, ts)?
+    bind_t(st, 5, node_id.strip())?
+    _ = step_checked(st)?
+  }
+
+  pub fn update_ip_pool_entry(ip_id: String, managed: Bool, kind: String, price_cents_mo: Int, node_id: String): Bool | ControlError {
+    st_chk = self.prep("SELECT assigned_container_id, kind, price_cents_mo, COALESCE(node_id, '') FROM ip_pools WHERE id = ?1")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, ip_id)?
+    if !step_checked(st_chk)? { return false }
+    cur_ctr = st_chk.col_text(0)
+    if !managed && cur_ctr.size > 0 {
+      return ControlError.new_err("conflict: cannot turn off management while public IP is assigned to a cloud server")
+    }
+    eff_kind = if kind.strip().size > 0 { kind.strip().to_lower() } else { st_chk.col_text(1) }
+    eff_price = if price_cents_mo >= 0 { price_cents_mo } else { st_chk.col_int(2) }
+    eff_node = if node_id.strip().size > 0 { node_id.strip() } else { st_chk.col_text(3) }
+    st = self.prep("UPDATE ip_pools SET managed = ?1, kind = ?2, price_cents_mo = ?3, node_id = ?4 WHERE id = ?5")?
+    defer { _ = st.close() }
+    bind_i(st, 1, if managed { 1 } else { 0 })?
+    bind_t(st, 2, eff_kind)?
+    bind_i(st, 3, eff_price)?
+    bind_t(st, 4, eff_node)?
+    bind_t(st, 5, ip_id)?
+    _ = step_checked(st)?
+    true
+  }
+
   pub fn list_ip_pool_entries(project_id: String = "", include_all: Bool = false): Array(Array(String)) | ControlError {
     st = if include_all {
-      self.prep("SELECT id, cluster_id, ip_address, kind, price_cents_mo, assigned_container_id, assigned_project_id, created_at FROM ip_pools ORDER BY kind, ip_address")?
+      self.prep("SELECT id, cluster_id, ip_address, kind, price_cents_mo, assigned_container_id, assigned_project_id, created_at, COALESCE(node_id, ''), COALESCE(managed, 1) FROM ip_pools ORDER BY node_id, kind, ip_address")?
     } else {
-      self.prep("SELECT id, cluster_id, ip_address, kind, price_cents_mo, assigned_container_id, assigned_project_id, created_at FROM ip_pools WHERE assigned_project_id = '' OR assigned_project_id = ?1 ORDER BY kind, ip_address")?
+      self.prep("SELECT id, cluster_id, ip_address, kind, price_cents_mo, assigned_container_id, assigned_project_id, created_at, COALESCE(node_id, ''), COALESCE(managed, 1) FROM ip_pools WHERE COALESCE(managed, 1) = 1 AND (assigned_project_id = '' OR assigned_project_id = ?1) ORDER BY node_id, kind, ip_address")?
     }
     defer { _ = st.close() }
     if !include_all { bind_t(st, 1, project_id)? }
@@ -5321,14 +5583,16 @@ pub class ControlDb {
         st.col_int(4).to_s(),
         st.col_text(5),
         st.col_text(6),
-        st.col_int(7).to_s()
+        st.col_int(7).to_s(),
+        st.col_text(8),
+        st.col_int(9).to_s()
       ])
     }
     out
   }
 
   pub fn get_ip_pool_entry(ip_id: String): Array(String)? | ControlError {
-    st = self.prep("SELECT id, cluster_id, ip_address, kind, price_cents_mo, assigned_container_id, assigned_project_id, created_at FROM ip_pools WHERE id = ?1")?
+    st = self.prep("SELECT id, cluster_id, ip_address, kind, price_cents_mo, assigned_container_id, assigned_project_id, created_at, COALESCE(node_id, ''), COALESCE(managed, 1) FROM ip_pools WHERE id = ?1")?
     defer { _ = st.close() }
     bind_t(st, 1, ip_id)?
     if step_checked(st)? {
@@ -5340,7 +5604,9 @@ pub class ControlDb {
         st.col_int(4).to_s(),
         st.col_text(5),
         st.col_text(6),
-        st.col_int(7).to_s()
+        st.col_int(7).to_s(),
+        st.col_text(8),
+        st.col_int(9).to_s()
       ]
     }
     nil
@@ -5358,7 +5624,7 @@ pub class ControlDb {
     self.exec_sql("BEGIN IMMEDIATE;")?
     tx_ok = false
     defer { if !tx_ok { _ = self.exec_sql("ROLLBACK;") } }
-    st_chk = self.prep("SELECT kind, assigned_container_id, assigned_project_id, ip_address, cluster_id FROM ip_pools WHERE id = ?1")?
+    st_chk = self.prep("SELECT kind, assigned_container_id, assigned_project_id, ip_address, cluster_id, COALESCE(managed, 1) FROM ip_pools WHERE id = ?1")?
     defer { _ = st_chk.close() }
     bind_t(st_chk, 1, ip_id)?
     if !step_checked(st_chk)? { return nil }
@@ -5367,6 +5633,10 @@ pub class ControlDb {
     cur_proj = st_chk.col_text(2)
     pub_ip = st_chk.col_text(3)
     cl_id = st_chk.col_text(4)
+    is_managed = st_chk.col_int(5) == 1
+    if !is_managed {
+      return ControlError.new_err("conflict: public IP is unmanaged — enable management before assigning")
+    }
     if cur_ctr.size > 0 && cur_proj != project_id {
       return ControlError.new_err("conflict: public IP is already assigned to another project")
     }
