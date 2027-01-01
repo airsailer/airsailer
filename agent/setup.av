@@ -120,59 +120,211 @@ pub fn render_sysctl_conf(is_10g: Bool): String {
   lines.join("\n")
 }
 
-// Global Nginx http-context tuning for transparent L7 proxying across arbitrary tenant apps.
-// Returns the set of uncommented top-level / http-level directive names already present
-// in /etc/nginx/nginx.conf so conf.d/00-airsailer-tuning.conf never emits a duplicate
-// directive (which Nginx rejects with `[emerg] "<dir>" directive is duplicate`).
-fn extract_nginx_directive_names(conf: String): Hash(String, Bool) {
-  seen = Hash(String, Bool).new()
-  for raw_line in conf.split("\n") {
-    line = raw_line.strip()
-    if line.size == 0 || line.starts_with("#") { continue }
-    clean = if h = line.index_of("#") { line.slice(0, h).strip() } else { line }
-    if clean.size == 0 { continue }
-    // First whitespace/tab-delimited token is the directive name.
-    tok = clean.replace("\t", " ").split(" ")[0].strip()
-    if tok.size > 0 && tok != "{" && tok != "}" {
-      seen[tok] = true
-    }
-  }
-  seen
+// Hardware-derived Nginx sizing parameters.
+pub struct NginxSizing {
+  pub worker_connections: Int
+  pub worker_rlimit_nofile: Int
+  pub ssl_session_cache_mb: Int
 }
 
-pub fn render_nginx_tuning_conf(existing_nginx_conf: String = ""): String {
-  present = extract_nginx_directive_names(existing_nginx_conf)
-  candidates: Array(Array(String)) = [
-    ["server_tokens", "server_tokens off;"],
-    ["tcp_nodelay", "tcp_nodelay on;"],
-    ["keepalive_timeout", "keepalive_timeout 30s;"],
-    ["keepalive_requests", "keepalive_requests 10000;"],
-    ["server_names_hash_bucket_size", "server_names_hash_bucket_size 128;"],
-    ["server_names_hash_max_size", "server_names_hash_max_size 4096;"],
-    ["client_body_buffer_size", "client_body_buffer_size 32k;"],
-    ["client_header_buffer_size", "client_header_buffer_size 1k;"],
-    ["large_client_header_buffers", "large_client_header_buffers 4 16k;"],
-    ["proxy_socket_keepalive", "proxy_socket_keepalive on;"],
-    ["proxy_buffer_size", "proxy_buffer_size 16k;"],
-    ["proxy_buffers", "proxy_buffers 8 16k;"],
-    ["proxy_busy_buffers_size", "proxy_busy_buffers_size 32k;"],
-    ["ssl_protocols", "ssl_protocols TLSv1.2 TLSv1.3;"],
-    ["ssl_ecdh_curve", "ssl_ecdh_curve X25519:prime256v1:secp384r1;"],
-    ["ssl_ciphers", "ssl_ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305;"],
-    ["ssl_prefer_server_ciphers", "ssl_prefer_server_ciphers off;"],
-    ["ssl_session_timeout", "ssl_session_timeout 1d;"],
-    ["ssl_session_cache", "ssl_session_cache shared:SSL:50m;"],
-    ["ssl_session_tickets", "ssl_session_tickets off;"],
-    ["ssl_buffer_size", "ssl_buffer_size 4k;"]
-  ]
-  lines: Array(String) = [
-    "# Managed by Airsailer setup: transparent high-throughput L7 proxy defaults"
-  ]
-  for pair in candidates {
-    if !present.has(pair[0]) {
-      lines.push(pair[1])
+// Dynamically computes Nginx worker_connections, worker_rlimit_nofile, and ssl_session_cache
+// from the host's CPU cores and total RAM (budgeting ~0.5% of RAM for the idle connection table,
+// snapped to clean power-of-2 tiers). When `override_connections > 0`, pins worker_connections
+// directly (clamped to [1024, 524288]) while still deriving safe FD and TLS cache limits.
+pub fn compute_nginx_sizing(cores: Int, ram_mb: Int, override_connections: Int = 0): NginxSizing {
+  safe_cores = if cores > 0 { cores } else { 1 }
+  safe_ram = if ram_mb > 0 { ram_mb } else { 2048 }
+  wc = if override_connections > 0 {
+    if override_connections < 1024 {
+      1024
+    } else if override_connections > 524288 {
+      524288
+    } else {
+      override_connections
+    }
+  } else {
+    budget_raw = safe_ram / 200
+    budget_mb = if budget_raw < 8 { 8 } else if budget_raw > 2048 { 2048 } else { budget_raw }
+    raw_conns = (budget_mb * 1048576) / (safe_cores * 600)
+    tiers: Array(Int) = [4096, 8192, 16384, 32768, 65536, 131072, 262144]
+    picked = 4096
+    for tier in tiers {
+      if tier <= raw_conns { picked = tier }
+    }
+    picked
+  }
+  nofile_raw = wc * 4
+  nofile = if nofile_raw > 1048576 {
+    1048576
+  } else if nofile_raw < 16384 {
+    16384
+  } else {
+    nofile_raw
+  }
+  ssl_mb = if safe_ram >= 131072 {
+    200
+  } else if safe_ram >= 65536 {
+    100
+  } else if safe_ram >= 16384 {
+    50
+  } else {
+    20
+  }
+  NginxSizing {
+    worker_connections: wc,
+    worker_rlimit_nofile: nofile,
+    ssl_session_cache_mb: ssl_mb
+  }
+}
+
+fn is_safe_nginx_dir(p: String): Bool {
+  if p.size == 0 || !p.starts_with("/") || p.contains("..") { return false }
+  for b in p.bytes {
+    if b <= 32 || b == 34 || b == 35 || b == 39 || b == 59 || b == 123 || b == 125 || b == 127 {
+      return false
     }
   }
+  true
+}
+
+fn detect_host_cores: Int {
+  raw = switch fs.read("/proc/cpuinfo") {
+    case s: String { s }
+    else { return 2 }
+  }
+  n = 0
+  for line in raw.split("\n") {
+    if line.starts_with("processor") { n = n + 1 }
+  }
+  if n > 0 { n } else { 2 }
+}
+
+fn detect_host_ram_mb: Int {
+  raw = switch fs.read("/proc/meminfo") {
+    case s: String { s }
+    else { return 4096 }
+  }
+  for line in raw.split("\n") {
+    if line.starts_with("MemTotal:") {
+      rest = line.slice(9, line.size).strip()
+      tok = rest.split(" ")[0].strip()
+      kb = tok.to_i() ?? 0
+      if kb > 0 { return kb / 1024 }
+    }
+  }
+  4096
+}
+
+fn detect_nginx_user: String {
+  raw = switch fs.read("/etc/passwd") {
+    case s: String { s }
+    else { return "www-data" }
+  }
+  has_www = false
+  has_nginx = false
+  for line in raw.split("\n") {
+    if line.starts_with("www-data:") { has_www = true }
+    if line.starts_with("nginx:") { has_nginx = true }
+  }
+  if has_www { "www-data" } else if has_nginx { "nginx" } else { "www-data" }
+}
+
+fn detect_nginx_stream_support: Bool {
+  switch fs.list("/etc/nginx/modules-enabled") {
+    case entries: Array(String) {
+      for e in entries {
+        if e.contains("stream") && e.ends_with(".conf") { return true }
+      }
+    }
+    else { }
+  }
+  false
+}
+
+// Renders a complete, Airsailer-owned `/etc/nginx/nginx.conf` tuned for clean,
+// transparent L7/L4 proxying with hardware-derived connection/FD/TLS cache sizing.
+pub fn render_nginx_main_conf(
+  sizing: NginxSizing,
+  nginx_user: String = "www-data",
+  nginx_http_dir: String = "/etc/nginx/sites-enabled",
+  nginx_stream_dir: String = "/etc/nginx/stream.d",
+  stream_enabled: Bool = false
+): String {
+  user = if nginx_user == "nginx" || nginx_user == "www-data" { nginx_user } else { "www-data" }
+  http_dir = if is_safe_nginx_dir(nginx_http_dir) { nginx_http_dir } else { "/etc/nginx/sites-enabled" }
+  stream_dir = if is_safe_nginx_dir(nginx_stream_dir) { nginx_stream_dir } else { "/etc/nginx/stream.d" }
+  lines: Array(String) = [
+    "# Managed by Airsailer setup: transparent high-throughput L7 proxy configuration",
+    "user ${user};",
+    "worker_processes auto;",
+    "worker_cpu_affinity auto;",
+    "pid /run/nginx.pid;",
+    "error_log /var/log/nginx/error.log error;",
+    "include /etc/nginx/modules-enabled/*.conf;",
+    "",
+    "worker_rlimit_nofile ${sizing.worker_rlimit_nofile};",
+    "",
+    "events {",
+    "  worker_connections ${sizing.worker_connections};",
+    "  use epoll;",
+    "  multi_accept on;",
+    "}",
+    ""
+  ]
+  if stream_enabled {
+    lines.push("stream {")
+    lines.push("  include ${stream_dir}/*.conf;")
+    lines.push("}")
+    lines.push("")
+  }
+  lines.push("http {")
+  lines.push("  sendfile on;")
+  lines.push("  tcp_nopush on;")
+  lines.push("  tcp_nodelay on;")
+  lines.push("  server_tokens off;")
+  lines.push("  types_hash_max_size 2048;")
+  lines.push("  server_names_hash_bucket_size 128;")
+  lines.push("  server_names_hash_max_size 4096;")
+  lines.push("")
+  lines.push("  include /etc/nginx/mime.types;")
+  lines.push("  default_type application/octet-stream;")
+  lines.push("")
+  lines.push("  access_log off;")
+  lines.push("  gzip off;")
+  lines.push("")
+  lines.push("  keepalive_timeout 30s;")
+  lines.push("  keepalive_requests 10000;")
+  lines.push("")
+  lines.push("  client_body_buffer_size 32k;")
+  lines.push("  client_header_buffer_size 1k;")
+  lines.push("  large_client_header_buffers 4 16k;")
+  lines.push("  client_max_body_size 512m;")
+  lines.push("")
+  lines.push("  proxy_buffering off;")
+  lines.push("  proxy_request_buffering off;")
+  lines.push("  proxy_http_version 1.1;")
+  lines.push("  proxy_socket_keepalive on;")
+  lines.push("  proxy_buffer_size 16k;")
+  lines.push("  proxy_buffers 8 16k;")
+  lines.push("  proxy_busy_buffers_size 32k;")
+  lines.push("  proxy_connect_timeout 10s;")
+  lines.push("  proxy_send_timeout 3600s;")
+  lines.push("  proxy_read_timeout 3600s;")
+  lines.push("")
+  lines.push("  ssl_protocols TLSv1.2 TLSv1.3;")
+  lines.push("  ssl_ecdh_curve X25519:prime256v1:secp384r1;")
+  lines.push("  ssl_ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305;")
+  lines.push("  ssl_prefer_server_ciphers off;")
+  lines.push("  ssl_session_timeout 1d;")
+  lines.push("  ssl_session_cache shared:SSL:${sizing.ssl_session_cache_mb}m;")
+  lines.push("  ssl_session_tickets off;")
+  lines.push("  ssl_buffer_size 4k;")
+  lines.push("")
+  lines.push("  include /etc/nginx/conf.d/*.conf;")
+  if http_dir != "/etc/nginx/conf.d" {
+    lines.push("  include ${http_dir}/*;")
+  }
+  lines.push("}")
   lines.push("")
   lines.join("\n")
 }
@@ -205,6 +357,7 @@ pub fn render_agent_config_json(cfg: AgentConfig): String {
   b.set("reserved_ram_mb", cfg.reserved_ram_mb)
   b.set("nginx_http_dir", cfg.nginx_http_dir)
   b.set("nginx_stream_dir", cfg.nginx_stream_dir)
+  b.set("nginx_worker_connections", cfg.nginx_worker_connections)
   b.set("certs_dir", cfg.certs_dir)
   b.set("acme_webroot", cfg.acme_webroot)
   _ = b.key("peer_routes").arr()
@@ -503,6 +656,7 @@ pub fn write_agent_config_file(path: String, cfg: AgentConfig, force: Bool = fal
       reserved_ram_mb: cfg.reserved_ram_mb,
       nginx_http_dir: cfg.nginx_http_dir,
       nginx_stream_dir: cfg.nginx_stream_dir,
+      nginx_worker_connections: cfg.nginx_worker_connections,
       certs_dir: cfg.certs_dir,
       acme_webroot: cfg.acme_webroot,
       tls_cert_path: cfg.tls_cert_path,
@@ -708,29 +862,77 @@ pub class SetupRunner {
     }
   }
 
-  pub fn step_nginx_tuning(path: String = "/etc/nginx/conf.d/00-airsailer-tuning.conf"): StepReport {
-    if !fs.is_dir("/etc/nginx/conf.d") {
-      return StepReport { name: "nginx_tuning", status: StepStatus.skipped, detail: "/etc/nginx/conf.d not present" }
+  pub fn step_nginx_config(
+    path: String = "/etc/nginx/nginx.conf",
+    legacy_tuning_path: String = "/etc/nginx/conf.d/00-airsailer-tuning.conf"
+  ): StepReport {
+    if !fs.is_dir("/etc/nginx") && path == "/etc/nginx/nginx.conf" {
+      return StepReport { name: "nginx_config", status: StepStatus.skipped, detail: "/etc/nginx not present" }
     }
-    main_conf = switch fs.read("/etc/nginx/nginx.conf") {
-      case s: String { s }
-      else { "" }
-    }
-    want = render_nginx_tuning_conf(main_conf)
+    cores = detect_host_cores()
+    ram_mb = detect_host_ram_mb()
+    sizing = compute_nginx_sizing(cores, ram_mb, self.config.nginx_worker_connections)
+    nginx_user = detect_nginx_user()
+    stream_ok = detect_nginx_stream_support()
+    want = render_nginx_main_conf(
+      sizing,
+      nginx_user,
+      self.config.nginx_http_dir,
+      self.config.nginx_stream_dir,
+      stream_ok
+    )
     cur = switch fs.read(path) {
       case s: String { s }
       else { "" }
     }
-    if cur == want {
-      return StepReport { name: "nginx_tuning", status: StepStatus.already_ok, detail: "${path} already matches desired Nginx tuning" }
+    legacy_prev = switch fs.read(legacy_tuning_path) {
+      case s: String { s }
+      else { "" }
+    }
+    if cur == want && legacy_prev.size == 0 {
+      return StepReport {
+        name: "nginx_config",
+        status: StepStatus.already_ok,
+        detail: "${path} already matches desired Nginx proxy config (worker_connections=${sizing.worker_connections}, nofile=${sizing.worker_rlimit_nofile}, ssl_cache=${sizing.ssl_session_cache_mb}m)"
+      }
+    }
+    // Preserve one-time backup of stock distro nginx.conf before first Airsailer overwrite.
+    backup_path = "${path}.airsailer-orig"
+    if cur.size > 0 && !cur.starts_with("# Managed by Airsailer") && !fs.exists(backup_path) {
+      _ = atomic_write_file(backup_path, cur, 420)
+    }
+    // Remove legacy conf.d tuning drop-in so no duplicate directives exist in http {}.
+    if legacy_prev.size > 0 {
+      _ = fs.delete(legacy_tuning_path)
     }
     switch atomic_write_file(path, want, 420) {
       case err: SailError {
-        return StepReport { name: "nginx_tuning", status: StepStatus.failed, detail: err.message() }
+        if legacy_prev.size > 0 { _ = atomic_write_file(legacy_tuning_path, legacy_prev, 420) }
+        return StepReport { name: "nginx_config", status: StepStatus.failed, detail: err.message() }
       }
       else { }
     }
-    StepReport { name: "nginx_tuning", status: StepStatus.applied, detail: "wrote ${path}" }
+    // Validate with `nginx -t` and atomically roll back if validation fails.
+    chk = switch self.runner.run("nginx", ["-t"]) {
+      case out: process.Output { out }
+      case err: SailError {
+        if cur.size > 0 { _ = atomic_write_file(path, cur, 420) }
+        if legacy_prev.size > 0 { _ = atomic_write_file(legacy_tuning_path, legacy_prev, 420) }
+        return StepReport { name: "nginx_config", status: StepStatus.failed, detail: "nginx -t execution error: ${err.message()}" }
+      }
+    }
+    if chk.status != 0 {
+      if cur.size > 0 { _ = atomic_write_file(path, cur, 420) }
+      if legacy_prev.size > 0 { _ = atomic_write_file(legacy_tuning_path, legacy_prev, 420) }
+      return StepReport { name: "nginx_config", status: StepStatus.failed, detail: "nginx -t failed (rolled back): ${chk.stderr.strip()}" }
+    }
+    // Best-effort reload (Nginx may not be started yet during initial host bootstrap).
+    _ = self.runner.run("systemctl", ["reload", "nginx"])
+    StepReport {
+      name: "nginx_config",
+      status: StepStatus.applied,
+      detail: "wrote ${path} (worker_connections=${sizing.worker_connections}, nofile=${sizing.worker_rlimit_nofile}, ssl_cache=${sizing.ssl_session_cache_mb}m)"
+    }
   }
 
   pub fn step_hdd_thinpool(create_size_gb: Int = 0): StepReport {
@@ -775,7 +977,7 @@ pub class SetupRunner {
       self.step_lvm_thinpool(thinpool_gb),
       self.step_hdd_thinpool(0),
       self.step_network(),
-      self.step_nginx_tuning()
+      self.step_nginx_config()
     ]
   }
 }

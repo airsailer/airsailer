@@ -19,7 +19,7 @@ import agent.server {
   parse_veth_route_dev,
   strip_ip_cidr
 }
-import agent.setup { DetectedDisks, SetupRunner, StepStatus, parse_lsblk_disks, render_nginx_tuning_conf }
+import agent.setup { DetectedDisks, NginxSizing, SetupRunner, StepStatus, compute_nginx_sizing, parse_lsblk_disks, render_nginx_main_conf }
 import sail_containers {
   Client,
   ClientConfig,
@@ -710,14 +710,78 @@ fn main {
     t.check_eq(parse_veth_route_dev("10.100.1.2 dev lo scope link \n"), "", "parse_veth_route_dev ignores non-veth interfaces")
     t.check_eq(parse_veth_route_dev("10.100.1.2 dev eno1 scope link \n"), "", "parse_veth_route_dev never touches physical eno1")
 
-    stock_nginx = "http {\n\tserver_tokens off;\n\tssl_protocols TLSv1.2 TLSv1.3;\n\tssl_prefer_server_ciphers off;\n\tgzip on;\n}\n"
-    tuned = render_nginx_tuning_conf(stock_nginx)
-    t.check(!tuned.contains("gzip "), "render_nginx_tuning_conf never emits duplicate http-level gzip directive")
-    t.check(!tuned.contains("server_tokens "), "render_nginx_tuning_conf skips server_tokens when already in nginx.conf")
-    t.check(!tuned.contains("ssl_protocols "), "render_nginx_tuning_conf skips ssl_protocols when already in nginx.conf")
-    t.check(!tuned.contains("ssl_prefer_server_ciphers "), "render_nginx_tuning_conf skips ssl_prefer_server_ciphers when already in nginx.conf")
-    t.check(tuned.contains("proxy_socket_keepalive on;"), "render_nginx_tuning_conf keeps non-duplicate tuning directives")
-    t.check(tuned.contains("proxy_buffers 8 16k;") && tuned.contains("proxy_busy_buffers_size 32k;"), "render_nginx_tuning_conf pairs proxy_buffer_size with valid proxy_buffers and proxy_busy_buffers_size")
+    // Dynamic hardware-derived Nginx sizing formula across hardware classes
+    sz_ci = compute_nginx_sizing(2, 4096)
+    t.check_eq(sz_ci.worker_connections, 16384, "2c/4G CI VM selects 16384 worker_connections")
+    t.check_eq(sz_ci.worker_rlimit_nofile, 65536, "2c/4G CI VM sets 65536 nofile")
+    t.check_eq(sz_ci.ssl_session_cache_mb, 20, "2c/4G CI VM sets 20m TLS cache")
+
+    sz_mid = compute_nginx_sizing(16, 65536)
+    t.check_eq(sz_mid.worker_connections, 32768, "16c/64G dedicated selects 32768 worker_connections")
+    t.check_eq(sz_mid.worker_rlimit_nofile, 131072, "16c/64G dedicated sets 131072 nofile")
+    t.check_eq(sz_mid.ssl_session_cache_mb, 100, "16c/64G dedicated sets 100m TLS cache")
+
+    sz_big = compute_nginx_sizing(32, 262144)
+    t.check_eq(sz_big.worker_connections, 65536, "32c/256G dedicated selects 65536 worker_connections (2.1M total)")
+    t.check_eq(sz_big.worker_rlimit_nofile, 262144, "32c/256G dedicated sets 262144 nofile")
+    t.check_eq(sz_big.ssl_session_cache_mb, 200, "32c/256G dedicated sets 200m TLS cache")
+
+    sz_ov = compute_nginx_sizing(8, 32768, 524288)
+    t.check_eq(sz_ov.worker_connections, 524288, "explicit override pins worker_connections")
+    t.check_eq(sz_ov.worker_rlimit_nofile, 1048576, "explicit override clamps nofile to Linux fs.nr_open ceiling 1048576")
+
+    main_conf = render_nginx_main_conf(sz_mid, "www-data", "/etc/nginx/sites-enabled", "/etc/nginx/stream.d", true)
+    t.check(main_conf.contains("worker_rlimit_nofile 131072;"), "nginx.conf emits computed worker_rlimit_nofile")
+    t.check(main_conf.contains("worker_connections 32768;"), "nginx.conf emits computed worker_connections")
+    t.check(main_conf.contains("gzip off;"), "nginx.conf disables gzip for transparent proxying")
+    t.check(main_conf.contains("access_log off;"), "nginx.conf disables host-level access_log")
+    t.check(main_conf.contains("proxy_buffers 8 16k;") && main_conf.contains("proxy_busy_buffers_size 32k;"), "nginx.conf pairs proxy_buffer_size with valid proxy_buffers and proxy_busy_buffers_size")
+    t.check(main_conf.contains("include /etc/nginx/stream.d/*.conf;"), "nginx.conf includes stream.d when stream module is enabled")
+    t.check(main_conf.contains("ssl_session_cache shared:SSL:100m;"), "nginx.conf emits scaled TLS session cache")
+
+    no_stream_conf = render_nginx_main_conf(sz_ci, "nginx", "/etc/nginx/sites-enabled", "/etc/nginx/stream.d", false)
+    t.check(no_stream_conf.contains("user nginx;"), "nginx.conf respects detected nginx user")
+    t.check(!no_stream_conf.contains("stream {"), "nginx.conf omits stream block when stream module is unavailable")
+
+    // step_nginx_config: one-time backup, legacy tuning cleanup, and rollback on nginx -t failure
+    ng_dir = "${dir}/nginx"
+    _ = fs.make_dir(ng_dir)
+    ng_conf = "${ng_dir}/nginx.conf"
+    ng_legacy = "${ng_dir}/00-airsailer-tuning.conf"
+    _ = fs.write(ng_conf, "# stock distro nginx.conf\nhttp { gzip on; }\n")
+    _ = fs.write(ng_legacy, "# legacy tuning\n")
+    ng_ok_sr = SetupRunner.create(
+      AgentConfig.local_defaults("test-ng"),
+      "${dir}/sysctl-ng.conf",
+      CommandRunner.new((_cmd, _args) {
+        process.Output.new(0, "", "")
+      }),
+      unhealthy
+    )
+    rep_ok = ng_ok_sr.step_nginx_config(ng_conf, ng_legacy)
+    t.check_eq(rep_ok.status, StepStatus.applied, "step_nginx_config applies Airsailer-owned nginx.conf")
+    t.check(fs.exists("${ng_conf}.airsailer-orig"), "step_nginx_config creates one-time .airsailer-orig backup")
+    t.check(!fs.exists(ng_legacy), "step_nginx_config removes legacy 00-airsailer-tuning.conf")
+    rep_idem = ng_ok_sr.step_nginx_config(ng_conf, ng_legacy)
+    t.check_eq(rep_idem.status, StepStatus.already_ok, "step_nginx_config is idempotent on second run")
+
+    // Verify rollback when nginx -t fails
+    _ = fs.write(ng_conf, "# previous valid config\n")
+    ng_bad_sr = SetupRunner.create(
+      AgentConfig.local_defaults("test-ng-fail"),
+      "${dir}/sysctl-ng-fail.conf",
+      CommandRunner.new((cmd, _args) {
+        if cmd == "nginx" {
+          return process.Output.new(1, "", "nginx: configuration file test failed")
+        }
+        process.Output.new(0, "", "")
+      }),
+      unhealthy
+    )
+    rep_fail = ng_bad_sr.step_nginx_config(ng_conf, ng_legacy)
+    t.check_eq(rep_fail.status, StepStatus.failed, "step_nginx_config fails when nginx -t fails")
+    restored = fs.read(ng_conf) ?? ""
+    t.check_eq(restored, "# previous valid config\n", "step_nginx_config rolls back nginx.conf on nginx -t failure")
 
     _ = fs.remove_dir_all(dir)
     nil

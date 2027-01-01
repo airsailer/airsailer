@@ -39,6 +39,7 @@ pub struct AgentConfig {
   pub reserved_ram_mb: Int = 1024
   pub nginx_http_dir: String = "/etc/nginx/sites-enabled"
   pub nginx_stream_dir: String = "/etc/nginx/stream.d"
+  pub nginx_worker_connections: Int = 0
   pub certs_dir: String = "/etc/airsailer/certs"
   pub acme_webroot: String = "/var/lib/airsailer/acme-challenges"
   pub tls_cert_path: String = ""
@@ -156,6 +157,7 @@ pub fn load_agent_config(path: String): AgentConfig | String {
     reserved_ram_mb: doc.int("reserved_ram_mb") ?? 1024,
     nginx_http_dir: doc.str("nginx_http_dir") ?? "/etc/nginx/sites-enabled",
     nginx_stream_dir: doc.str("nginx_stream_dir") ?? "/etc/nginx/stream.d",
+    nginx_worker_connections: doc.int("nginx_worker_connections") ?? 0,
     certs_dir: doc.str("certs_dir") ?? "/etc/airsailer/certs",
     acme_webroot: doc.str("acme_webroot") ?? "/var/lib/airsailer/acme-challenges",
     tls_cert_path: doc.str("tls_cert_path") ?? "",

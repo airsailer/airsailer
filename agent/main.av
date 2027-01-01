@@ -32,7 +32,7 @@ fn print_usage {
   puts("airsailer-agent — Airsailer single-node LXC + Nginx agent")
   puts("")
   puts("Usage:")
-  puts("  airsailer-agent setup [--interactive] [--mode=local|production] [--10g] [--vg=vg] [--thinpool=airsailer] [--thinpool-gb=0] [--write-config=/etc/airsailer/agent.json] [--write-nginx-mtls=/etc/nginx/sites-enabled/airsailer-agent-mtls.conf]")
+  puts("  airsailer-agent setup [--interactive] [--mode=local|production] [--10g] [--vg=vg] [--thinpool=airsailer] [--thinpool-gb=0] [--nginx-connections=0] [--write-config=/etc/airsailer/agent.json] [--write-nginx-mtls=/etc/nginx/sites-enabled/airsailer-agent-mtls.conf]")
   puts("  airsailer-agent join  --control=https://HOST:9444 --token=TOKEN --ca-sha256=FP [--node-ip=IP] [--config=/etc/airsailer/agent.json]")
   puts("  airsailer-agent leave [--ifname=wg-airsailer] [--certs-dir=/etc/airsailer/certs]")
   puts("  airsailer-agent wg-keygen")
@@ -93,6 +93,7 @@ fn main {
     vg = "vg"
     thinpool = "airsailer"
     thinpool_gb = 0
+    nginx_conns = 0
     write_cfg = ""
     write_mtls = ""
     force_cfg = false
@@ -104,6 +105,7 @@ fn main {
       if a.starts_with("--vg=") { vg = a.slice(5, a.size) }
       if a.starts_with("--thinpool=") { thinpool = a.slice(11, a.size) }
       if a.starts_with("--thinpool-gb=") { thinpool_gb = a.slice(14, a.size).to_i() ?? 0 }
+      if a.starts_with("--nginx-connections=") { nginx_conns = a.slice(20, a.size).to_i() ?? 0 }
       if a.starts_with("--write-config=") { write_cfg = a.slice(15, a.size) }
       if a.starts_with("--write-nginx-mtls=") { write_mtls = a.slice(19, a.size) }
       if a == "--force-config" { force_cfg = true }
@@ -124,6 +126,7 @@ fn main {
       } else {
         AgentConfig.local_defaults("local-1")
       }
+      c.nginx_worker_connections = nginx_conns
       WizardPlan { config: c, is_10g: is_10g, thinpool_gb: thinpool_gb }
     }
 
