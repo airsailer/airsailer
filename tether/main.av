@@ -225,14 +225,16 @@ fn main {
       }
       body = req.body_text() ?? ""
       reply = req.reply()
-      _ = req_ch.send(TetherWireReq {
+      if !req_ch.try_send(TetherWireReq {
         method: req.method,
         raw_path: raw_path,
         path: path,
         body: body,
         bearer: bearer,
         reply: reply
-      })
+      }) {
+        return http.Response.json("{\"error\":\"tether queue full\"}", 503).header("Cache-Control", "no-store")
+      }
       http.Response.later()
     })
     srv.serve()

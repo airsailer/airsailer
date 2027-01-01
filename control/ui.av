@@ -138,9 +138,6 @@ pub fn lookup_ui_asset(path: String): UiAsset? {
   if path == "/_alumna/runtime.js" {
     return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=3600", body: asset_alumna_runtime_js, gzip_body: asset_alumna_runtime_js_gz }
   }
-  if path == "/_alumna/spa.html" {
-    return UiAsset { content_type: "text/html; charset=utf-8", cache_control: "public, max-age=3600", body: asset_alumna_spa_html, gzip_body: "".bytes }
-  }
   if path == "/_alumna/ssg-data.js" {
     return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=3600", body: asset_alumna_ssg_data_js, gzip_body: "".bytes }
   }
@@ -309,12 +306,6 @@ pub fn lookup_ui_asset(path: String): UiAsset? {
   if path == "/css/alumna.css" {
     return UiAsset { content_type: "text/css; charset=utf-8", cache_control: "public, max-age=3600", body: asset_css_alumna_css, gzip_body: asset_css_alumna_css_gz }
   }
-  if path == "/index.html" {
-    return UiAsset { content_type: "text/html; charset=utf-8", cache_control: "no-store", body: asset_index_html, gzip_body: "".bytes }
-  }
-  if path == "/login/index.html" {
-    return UiAsset { content_type: "text/html; charset=utf-8", cache_control: "no-store", body: asset_login_index_html, gzip_body: "".bytes }
-  }
   if path == "/middlewares/admin.js" {
     return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=3600", body: asset_middlewares_admin_js, gzip_body: "".bytes }
   }
@@ -323,9 +314,6 @@ pub fn lookup_ui_asset(path: String): UiAsset? {
   }
   if path == "/middlewares/guest.js" {
     return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=3600", body: asset_middlewares_guest_js, gzip_body: asset_middlewares_guest_js_gz }
-  }
-  if path == "/totp/index.html" {
-    return UiAsset { content_type: "text/html; charset=utf-8", cache_control: "no-store", body: asset_totp_index_html, gzip_body: "".bytes }
   }
   nil
 }

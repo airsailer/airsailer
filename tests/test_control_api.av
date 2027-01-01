@@ -89,6 +89,9 @@ fn main {
     t.check_eq(api.handle(make_req("GET", "/components/store.css")).status, 200, "store.css 200 avoids serial 404 probe")
     t.check(ui_html.contains("<link rel=\"modulepreload\" href=\"/components/Sidebar.js\">"), "SPA shell preloads Sidebar.js")
     t.check_eq(api.handle(make_req("GET", "/servers")).status, 200, "deep-linked SPA route /servers returns 200")
+    t.check_eq(api.handle(make_req("GET", "/_alumna/spa.html")).status, 404, "raw /_alumna/spa.html is not exposed without CSP")
+    t.check(api.handle(make_req("GET", "/login/index.html")).status != 200, "raw /login/index.html is not exposed without CSP")
+    t.check(api.handle(make_req("GET", "/totp/index.html")).status != 200, "raw /totp/index.html is not exposed without CSP")
     gz_r = api.handle(http.Request.build("GET", "/css/alumna-shadcn.css", [
       http.Header { name: "Accept-Encoding", value: "gzip, deflate" }
     ]))

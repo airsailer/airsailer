@@ -205,6 +205,10 @@ def main():
         "pub fn lookup_ui_asset(path: String): UiAsset? {",
     ]
     for ident, url, _emb, mime, cc, gz_ident, _gz_emb in assets:
+        # Never expose raw .html shells via lookup_ui_asset(); HTML must only be served
+        # through render_dashboard_html() / render_login_html() with strict CSP & X-Frame-Options.
+        if url.endswith(".html"):
+            continue
         gz_expr = gz_ident if gz_ident else '"".bytes'
         lines.append(f'  if path == "{url}" {{')
         lines.append(f'    return UiAsset {{ content_type: "{mime}", cache_control: "{cc}", body: {ident}, gzip_body: {gz_expr} }}')

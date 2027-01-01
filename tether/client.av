@@ -254,7 +254,7 @@ pub fn execute_tether_enroll_live(
 // Returns true for immutable/static embedded UI assets safe to cache in browser & tether memory.
 // Rejects query strings to keep the in-memory cache strictly bounded to canonical asset paths.
 pub fn is_cacheable_tether_asset(method: String, path: String): Bool {
-  if method != "GET" || path.contains("?") { return false }
+  if method != "GET" || path.contains("?") || path.ends_with(".html") { return false }
   path.starts_with("/_alumna/") || path.starts_with("/components/") || path.starts_with("/css/") || path.starts_with("/middlewares/")
 }
 

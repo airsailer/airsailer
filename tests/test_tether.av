@@ -408,6 +408,7 @@ fn test_tether_enrollment_and_live_mtls_ui {
 
   assert_true(is_cacheable_tether_asset("GET", "/components/Sidebar.js"), "canonical /components/ asset is cacheable")
   assert_true(is_cacheable_tether_asset("GET", "/middlewares/auth.js"), "canonical /middlewares/ asset is cacheable")
+  assert_true(!is_cacheable_tether_asset("GET", "/_alumna/spa.html"), "HTML files are never cached in tether asset cache")
   assert_true(!is_cacheable_tether_asset("GET", "/components/Sidebar.js?bust=1"), "query-string asset path is rejected from tether cache")
   assert_true(!is_cacheable_tether_asset("POST", "/components/App.js"), "non-GET asset path is not cacheable")
   assert_true(tether_request_timeout_ms("POST", "/api/v1/services") == 300000, "mutating API call gets 300s tether timeout")
