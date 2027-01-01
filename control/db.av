@@ -5571,26 +5571,45 @@ pub class ControlDb {
     _ = step_checked(st)?
   }
 
-  pub fn update_ip_pool_entry(ip_id: String, managed: Bool, kind: String, price_cents_mo: Int, node_id: String): Bool | ControlError {
-    st_chk = self.prep("SELECT assigned_container_id, kind, price_cents_mo, COALESCE(node_id, '') FROM ip_pools WHERE id = ?1")?
+  pub fn update_ip_pool_entry(
+    ip_id: String,
+    managed: Bool,
+    kind: String,
+    price_cents_mo: Int,
+    node_id: String,
+    cluster_id: String = ""
+  ): Bool | ControlError {
+    self.exec_sql("BEGIN IMMEDIATE;")?
+    tx_ok = false
+    defer { if !tx_ok { _ = self.exec_sql("ROLLBACK;") } }
+    st_chk = self.prep("SELECT assigned_container_id, kind, price_cents_mo, COALESCE(node_id, ''), cluster_id FROM ip_pools WHERE id = ?1")?
     defer { _ = st_chk.close() }
     bind_t(st_chk, 1, ip_id)?
     if !step_checked(st_chk)? { return false }
     cur_ctr = st_chk.col_text(0)
+    cur_node = st_chk.col_text(3)
+    req_node = node_id.strip()
     if !managed && cur_ctr.size > 0 {
       return ControlError.new_err("conflict: cannot turn off management while public IP is assigned to a cloud server")
     }
+    if req_node.size > 0 && req_node != cur_node && cur_ctr.size > 0 {
+      return ControlError.new_err("conflict: cannot move public IP to another node while assigned to a cloud server")
+    }
     eff_kind = if kind.strip().size > 0 { kind.strip().to_lower() } else { st_chk.col_text(1) }
     eff_price = if price_cents_mo >= 0 { price_cents_mo } else { st_chk.col_int(2) }
-    eff_node = if node_id.strip().size > 0 { node_id.strip() } else { st_chk.col_text(3) }
-    st = self.prep("UPDATE ip_pools SET managed = ?1, kind = ?2, price_cents_mo = ?3, node_id = ?4 WHERE id = ?5")?
+    eff_node = if req_node.size > 0 { req_node } else { cur_node }
+    eff_cluster = if cluster_id.strip().size > 0 { cluster_id.strip() } else { st_chk.col_text(4) }
+    st = self.prep("UPDATE ip_pools SET managed = ?1, kind = ?2, price_cents_mo = ?3, node_id = ?4, cluster_id = ?5 WHERE id = ?6")?
     defer { _ = st.close() }
     bind_i(st, 1, if managed { 1 } else { 0 })?
     bind_t(st, 2, eff_kind)?
     bind_i(st, 3, eff_price)?
     bind_t(st, 4, eff_node)?
-    bind_t(st, 5, ip_id)?
+    bind_t(st, 5, eff_cluster)?
+    bind_t(st, 6, ip_id)?
     _ = step_checked(st)?
+    self.commit_or_rollback()?
+    tx_ok = true
     true
   }
 

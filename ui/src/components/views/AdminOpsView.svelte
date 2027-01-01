@@ -60,16 +60,18 @@
   async function loadExtras() {
     try {
       const [bs, ips, roles] = await Promise.all([
-        api('GET', '/api/v1/admin/backup-service'),
-        api('GET', '/api/v1/admin/ips'),
-        api('GET', '/api/v1/admin/staff-roles')
+        api('GET', '/api/v1/admin/backup-service').catch(() => null),
+        api('GET', '/api/v1/admin/ips').catch(() => []),
+        api('GET', '/api/v1/admin/staff-roles').catch(() => [])
       ]);
-      bkpEnabled = Boolean(bs.backup_enabled);
-      bkpEndpoint = bs.s3_endpoint || '';
-      bkpBucket = bs.s3_bucket || 'airsailer-backups';
-      bkpRegion = bs.s3_region || 'garage';
-      bkpAccess = bs.s3_access_key || '';
-      bkpPriceGb = bs.price_gb_cents_mo || 0;
+      if (bs) {
+        bkpEnabled = Boolean(bs.backup_enabled);
+        bkpEndpoint = bs.s3_endpoint || '';
+        bkpBucket = bs.s3_bucket || 'airsailer-backups';
+        bkpRegion = bs.s3_region || 'garage';
+        bkpAccess = bs.s3_access_key || '';
+        bkpPriceGb = bs.price_gb_cents_mo || 0;
+      }
       ipPools = ips || [];
       staffRoles = roles || [];
       bkpLoaded = true;

@@ -5186,14 +5186,20 @@ pub class ControlApi {
     }
     price = doc.int("price_cents_mo") ?? -1
     node_id = (doc.str("node_id") ?? "").strip()
+    new_cid = ""
     if node_id.size > 0 {
       switch cdb.get_node(node_id) {
         case nil { return err_resp(404, "node '${node_id}' not found") }
         case err: ControlError { return err_resp(500, err.message()) }
         else { }
       }
+      nmeta = switch cdb.get_node_cluster_and_cordon(node_id) {
+        case xs: Array(String) { xs }
+        case err: ControlError { return err_resp(500, err.message()) }
+      }
+      if nmeta.size > 0 && nmeta[0].size > 0 { new_cid = nmeta[0] }
     }
-    ok = switch cdb.update_ip_pool_entry(ip_id, managed, kind, price, node_id) {
+    ok = switch cdb.update_ip_pool_entry(ip_id, managed, kind, price, node_id, new_cid) {
       case b: Bool { b }
       case err: ControlError {
         msg = err.message()
