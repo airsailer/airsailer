@@ -717,6 +717,7 @@ fn main {
     t.check(!tuned.contains("ssl_protocols "), "render_nginx_tuning_conf skips ssl_protocols when already in nginx.conf")
     t.check(!tuned.contains("ssl_prefer_server_ciphers "), "render_nginx_tuning_conf skips ssl_prefer_server_ciphers when already in nginx.conf")
     t.check(tuned.contains("proxy_socket_keepalive on;"), "render_nginx_tuning_conf keeps non-duplicate tuning directives")
+    t.check(tuned.contains("proxy_buffers 8 16k;") && tuned.contains("proxy_busy_buffers_size 32k;"), "render_nginx_tuning_conf pairs proxy_buffer_size with valid proxy_buffers and proxy_busy_buffers_size")
 
     _ = fs.remove_dir_all(dir)
     nil
