@@ -93,7 +93,7 @@ export default function Dialog($$anchor, $$props) {
 	$.bind_this(dialog, ($$value) => $.set(dlg, $$value), () => $.get(dlg));
 
 	$.template_effect(() => {
-		$.set_style(dialog, `max-width: ${maxWidth() ?? ''}; max-height: 90vh; overflow-y: auto`);
+		$.set_style(dialog, `width: min(calc(100vw - 2rem), ${maxWidth() ?? ''}); max-width: calc(100vw - 2rem); max-height: 90dvh; overflow-y: auto`);
 		$.set_attribute(dialog, 'aria-label', title());
 	});
 

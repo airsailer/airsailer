@@ -242,6 +242,54 @@ export default {
 				"admin"
 			]
 		},
+		"/admin/ips": {
+			"areas": {
+				"sidebar": "Sidebar",
+				"content": "views/AdminOpsView"
+			},
+			"redirect": null,
+			"layout": "dash",
+			"middleware": [
+				"auth",
+				"admin"
+			]
+		},
+		"/admin/backups": {
+			"areas": {
+				"sidebar": "Sidebar",
+				"content": "views/AdminOpsView"
+			},
+			"redirect": null,
+			"layout": "dash",
+			"middleware": [
+				"auth",
+				"admin"
+			]
+		},
+		"/admin/email": {
+			"areas": {
+				"sidebar": "Sidebar",
+				"content": "views/AdminOpsView"
+			},
+			"redirect": null,
+			"layout": "dash",
+			"middleware": [
+				"auth",
+				"admin"
+			]
+		},
+		"/admin/support": {
+			"areas": {
+				"sidebar": "Sidebar",
+				"content": "views/AdminOpsView"
+			},
+			"redirect": null,
+			"layout": "dash",
+			"middleware": [
+				"auth",
+				"admin"
+			]
+		},
 		"/admin/tether": {
 			"areas": {
 				"sidebar": "Sidebar",
@@ -258,6 +306,18 @@ export default {
 			"areas": {
 				"sidebar": "Sidebar",
 				"content": "views/UsersView"
+			},
+			"redirect": null,
+			"layout": "dash",
+			"middleware": [
+				"auth",
+				"admin"
+			]
+		},
+		"/admin/roles": {
+			"areas": {
+				"sidebar": "Sidebar",
+				"content": "views/RolesView"
 			},
 			"redirect": null,
 			"layout": "dash",
@@ -451,6 +511,38 @@ export default {
 			"Sidebar",
 			"views/AdminOpsView"
 		],
+		"/admin/ips": [
+			"store",
+			"ui/Place",
+			"ui/Dialog",
+			"layouts/Dash",
+			"Sidebar",
+			"views/AdminOpsView"
+		],
+		"/admin/backups": [
+			"store",
+			"ui/Place",
+			"ui/Dialog",
+			"layouts/Dash",
+			"Sidebar",
+			"views/AdminOpsView"
+		],
+		"/admin/email": [
+			"store",
+			"ui/Place",
+			"ui/Dialog",
+			"layouts/Dash",
+			"Sidebar",
+			"views/AdminOpsView"
+		],
+		"/admin/support": [
+			"store",
+			"ui/Place",
+			"ui/Dialog",
+			"layouts/Dash",
+			"Sidebar",
+			"views/AdminOpsView"
+		],
 		"/admin/tether": [
 			"store",
 			"ui/Place",
@@ -466,6 +558,14 @@ export default {
 			"layouts/Dash",
 			"Sidebar",
 			"views/UsersView"
+		],
+		"/admin/roles": [
+			"store",
+			"ui/Place",
+			"ui/Dialog",
+			"layouts/Dash",
+			"Sidebar",
+			"views/RolesView"
 		],
 		"/admin/audit": [
 			"store",

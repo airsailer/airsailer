@@ -18,7 +18,7 @@ var root_10 = $.from_html(`<div class="stack" style="--stack-gap: 0.25rem"><span
 var root_11 = $.from_html(`<tr><td class="as-mono"> </td><td><span class="badge badge-outline"> </span></td><td> </td><td class="as-mono"> </td></tr>`);
 var root_12 = $.from_html(`<div class="table-wrap"><table class="table"><thead><tr><th>Container</th><th>Role</th><th>Node</th><th>IP:Port</th></tr></thead><tbody></tbody></table></div>`);
 var root_13 = $.from_html(`<div class="stack" style="--stack-gap: 0.75rem"><!> <!> <div class="dialog-footer"><button class="button" type="button">Close</button></div></div>`);
-var root_14 = $.from_html(`<header class="as-page-header"><div><h1 class="as-page-title"> </h1> <p class="as-page-desc">Declarative single-node and clustered managed services compiled from curated recipes.</p></div> <div><button class="button button-sm" type="button">+ Deploy Service</button></div></header> <div class="card"><div class="card-header"><div class="card-title"> </div></div> <div class="card-content"><div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th>Recipe</th><th>Topology</th><th>Status</th><th>Endpoints</th><th>Actions</th></tr></thead><tbody></tbody></table></div></div></div> <!> <!> <!> <!> <!>`, 1);
+var root_14 = $.from_html(`<header class="as-page-header"><div><h1 class="as-page-title"> </h1></div> <div><button class="button button-sm" type="button">+ Deploy Service</button></div></header> <div class="card"><div class="card-header"><div class="card-title"> </div></div> <div class="card-content"><div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th>Recipe</th><th>Topology</th><th>Status</th><th>Endpoints</th><th>Actions</th></tr></thead><tbody></tbody></table></div></div></div> <!> <!> <!> <!> <!>`, 1);
 
 export default function ServicesView($$anchor, $$props) {
 	$.push($$props, true);
@@ -186,7 +186,6 @@ export default function ServicesView($$anchor, $$props) {
 	var text = $.child(h1, true);
 
 	$.reset(h1);
-	$.next(2);
 	$.reset(div);
 
 	var div_1 = $.sibling(div, 2);

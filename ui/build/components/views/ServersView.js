@@ -20,7 +20,7 @@ var root = $.from_html(`<span> </span> <button class="button button-ghost button
 var root_1 = $.from_html(`<button class="button button-outline button-sm" type="button">Restart</button> <button class="button button-outline button-sm" type="button">Stop</button>`, 1);
 var root_2 = $.from_html(`<button class="button button-outline button-sm" type="button">Start</button>`);
 var root_3 = $.from_html(`<tr><td style="font-weight: 500"> </td><td><span class="badge badge-outline as-mono"> </span></td><td> </td><td class="as-mono"> </td><td class="as-mono"><!></td><td><span> </span></td><td><div class="cluster" style="--cluster-gap: 0.25rem; flex-wrap: wrap"><!> <button class="button button-outline button-sm" type="button">Resize</button> <button class="button button-outline button-sm" type="button">Clone</button> <button class="button button-outline button-sm" type="button">Monitor</button> <button class="button button-outline button-sm" type="button">Stats</button> <button class="button button-destructive button-sm" type="button">Delete</button></div></td></tr>`);
-var root_4 = $.from_html(`<tr><td colspan="6" class="as-muted">No cloud servers in this project yet.</td></tr>`);
+var root_4 = $.from_html(`<tr><td colspan="7" class="as-muted">No cloud servers in this project yet.</td></tr>`);
 var root_5 = $.from_html(`<option> </option>`);
 var root_6 = $.from_html(`<div class="as-os-rel"> </div>`);
 var root_7 = $.from_html(`<button type="button"><!> <div><div class="as-os-name"> </div> <!></div></button>`);
@@ -36,7 +36,7 @@ var root_16 = $.from_html(`<form><div class="field-group"><div class="field"><la
 var root_17 = $.from_html(`<form><div class="field-group"><div class="field"><label class="label" for="cln_name">New Server Name</label><input class="input" id="cln_name" required=""/></div> <div class="dialog-footer"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit">Clone Server</button></div></div></form>`);
 var root_18 = $.from_html(`<form><div class="field-group"><label class="cluster" style="--cluster-gap: 0.5rem; cursor: pointer"><input type="checkbox" class="checkbox"/> <span>Enable Auto-Recovery Monitor</span></label> <div class="section" style="--gap: 0.75rem"><div class="col col-1-2"><div class="field"><label class="label" for="mn_port">Check Port</label><input class="input" id="mn_port" type="number" min="1" max="65535"/></div></div> <div class="col col-1-2"><div class="field"><label class="label" for="mn_path">HTTP Path</label><input class="input as-mono" id="mn_path"/></div></div></div> <div class="section" style="--gap: 0.75rem"><div class="col col-1-2"><div class="field"><label class="label" for="mn_max">Max Reboots</label><input class="input" id="mn_max" type="number" min="1" max="10"/></div></div> <div class="col col-1-2"><div class="field"><label class="label" for="mn_win">Window (minutes)</label><input class="input" id="mn_win" type="number" min="5" max="1440"/></div></div></div> <div class="dialog-footer"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit">Save Monitor</button></div></div></form>`);
 var root_19 = $.from_html(`<pre class="as-pre"> </pre> <div class="dialog-footer"><button class="button" type="button">Close</button></div>`, 1);
-var root_20 = $.from_html(`<header class="as-page-header"><div><h1 class="as-page-title">Cloud Servers</h1> <p class="as-page-desc">Zero-overprovisioning cloud servers with automatic IP assignment, online resize, and auto-recovery monitors.</p></div> <div class="cluster" style="--cluster-gap: 0.5rem"><input class="input" type="search" style="width: 14rem" placeholder="Search name, IP, OS…"/> <button class="button button-sm" type="button">+ Create Cloud Server</button></div></header> <div class="card"><div class="card-header"><div class="card-title"> </div></div> <div class="card-content"><div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th>Region</th><th>OS</th><th>Resources</th><th>IP Address</th><th>State</th><th>Actions</th></tr></thead><tbody></tbody></table></div></div></div> <!> <!> <!> <!> <!>`, 1);
+var root_20 = $.from_html(`<header class="as-page-header"><div><h1 class="as-page-title">Cloud Servers</h1></div> <div class="cluster" style="--cluster-gap: 0.5rem"><input class="input" type="search" style="width: 14rem" placeholder="Search name, IP, OS…"/> <button class="button button-sm" type="button">+ Create Cloud Server</button></div></header> <div class="card"><div class="card-header"><div class="card-title"> </div></div> <div class="card-content"><div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th>Region</th><th>OS</th><th>Resources</th><th>IP Address</th><th>State</th><th>Actions</th></tr></thead><tbody></tbody></table></div></div></div> <!> <!> <!> <!> <!>`, 1);
 
 export default function ServersView($$anchor, $$props) {
 	$.push($$props, true);
@@ -187,7 +187,13 @@ export default function ServersView($$anchor, $$props) {
 			storage_tier: $.get(cTier)
 		};
 
-		if ($.get(createMode) === 'plan' && $.get(cPlanId)) {
+		if ($.get(createMode) === 'plan') {
+			if (!$.get(cPlanId)) {
+				notify('Select a pre-configured plan first', true);
+
+				return;
+			}
+
 			payload.plan_id = $.get(cPlanId);
 		} else {
 			payload.vcpus = Number($.get(cVcpus));
@@ -210,13 +216,35 @@ export default function ServersView($$anchor, $$props) {
 	}
 
 	async function powerAction(c, action) {
-		try {
-			await api('POST', `/api/v1/containers/${encodeURIComponent(c.id)}/${action}`);
-			notify(`Server '${c.name}' ${action}ed`);
-			await loadTab('computing');
-		} catch(err) {
-			notify(err.message, true);
+		const run = async () => {
+			try {
+				await api('POST', `/api/v1/containers/${encodeURIComponent(c.id)}/${action}`);
+
+				const verb = action === 'stop'
+					? 'stopped'
+					: action === 'start' ? 'started' : 'restarted';
+
+				notify(`Server '${c.name}' ${verb}`);
+				await loadTab('computing');
+			} catch(err) {
+				notify(err.message, true);
+			}
+		};
+
+		if (action === 'stop' || action === 'restart') {
+			openConfirm(
+				`${action === 'stop' ? 'Stop' : 'Restart'} Cloud Server '${c.name}'?`,
+				action === 'stop'
+					? 'This will shut down the running server and pause its auto-recovery monitor.'
+					: 'This will reboot the running server.',
+				action === 'stop' ? 'Stop Server' : 'Restart Server',
+				run
+			);
+
+			return;
 		}
+
+		await run();
 	}
 
 	function deleteServer(c) {

@@ -23,9 +23,9 @@ var root_3 = $.from_html(`<span class="badge badge-outline">Cordoned</span>`);
 var root_4 = $.from_html(`<div><strong>Public IPv4:</strong> <span class="as-mono"> </span></div>`);
 var root_5 = $.from_html(`<div><strong>Public IPv6:</strong> <span class="as-mono"> </span></div>`);
 var root_6 = $.from_html(`<div><strong>Private IP:</strong> <span class="as-mono"> </span></div>`);
-var root_7 = $.from_html(`<tr><td><div class="cluster" style="--cluster-gap: 0.5rem; align-items: center"><span></span> <span style="font-weight: 500"> </span> <!></div></td><td class="as-mono"> </td><td class="as-mono"> </td><td class="as-mono"> </td><td class="as-mono"> </td><td><button class="button button-ghost button-icon button-sm" type="button">⋯</button> <div popover="" class="menu" role="menu" tabindex="-1" data-side="bottom" data-align="end" style="min-width: 15rem; padding: 0.5rem"><div class="stack" style="--stack-gap: 0.375rem; padding: 0.25rem 0.375rem; font-size: var(--text-xs)"><div><strong>Status:</strong> </div> <div><strong>LXCFS:</strong> </div> <div><strong>Thin-Pool Alert:</strong> </div> <!> <!> <!></div> <hr class="menu-sep"/> <button class="menu-item" type="button" role="menuitem">Edit Region &amp; Storage Tiers</button> <button class="menu-item" type="button" role="menuitem"> </button> <button class="menu-item" type="button" role="menuitem" data-variant="destructive">Revoke Node Certificate</button></div></td></tr>`);
+var root_7 = $.from_html(`<tr><td><div class="cluster" style="--cluster-gap: 0.5rem; align-items: center"><span></span> <span style="font-weight: 500"> </span> <!></div></td><td class="as-mono"> </td><td class="as-mono"> </td><td class="as-mono"> </td><td class="as-mono"> </td><td><button class="button button-ghost button-icon button-sm" type="button">⋯</button> <div popover="" class="menu" role="menu" tabindex="-1" data-side="bottom" data-align="end" style="min-width: 15rem; padding: 0.5rem"><div class="stack" style="--stack-gap: 0.375rem; padding: 0.25rem 0.375rem; font-size: var(--text-xs)"><div><strong>Status:</strong> </div> <div><strong>LXCFS:</strong> </div> <div><strong>Thin-Pool Alert:</strong> </div> <!> <!> <!> <div><strong>Allowed Plans:</strong> <span class="badge badge-outline"> </span></div></div> <hr class="menu-sep"/> <button class="menu-item" type="button" role="menuitem">Edit Region &amp; Storage Tiers</button> <button class="menu-item" type="button" role="menuitem"> </button> <button class="menu-item" type="button" role="menuitem" data-variant="destructive">Revoke Node Certificate</button></div></td></tr>`);
 var root_8 = $.from_html(`<tr><td colspan="6" class="as-muted">No compute nodes registered yet. Click "+ Join Node" to add one.</td></tr>`);
-var root_9 = $.from_html(`<tr><td class="as-mono" style="font-weight: 600"> </td><td> </td><td class="as-muted"> </td><td class="as-mono" style="font-size: var(--text-xs)"> </td><td class="as-mono"> </td><td><span> </span></td><td><div class="cluster" style="--cluster-gap: 0.375rem"><button class="button button-outline button-sm" type="button">Edit</button> <button class="button button-destructive button-sm" type="button">Delete</button></div></td></tr>`);
+var root_9 = $.from_html(`<tr><td class="as-mono" style="font-weight: 600"> </td><td> </td><td class="as-muted"> </td><td class="as-mono" style="font-size: var(--text-xs)"> </td><td class="as-mono"> </td><td><span> </span></td><td><span> </span></td><td><div class="cluster" style="--cluster-gap: 0.375rem"><button class="button button-outline button-sm" type="button">Edit</button> <button class="button button-destructive button-sm" type="button">Delete</button></div></td></tr>`);
 var root_10 = $.from_html(`<div class="card"><div class="card-header"><div class="card-title">Cluster Root CA</div> <div class="card-description">Pinned SHA-256 certificate authority used for zero-TOFU mTLS across all nodes and Tether devices.</div> <div class="card-action"><button class="button button-outline button-sm" type="button">Copy SHA-256</button></div></div> <div class="card-content"><code class="as-code-block"> </code></div></div>`);
 var root_11 = $.from_html(`<tr><td style="font-weight: 500"> </td><td class="as-mono"> </td><td><span class="badge badge-outline"> </span></td><td class="as-mono"> </td><td class="as-mono"> </td><td><button class="button button-destructive button-sm" type="button">Revoke</button></td></tr>`);
 var root_12 = $.from_html(`<div class="card"><div class="card-header"><div class="card-title"> </div> <div class="card-description">Active single-use IP-whitelisted enrollment tickets on port 9444. Revoking a pending ticket never affects already-joined nodes.</div></div> <div class="card-content"><div class="table-wrap"><table class="table"><thead><tr><th>Node</th><th>Expected IP</th><th>Mode</th><th>Subnet</th><th>Expires</th><th>Action</th></tr></thead><tbody></tbody></table></div></div></div>`);
@@ -33,10 +33,10 @@ var root_13 = $.from_html(`<tr style="opacity: 0.75"><td> </td><td class="as-mon
 var root_14 = $.from_html(`<details class="card" style="padding: 1rem"><summary style="cursor: pointer; font-weight: 500; font-size: var(--text-sm)"> </summary> <div class="table-wrap" style="margin-top: 0.75rem"><table class="table"><thead><tr><th>Node</th><th>Expected IP</th><th>Mode</th><th>Subnet</th><th>Status</th></tr></thead><tbody></tbody></table></div></details>`);
 var root_15 = $.from_html(`<div class="stack" style="--stack-gap: 0.75rem"><div class="alert"><div class="alert-title">Run on the new server:</div></div> <pre class="as-pre"> </pre> <div class="dialog-footer"><button class="button button-outline" type="button">Copy Command</button> <button class="button" type="button">Done</button></div></div>`);
 var root_16 = $.from_html(`<form><div class="field-group"><div class="field"><label class="label" for="jn_name">Node Name</label><input class="input" id="jn_name" placeholder="wing5" required=""/></div> <div class="field"><label class="label" for="jn_ip">Expected Source IP</label><input class="input as-mono" id="jn_ip" placeholder="203.0.113.50" required=""/></div> <div class="section" style="--gap: 0.75rem"><div class="col col-1-2"><div class="field"><label class="label" for="jn_mode">Network Mode</label> <select class="select" id="jn_mode"><option>WireGuard Mesh</option><option>Dedicated Private LAN</option></select></div></div> <div class="col col-1-2"><div class="field"><label class="label" for="jn_ttl">TTL (seconds, 60–900)</label><input class="input" id="jn_ttl" type="number" min="60" max="900"/></div></div></div> <div class="dialog-footer"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit">Issue Join Ticket</button></div></div></form>`);
-var root_17 = $.from_html(`<label class="cluster" style="--cluster-gap: 0.5rem; cursor: pointer"><input type="checkbox" class="checkbox"/> <span>Region Enabled (visible to customers)</span></label>`);
-var root_18 = $.from_html(`<form><div class="field-group"><div class="field"><label class="label" for="cl_code">Region Code</label><input class="input as-mono" id="cl_code" placeholder="iad1" required=""/></div> <div class="field"><label class="label" for="cl_name">Display Name</label><input class="input" id="cl_name" placeholder="US East — Ashburn 1" required=""/></div> <div class="section" style="--gap: 0.75rem"><div class="col col-1-2"><div class="field"><label class="label" for="cl_co">Country</label><input class="input" id="cl_co" placeholder="US"/></div></div> <div class="col col-1-2"><div class="field"><label class="label" for="cl_ci">City</label><input class="input" id="cl_ci" placeholder="Ashburn"/></div></div></div> <div class="section" style="--gap: 0.75rem"><div class="col col-1-2"><div class="field"><label class="label" for="cl_wg">WireGuard CIDR</label><input class="input as-mono" id="cl_wg" required=""/></div></div> <div class="col col-1-2"><div class="field"><label class="label" for="cl_ct">Container CIDR</label><input class="input as-mono" id="cl_ct" required=""/></div></div></div> <!> <div class="dialog-footer"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit"> </button></div></div></form>`);
-var root_19 = $.from_html(`<form><div class="field-group"><div class="field"><label class="label" for="en_cls">Region</label> <select class="select" id="en_cls"></select></div> <div class="field"><label class="label" for="en_tr">Storage Tiers</label> <select class="select" id="en_tr"><option>Fast SSD / NVMe Only</option><option>Budget HDD Only</option><option>Both SSD &amp; HDD</option></select></div> <label class="cluster" style="--cluster-gap: 0.5rem; cursor: pointer"><input type="checkbox" class="checkbox"/> <span>Cordoned (pause new placements on this node)</span></label> <div class="dialog-footer"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit">Save Changes</button></div></div></form>`);
-var root_20 = $.from_html(`<header class="as-page-header"><div><h1 class="as-page-title">Nodes &amp; Telemetry</h1> <p class="as-page-desc">Monitor cluster hardware capacity, manage regions, and enroll or revoke bare-metal compute hosts.</p></div> <div class="cluster" style="--cluster-gap: 0.5rem; align-items: center"><select class="select" id="cls_filter" style="width: auto; min-width: 12rem" aria-label="Filter by region"><option> </option><!></select> <button class="button button-outline button-sm" type="button">+ New Region</button> <button class="button button-sm" type="button">+ Join Node</button></div></header> <div class="stack" style="--stack-gap: 1rem"><!> <div class="section" style="--gap: 1rem"><div class="col col-1-4"><div class="card"><div class="card-header"><div class="card-description">Cluster CPU</div> <div class="card-title as-mono"> </div> <div class="card-action"><span> </span></div></div> <div class="card-content"><progress class="progress" max="100"></progress></div></div></div> <div class="col col-1-4"><div class="card"><div class="card-header"><div class="card-description">Cluster Memory</div> <div class="card-title as-mono"> </div> <div class="card-action"><span> </span></div></div> <div class="card-content"><progress class="progress" max="100"></progress></div></div></div> <div class="col col-1-4"><div class="card"><div class="card-header"><div class="card-description">SSD / NVMe Storage</div> <div class="card-title as-mono"> </div> <div class="card-action"><span> </span></div></div> <div class="card-content"><progress class="progress" max="100"></progress></div></div></div> <!> <div class="col col-1-4"><div class="card"><div class="card-header"><div class="card-description">Nodes Online</div> <div class="card-title as-mono"> </div> <div class="card-action"><span class="badge badge-secondary"> </span></div></div> <div class="card-content"><progress class="progress" max="100"></progress></div></div></div></div> <div class="card"><div class="card-header"><div class="card-title">Cluster Nodes</div> <div class="card-description">Real-time hardware telemetry, thin-pool health, and maintenance controls</div></div> <div class="card-content"><div class="table-wrap"><table class="table"><thead><tr><th>Node</th><th>Subnet</th><th>CPU</th><th>Memory</th><th>Storage</th><th>Details</th></tr></thead><tbody></tbody></table></div></div></div> <div class="card"><div class="card-header"><div class="card-title">Regions</div> <div class="card-description">Named clusters exposed to customers when provisioning Cloud Servers.</div> <div class="card-action"><button class="button button-outline button-sm" type="button">+ New Region</button></div></div> <div class="card-content"><div class="table-wrap"><table class="table"><thead><tr><th>Code</th><th>Display Name</th><th>Location</th><th>Networks</th><th>Nodes</th><th>Status</th><th>Actions</th></tr></thead><tbody></tbody></table></div></div></div> <!> <!> <!></div> <!> <!> <!>`, 1);
+var root_17 = $.from_html(`<label class="cluster" style="--cluster-gap: 0.5rem; cursor: pointer"><input type="checkbox" class="checkbox"/> <span>Region Enabled</span></label>`);
+var root_18 = $.from_html(`<form><div class="field-group"><div class="field"><label class="label" for="cl_code">Region Code</label><input class="input as-mono" id="cl_code" placeholder="iad1" required=""/></div> <div class="field"><label class="label" for="cl_name">Display Name</label><input class="input" id="cl_name" placeholder="US East — Ashburn 1" required=""/></div> <div class="section" style="--gap: 0.75rem"><div class="col col-1-2"><div class="field"><label class="label" for="cl_co">Country</label><input class="input" id="cl_co" placeholder="US"/></div></div> <div class="col col-1-2"><div class="field"><label class="label" for="cl_ci">City</label><input class="input" id="cl_ci" placeholder="Ashburn"/></div></div></div> <div class="section" style="--gap: 0.75rem"><div class="col col-1-2"><div class="field"><label class="label" for="cl_wg">WireGuard CIDR</label><input class="input as-mono" id="cl_wg" required=""/></div></div> <div class="col col-1-2"><div class="field"><label class="label" for="cl_ct">Container CIDR</label><input class="input as-mono" id="cl_ct" required=""/></div></div></div> <!> <div class="field"><label class="label" for="cl_vis">Region Visibility</label> <select class="select" id="cl_vis"><option>Public (available to all customers)</option><option>Managed / Staff Only (hidden from regular users)</option></select></div> <div class="dialog-footer"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit"> </button></div></div></form>`);
+var root_19 = $.from_html(`<form><div class="field-group"><div class="field"><label class="label" for="en_cls">Region</label> <select class="select" id="en_cls"></select></div> <div class="field"><label class="label" for="en_tr">Storage Tiers</label> <select class="select" id="en_tr"><option>Fast SSD / NVMe Only</option><option>Budget HDD Only</option><option>Both SSD &amp; HDD</option></select></div> <div class="field"><label class="label" for="en_pm">Allowed Plan Modes</label> <select class="select" id="en_pm"><option>All Plans (Hybrid)</option><option>Pre-Configured Plans Only</option><option>Flexible (Exclusive) Plans Only</option></select></div> <label class="cluster" style="--cluster-gap: 0.5rem; cursor: pointer"><input type="checkbox" class="checkbox"/> <span>Cordoned (pause new placements on this node)</span></label> <div class="dialog-footer"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit">Save Changes</button></div></div></form>`);
+var root_20 = $.from_html(`<header class="as-page-header"><div><h1 class="as-page-title">Nodes &amp; Telemetry</h1></div> <div class="cluster" style="--cluster-gap: 0.5rem; align-items: center"><select class="select" id="cls_filter" style="width: auto; min-width: 12rem" aria-label="Filter by region"><option> </option><!></select> <button class="button button-outline button-sm" type="button">+ New Region</button> <button class="button button-sm" type="button">+ Join Node</button></div></header> <div class="stack" style="--stack-gap: 1rem"><!> <div class="section" style="--gap: 1rem"><div class="col col-1-4"><div class="card"><div class="card-header"><div class="card-description">Cluster CPU</div> <div class="card-title as-mono"> </div> <div class="card-action"><span> </span></div></div> <div class="card-content"><progress class="progress" max="100"></progress></div></div></div> <div class="col col-1-4"><div class="card"><div class="card-header"><div class="card-description">Cluster Memory</div> <div class="card-title as-mono"> </div> <div class="card-action"><span> </span></div></div> <div class="card-content"><progress class="progress" max="100"></progress></div></div></div> <div class="col col-1-4"><div class="card"><div class="card-header"><div class="card-description">SSD / NVMe Storage</div> <div class="card-title as-mono"> </div> <div class="card-action"><span> </span></div></div> <div class="card-content"><progress class="progress" max="100"></progress></div></div></div> <!> <div class="col col-1-4"><div class="card"><div class="card-header"><div class="card-description">Nodes Online</div> <div class="card-title as-mono"> </div> <div class="card-action"><span class="badge badge-secondary"> </span></div></div> <div class="card-content"><progress class="progress" max="100"></progress></div></div></div></div> <div class="card"><div class="card-header"><div class="card-title">Cluster Nodes</div> <div class="card-description">Real-time hardware telemetry, thin-pool health, and maintenance controls</div></div> <div class="card-content"><div class="table-wrap"><table class="table"><thead><tr><th>Node</th><th>Subnet</th><th>CPU</th><th>Memory</th><th>Storage</th><th>Details</th></tr></thead><tbody></tbody></table></div></div></div> <div class="card"><div class="card-header"><div class="card-title">Regions</div> <div class="card-description">Named clusters exposed to customers when provisioning Cloud Servers.</div> <div class="card-action"><button class="button button-outline button-sm" type="button">+ New Region</button></div></div> <div class="card-content"><div class="table-wrap"><table class="table"><thead><tr><th>Code</th><th>Display Name</th><th>Location</th><th>Networks</th><th>Nodes</th><th>Visibility</th><th>Status</th><th>Actions</th></tr></thead><tbody></tbody></table></div></div></div> <!> <!> <!></div> <!> <!> <!>`, 1);
 
 export default function NodesView($$anchor, $$props) {
 	$.push($$props, true);
@@ -56,9 +56,11 @@ export default function NodesView($$anchor, $$props) {
 	let clsWgCidr = $.state('100.64.0.0/16');
 	let clsCtCidr = $.state('10.100.0.0/16');
 	let clsEnabled = $.state(true);
+	let clsVisibility = $.state('public');
 	let editNodeTarget = $.state(null);
 	let editNodeCluster = $.state('');
 	let editNodeTiers = $.state('ssd');
+	let editNodePlans = $.state('all');
 	let editNodeCordoned = $.state(false);
 	let pendingTickets = $.derived(() => store.data.tickets.filter((t) => t.status === 'pending'));
 	let historyTickets = $.derived(() => store.data.tickets.filter((t) => t.status !== 'pending'));
@@ -118,6 +120,7 @@ export default function NodesView($$anchor, $$props) {
 		$.set(clsWgCidr, '100.64.0.0/16');
 		$.set(clsCtCidr, '10.100.0.0/16');
 		$.set(clsEnabled, true);
+		$.set(clsVisibility, 'public');
 		$.set(showClusterModal, true);
 	}
 
@@ -130,6 +133,7 @@ export default function NodesView($$anchor, $$props) {
 		$.set(clsWgCidr, c.wg_cidr || '100.64.0.0/16', true);
 		$.set(clsCtCidr, c.container_cidr || '10.100.0.0/16', true);
 		$.set(clsEnabled, c.enabled !== false);
+		$.set(clsVisibility, c.visibility || 'public', true);
 		$.set(showClusterModal, true);
 	}
 
@@ -143,7 +147,8 @@ export default function NodesView($$anchor, $$props) {
 			city: $.get(clsCity).trim(),
 			wg_cidr: $.get(clsWgCidr).trim() || '100.64.0.0/16',
 			container_cidr: $.get(clsCtCidr).trim() || '10.100.0.0/16',
-			enabled: Boolean($.get(clsEnabled))
+			enabled: Boolean($.get(clsEnabled)),
+			visibility: $.get(clsVisibility)
 		};
 
 		try {
@@ -182,6 +187,7 @@ export default function NodesView($$anchor, $$props) {
 		$.set(editNodeTarget, n, true);
 		$.set(editNodeCluster, nd?.cluster_id || store.data.clusters[0]?.id || 'cls_hil1', true);
 		$.set(editNodeTiers, nd?.storage_tiers || 'ssd', true);
+		$.set(editNodePlans, nd?.allowed_plan_modes || 'all', true);
 		$.set(editNodeCordoned, Boolean(nd?.cordoned), true);
 	}
 
@@ -194,6 +200,7 @@ export default function NodesView($$anchor, $$props) {
 			await api('POST', `/api/v1/nodes/${encodeURIComponent($.get(editNodeTarget).node_id)}/cordon`, {
 				cluster_id: $.get(editNodeCluster),
 				storage_tiers: $.get(editNodeTiers),
+				allowed_plan_modes: $.get(editNodePlans),
 				cordoned: Boolean($.get(editNodeCordoned))
 			});
 
@@ -609,11 +616,17 @@ export default function NodesView($$anchor, $$props) {
 				});
 			}
 
+			var div_48 = $.sibling(node_6, 2);
+			var span_11 = $.sibling($.child(div_48), 2);
+			var text_25 = $.child(span_11, true);
+
+			$.reset(span_11);
+			$.reset(div_48);
 			$.reset(div_41);
 
 			var button_3 = $.sibling(div_41, 4);
 			var button_4 = $.sibling(button_3, 2);
-			var text_25 = $.child(button_4, true);
+			var text_26 = $.child(button_4, true);
 
 			$.reset(button_4);
 
@@ -638,7 +651,8 @@ export default function NodesView($$anchor, $$props) {
 					$.set_text(text_19, ` ${$.get(n).status ?? ''}`);
 					$.set_text(text_20, ` ${$.get(n).lxcfs_healthy ? 'Healthy' : 'Unhealthy'}`);
 					$.set_text(text_21, ` ${($.get(n).thinpool_alert || 'ok') ?? ''} (${$4 ?? ''}%)`);
-					$.set_text(text_25, $.get(nd)?.cordoned ? 'Uncordon Node' : 'Cordon (Drain) Node');
+					$.set_text(text_25, $.get(nd)?.allowed_plan_modes || 'all');
+					$.set_text(text_26, $.get(nd)?.cordoned ? 'Uncordon Node' : 'Cordon (Drain) Node');
 				},
 				[
 					() => fmtRam($.get(n).used_ram_mb),
@@ -657,9 +671,21 @@ export default function NodesView($$anchor, $$props) {
 				menu_keydown?.apply(this, $$args);
 			});
 
-			$.delegated('click', button_3, () => openEditNode($.get(n), $.get(nd)));
-			$.delegated('click', button_4, () => toggleCordon($.get(n), Boolean($.get(nd)?.cordoned)));
-			$.delegated('click', button_5, () => revokeNodeCert($.get(n)));
+			$.delegated('click', button_3, (e) => {
+				e.currentTarget.closest('[popover]')?.hidePopover?.();
+				openEditNode($.get(n), $.get(nd));
+			});
+
+			$.delegated('click', button_4, (e) => {
+				e.currentTarget.closest('[popover]')?.hidePopover?.();
+				toggleCordon($.get(n), Boolean($.get(nd)?.cordoned));
+			});
+
+			$.delegated('click', button_5, (e) => {
+				e.currentTarget.closest('[popover]')?.hidePopover?.();
+				revokeNodeCert($.get(n));
+			});
+
 			$.append($$anchor, tr);
 		},
 		($$anchor) => {
@@ -675,72 +701,81 @@ export default function NodesView($$anchor, $$props) {
 	$.reset(div_37);
 	$.reset(div_36);
 
-	var div_48 = $.sibling(div_36, 2);
-	var div_49 = $.child(div_48);
-	var div_50 = $.sibling($.child(div_49), 4);
-	var button_6 = $.child(div_50);
+	var div_49 = $.sibling(div_36, 2);
+	var div_50 = $.child(div_49);
+	var div_51 = $.sibling($.child(div_50), 4);
+	var button_6 = $.child(div_51);
 
+	$.reset(div_51);
 	$.reset(div_50);
-	$.reset(div_49);
 
-	var div_51 = $.sibling(div_49, 2);
-	var div_52 = $.child(div_51);
-	var table_1 = $.child(div_52);
+	var div_52 = $.sibling(div_50, 2);
+	var div_53 = $.child(div_52);
+	var table_1 = $.child(div_53);
 	var tbody_1 = $.sibling($.child(table_1));
 
 	$.each(tbody_1, 21, () => store.data.clusters, (c) => c.id, ($$anchor, c) => {
 		const cnt = $.derived(() => store.data.nodes.filter((nd) => (nd.cluster_id || 'cls_hil1') === $.get(c).id).length);
 		var tr_2 = root_9();
 		var td_6 = $.child(tr_2);
-		var text_26 = $.child(td_6, true);
+		var text_27 = $.child(td_6, true);
 
 		$.reset(td_6);
 
 		var td_7 = $.sibling(td_6);
-		var text_27 = $.child(td_7, true);
+		var text_28 = $.child(td_7, true);
 
 		$.reset(td_7);
 
 		var td_8 = $.sibling(td_7);
-		var text_28 = $.child(td_8, true);
+		var text_29 = $.child(td_8, true);
 
 		$.reset(td_8);
 
 		var td_9 = $.sibling(td_8);
-		var text_29 = $.child(td_9, true);
+		var text_30 = $.child(td_9, true);
 
 		$.reset(td_9);
 
 		var td_10 = $.sibling(td_9);
-		var text_30 = $.child(td_10, true);
+		var text_31 = $.child(td_10, true);
 
 		$.reset(td_10);
 
 		var td_11 = $.sibling(td_10);
-		var span_11 = $.child(td_11);
-		var text_31 = $.child(span_11, true);
+		var span_12 = $.child(td_11);
+		var text_32 = $.child(span_12, true);
 
-		$.reset(span_11);
+		$.reset(span_12);
 		$.reset(td_11);
 
 		var td_12 = $.sibling(td_11);
-		var div_53 = $.child(td_12);
-		var button_7 = $.child(div_53);
+		var span_13 = $.child(td_12);
+		var text_33 = $.child(span_13, true);
+
+		$.reset(span_13);
+		$.reset(td_12);
+
+		var td_13 = $.sibling(td_12);
+		var div_54 = $.child(td_13);
+		var button_7 = $.child(div_54);
 		var button_8 = $.sibling(button_7, 2);
 
-		$.reset(div_53);
-		$.reset(td_12);
+		$.reset(div_54);
+		$.reset(td_13);
 		$.reset(tr_2);
 
 		$.template_effect(
 			($0) => {
-				$.set_text(text_26, $.get(c).code);
-				$.set_text(text_27, $.get(c).display_name);
-				$.set_text(text_28, $0);
-				$.set_text(text_29, $.get(c).container_cidr);
-				$.set_text(text_30, $.get(cnt));
-				$.set_class(span_11, 1, `badge ${$.get(c).enabled ? 'badge-secondary' : 'badge-outline'}`);
-				$.set_text(text_31, $.get(c).enabled ? 'Enabled' : 'Disabled');
+				$.set_text(text_27, $.get(c).code);
+				$.set_text(text_28, $.get(c).display_name);
+				$.set_text(text_29, $0);
+				$.set_text(text_30, $.get(c).container_cidr);
+				$.set_text(text_31, $.get(cnt));
+				$.set_class(span_12, 1, `badge ${$.get(c).visibility === 'staff_only' ? 'badge-outline' : 'badge-secondary'}`);
+				$.set_text(text_32, $.get(c).visibility === 'staff_only' ? 'Staff Only' : 'Public');
+				$.set_class(span_13, 1, `badge ${$.get(c).enabled ? 'badge-secondary' : 'badge-outline'}`);
+				$.set_text(text_33, $.get(c).enabled ? 'Enabled' : 'Disabled');
 				button_8.disabled = $.get(cnt) > 0;
 				$.set_attribute(button_8, 'title', $.get(cnt) > 0 ? 'Move nodes out before deleting' : 'Delete region');
 			},
@@ -756,32 +791,32 @@ export default function NodesView($$anchor, $$props) {
 
 	$.reset(tbody_1);
 	$.reset(table_1);
+	$.reset(div_53);
 	$.reset(div_52);
-	$.reset(div_51);
-	$.reset(div_48);
+	$.reset(div_49);
 
-	var node_7 = $.sibling(div_48, 2);
+	var node_7 = $.sibling(div_49, 2);
 
 	{
 		var consequent_6 = ($$anchor) => {
-			var div_54 = root_10();
-			var div_55 = $.child(div_54);
-			var div_56 = $.sibling($.child(div_55), 4);
-			var button_9 = $.child(div_56);
+			var div_55 = root_10();
+			var div_56 = $.child(div_55);
+			var div_57 = $.sibling($.child(div_56), 4);
+			var button_9 = $.child(div_57);
 
+			$.reset(div_57);
 			$.reset(div_56);
-			$.reset(div_55);
 
-			var div_57 = $.sibling(div_55, 2);
-			var code = $.child(div_57);
-			var text_32 = $.child(code, true);
+			var div_58 = $.sibling(div_56, 2);
+			var code = $.child(div_58);
+			var text_34 = $.child(code, true);
 
 			$.reset(code);
-			$.reset(div_57);
-			$.reset(div_54);
-			$.template_effect(() => $.set_text(text_32, store.data.ca.ca_fingerprint));
+			$.reset(div_58);
+			$.reset(div_55);
+			$.template_effect(() => $.set_text(text_34, store.data.ca.ca_fingerprint));
 			$.delegated('click', button_9, () => copyText(store.data.ca.ca_fingerprint, 'CA fingerprint copied'));
-			$.append($$anchor, div_54);
+			$.append($$anchor, div_55);
 		};
 
 		$.if(node_7, ($$render) => {
@@ -793,62 +828,62 @@ export default function NodesView($$anchor, $$props) {
 
 	{
 		var consequent_7 = ($$anchor) => {
-			var div_58 = root_12();
-			var div_59 = $.child(div_58);
+			var div_59 = root_12();
 			var div_60 = $.child(div_59);
-			var text_33 = $.child(div_60);
+			var div_61 = $.child(div_60);
+			var text_35 = $.child(div_61);
 
-			$.reset(div_60);
+			$.reset(div_61);
 			$.next(2);
-			$.reset(div_59);
+			$.reset(div_60);
 
-			var div_61 = $.sibling(div_59, 2);
-			var div_62 = $.child(div_61);
-			var table_2 = $.child(div_62);
+			var div_62 = $.sibling(div_60, 2);
+			var div_63 = $.child(div_62);
+			var table_2 = $.child(div_63);
 			var tbody_2 = $.sibling($.child(table_2));
 
 			$.each(tbody_2, 21, () => $.get(pendingTickets), (t) => t.id, ($$anchor, t) => {
 				var tr_3 = root_11();
-				var td_13 = $.child(tr_3);
-				var text_34 = $.child(td_13, true);
-
-				$.reset(td_13);
-
-				var td_14 = $.sibling(td_13);
-				var text_35 = $.child(td_14, true);
+				var td_14 = $.child(tr_3);
+				var text_36 = $.child(td_14, true);
 
 				$.reset(td_14);
 
 				var td_15 = $.sibling(td_14);
-				var span_12 = $.child(td_15);
-				var text_36 = $.child(span_12, true);
+				var text_37 = $.child(td_15, true);
 
-				$.reset(span_12);
 				$.reset(td_15);
 
 				var td_16 = $.sibling(td_15);
-				var text_37 = $.child(td_16, true);
+				var span_14 = $.child(td_16);
+				var text_38 = $.child(span_14, true);
 
+				$.reset(span_14);
 				$.reset(td_16);
 
 				var td_17 = $.sibling(td_16);
-				var text_38 = $.child(td_17, true);
+				var text_39 = $.child(td_17, true);
 
 				$.reset(td_17);
 
 				var td_18 = $.sibling(td_17);
-				var button_10 = $.child(td_18);
+				var text_40 = $.child(td_18, true);
 
 				$.reset(td_18);
+
+				var td_19 = $.sibling(td_18);
+				var button_10 = $.child(td_19);
+
+				$.reset(td_19);
 				$.reset(tr_3);
 
 				$.template_effect(
 					($0) => {
-						$.set_text(text_34, $.get(t).node_name);
-						$.set_text(text_35, $.get(t).expected_ip);
-						$.set_text(text_36, $.get(t).network_mode);
-						$.set_text(text_37, $.get(t).allocated_subnet || '—');
-						$.set_text(text_38, $0);
+						$.set_text(text_36, $.get(t).node_name);
+						$.set_text(text_37, $.get(t).expected_ip);
+						$.set_text(text_38, $.get(t).network_mode);
+						$.set_text(text_39, $.get(t).allocated_subnet || '—');
+						$.set_text(text_40, $0);
 					},
 					[() => fmtRemaining($.get(t).expires_at)]
 				);
@@ -859,11 +894,11 @@ export default function NodesView($$anchor, $$props) {
 
 			$.reset(tbody_2);
 			$.reset(table_2);
+			$.reset(div_63);
 			$.reset(div_62);
-			$.reset(div_61);
-			$.reset(div_58);
-			$.template_effect(() => $.set_text(text_33, `Pending Join Tickets (${$.get(pendingTickets).length ?? ''})`));
-			$.append($$anchor, div_58);
+			$.reset(div_59);
+			$.template_effect(() => $.set_text(text_35, `Pending Join Tickets (${$.get(pendingTickets).length ?? ''})`));
+			$.append($$anchor, div_59);
 		};
 
 		$.if(node_8, ($$render) => {
@@ -877,53 +912,53 @@ export default function NodesView($$anchor, $$props) {
 		var consequent_8 = ($$anchor) => {
 			var details = root_14();
 			var summary = $.child(details);
-			var text_39 = $.child(summary);
+			var text_41 = $.child(summary);
 
 			$.reset(summary);
 
-			var div_63 = $.sibling(summary, 2);
-			var table_3 = $.child(div_63);
+			var div_64 = $.sibling(summary, 2);
+			var table_3 = $.child(div_64);
 			var tbody_3 = $.sibling($.child(table_3));
 
 			$.each(tbody_3, 21, () => $.get(historyTickets), (t) => t.id, ($$anchor, t) => {
 				var tr_4 = root_13();
-				var td_19 = $.child(tr_4);
-				var text_40 = $.child(td_19, true);
-
-				$.reset(td_19);
-
-				var td_20 = $.sibling(td_19);
-				var text_41 = $.child(td_20, true);
+				var td_20 = $.child(tr_4);
+				var text_42 = $.child(td_20, true);
 
 				$.reset(td_20);
 
 				var td_21 = $.sibling(td_20);
-				var span_13 = $.child(td_21);
-				var text_42 = $.child(span_13, true);
+				var text_43 = $.child(td_21, true);
 
-				$.reset(span_13);
 				$.reset(td_21);
 
 				var td_22 = $.sibling(td_21);
-				var text_43 = $.child(td_22, true);
+				var span_15 = $.child(td_22);
+				var text_44 = $.child(span_15, true);
 
+				$.reset(span_15);
 				$.reset(td_22);
 
 				var td_23 = $.sibling(td_22);
-				var span_14 = $.child(td_23);
-				var text_44 = $.child(span_14, true);
+				var text_45 = $.child(td_23, true);
 
-				$.reset(span_14);
 				$.reset(td_23);
+
+				var td_24 = $.sibling(td_23);
+				var span_16 = $.child(td_24);
+				var text_46 = $.child(span_16, true);
+
+				$.reset(span_16);
+				$.reset(td_24);
 				$.reset(tr_4);
 
 				$.template_effect(() => {
-					$.set_text(text_40, $.get(t).node_name);
-					$.set_text(text_41, $.get(t).expected_ip);
-					$.set_text(text_42, $.get(t).network_mode);
-					$.set_text(text_43, $.get(t).allocated_subnet || '—');
-					$.set_class(span_14, 1, `badge ${$.get(t).status === 'consumed' ? 'badge-secondary' : 'badge-outline'}`);
-					$.set_text(text_44, $.get(t).status);
+					$.set_text(text_42, $.get(t).node_name);
+					$.set_text(text_43, $.get(t).expected_ip);
+					$.set_text(text_44, $.get(t).network_mode);
+					$.set_text(text_45, $.get(t).allocated_subnet || '—');
+					$.set_class(span_16, 1, `badge ${$.get(t).status === 'consumed' ? 'badge-secondary' : 'badge-outline'}`);
+					$.set_text(text_46, $.get(t).status);
 				});
 
 				$.append($$anchor, tr_4);
@@ -931,9 +966,9 @@ export default function NodesView($$anchor, $$props) {
 
 			$.reset(tbody_3);
 			$.reset(table_3);
-			$.reset(div_63);
+			$.reset(div_64);
 			$.reset(details);
-			$.template_effect(() => $.set_text(text_39, `Recent Join Ticket History (${$.get(historyTickets).length ?? ''} consumed / expired / revoked)`));
+			$.template_effect(() => $.set_text(text_41, `Recent Join Ticket History (${$.get(historyTickets).length ?? ''} consumed / expired / revoked)`));
 			$.append($$anchor, details);
 		};
 
@@ -962,47 +997,47 @@ export default function NodesView($$anchor, $$props) {
 
 			{
 				var consequent_9 = ($$anchor) => {
-					var div_64 = root_15();
-					var pre = $.sibling($.child(div_64), 2);
-					var text_45 = $.child(pre, true);
+					var div_65 = root_15();
+					var pre = $.sibling($.child(div_65), 2);
+					var text_47 = $.child(pre, true);
 
 					$.reset(pre);
 
-					var div_65 = $.sibling(pre, 2);
-					var button_11 = $.child(div_65);
+					var div_66 = $.sibling(pre, 2);
+					var button_11 = $.child(div_66);
 					var button_12 = $.sibling(button_11, 2);
 
+					$.reset(div_66);
 					$.reset(div_65);
-					$.reset(div_64);
-					$.template_effect(() => $.set_text(text_45, $.get(joinResult).join_command));
+					$.template_effect(() => $.set_text(text_47, $.get(joinResult).join_command));
 					$.delegated('click', button_11, () => copyText($.get(joinResult).join_command, 'Join command copied'));
 
 					$.delegated('click', button_12, () => {
 						$.set(showJoinModal, false);
 					});
 
-					$.append($$anchor, div_64);
+					$.append($$anchor, div_65);
 				};
 
 				var alternate = ($$anchor) => {
 					var form = root_16();
-					var div_66 = $.child(form);
-					var div_67 = $.child(div_66);
-					var input = $.sibling($.child(div_67));
+					var div_67 = $.child(form);
+					var div_68 = $.child(div_67);
+					var input = $.sibling($.child(div_68));
 
 					$.remove_input_defaults(input);
-					$.reset(div_67);
-
-					var div_68 = $.sibling(div_67, 2);
-					var input_1 = $.sibling($.child(div_68));
-
-					$.remove_input_defaults(input_1);
 					$.reset(div_68);
 
 					var div_69 = $.sibling(div_68, 2);
-					var div_70 = $.child(div_69);
+					var input_1 = $.sibling($.child(div_69));
+
+					$.remove_input_defaults(input_1);
+					$.reset(div_69);
+
+					var div_70 = $.sibling(div_69, 2);
 					var div_71 = $.child(div_70);
-					var select_1 = $.sibling($.child(div_71), 2);
+					var div_72 = $.child(div_71);
+					var select_1 = $.sibling($.child(div_72), 2);
 					var option_2 = $.child(select_1);
 
 					option_2.value = option_2.__value = 'wireguard';
@@ -1011,24 +1046,24 @@ export default function NodesView($$anchor, $$props) {
 
 					option_3.value = option_3.__value = 'lan';
 					$.reset(select_1);
+					$.reset(div_72);
 					$.reset(div_71);
-					$.reset(div_70);
 
-					var div_72 = $.sibling(div_70, 2);
-					var div_73 = $.child(div_72);
-					var input_2 = $.sibling($.child(div_73));
+					var div_73 = $.sibling(div_71, 2);
+					var div_74 = $.child(div_73);
+					var input_2 = $.sibling($.child(div_74));
 
 					$.remove_input_defaults(input_2);
+					$.reset(div_74);
 					$.reset(div_73);
-					$.reset(div_72);
-					$.reset(div_69);
+					$.reset(div_70);
 
-					var div_74 = $.sibling(div_69, 2);
-					var button_13 = $.child(div_74);
+					var div_75 = $.sibling(div_70, 2);
+					var button_13 = $.child(div_75);
 
 					$.next(2);
-					$.reset(div_74);
-					$.reset(div_66);
+					$.reset(div_75);
+					$.reset(div_67);
 					$.reset(form);
 					$.event('submit', form, submitJoinTicket);
 					$.bind_value(input, () => $.get(joinName), ($$value) => $.set(joinName, $$value));
@@ -1073,56 +1108,56 @@ export default function NodesView($$anchor, $$props) {
 
 			children: ($$anchor, $$slotProps) => {
 				var form_1 = root_18();
-				var div_75 = $.child(form_1);
-				var div_76 = $.child(div_75);
-				var input_3 = $.sibling($.child(div_76));
+				var div_76 = $.child(form_1);
+				var div_77 = $.child(div_76);
+				var input_3 = $.sibling($.child(div_77));
 
 				$.remove_input_defaults(input_3);
-				$.reset(div_76);
-
-				var div_77 = $.sibling(div_76, 2);
-				var input_4 = $.sibling($.child(div_77));
-
-				$.remove_input_defaults(input_4);
 				$.reset(div_77);
 
 				var div_78 = $.sibling(div_77, 2);
-				var div_79 = $.child(div_78);
-				var div_80 = $.child(div_79);
-				var input_5 = $.sibling($.child(div_80));
+				var input_4 = $.sibling($.child(div_78));
 
-				$.remove_input_defaults(input_5);
-				$.reset(div_80);
-				$.reset(div_79);
-
-				var div_81 = $.sibling(div_79, 2);
-				var div_82 = $.child(div_81);
-				var input_6 = $.sibling($.child(div_82));
-
-				$.remove_input_defaults(input_6);
-				$.reset(div_82);
-				$.reset(div_81);
+				$.remove_input_defaults(input_4);
 				$.reset(div_78);
 
-				var div_83 = $.sibling(div_78, 2);
-				var div_84 = $.child(div_83);
+				var div_79 = $.sibling(div_78, 2);
+				var div_80 = $.child(div_79);
+				var div_81 = $.child(div_80);
+				var input_5 = $.sibling($.child(div_81));
+
+				$.remove_input_defaults(input_5);
+				$.reset(div_81);
+				$.reset(div_80);
+
+				var div_82 = $.sibling(div_80, 2);
+				var div_83 = $.child(div_82);
+				var input_6 = $.sibling($.child(div_83));
+
+				$.remove_input_defaults(input_6);
+				$.reset(div_83);
+				$.reset(div_82);
+				$.reset(div_79);
+
+				var div_84 = $.sibling(div_79, 2);
 				var div_85 = $.child(div_84);
-				var input_7 = $.sibling($.child(div_85));
+				var div_86 = $.child(div_85);
+				var input_7 = $.sibling($.child(div_86));
 
 				$.remove_input_defaults(input_7);
+				$.reset(div_86);
 				$.reset(div_85);
-				$.reset(div_84);
 
-				var div_86 = $.sibling(div_84, 2);
-				var div_87 = $.child(div_86);
-				var input_8 = $.sibling($.child(div_87));
+				var div_87 = $.sibling(div_85, 2);
+				var div_88 = $.child(div_87);
+				var input_8 = $.sibling($.child(div_88));
 
 				$.remove_input_defaults(input_8);
+				$.reset(div_88);
 				$.reset(div_87);
-				$.reset(div_86);
-				$.reset(div_83);
+				$.reset(div_84);
 
-				var node_13 = $.sibling(div_83, 2);
+				var node_13 = $.sibling(div_84, 2);
 
 				{
 					var consequent_10 = ($$anchor) => {
@@ -1141,16 +1176,28 @@ export default function NodesView($$anchor, $$props) {
 					});
 				}
 
-				var div_88 = $.sibling(node_13, 2);
-				var button_14 = $.child(div_88);
+				var div_89 = $.sibling(node_13, 2);
+				var select_2 = $.sibling($.child(div_89), 2);
+				var option_4 = $.child(select_2);
+
+				option_4.value = option_4.__value = 'public';
+
+				var option_5 = $.sibling(option_4);
+
+				option_5.value = option_5.__value = 'staff_only';
+				$.reset(select_2);
+				$.reset(div_89);
+
+				var div_90 = $.sibling(div_89, 2);
+				var button_14 = $.child(div_90);
 				var button_15 = $.sibling(button_14, 2);
-				var text_46 = $.child(button_15, true);
+				var text_48 = $.child(button_15, true);
 
 				$.reset(button_15);
-				$.reset(div_88);
-				$.reset(div_75);
+				$.reset(div_90);
+				$.reset(div_76);
 				$.reset(form_1);
-				$.template_effect(() => $.set_text(text_46, $.get(editingClusterId) ? 'Save Region' : 'Create Region'));
+				$.template_effect(() => $.set_text(text_48, $.get(editingClusterId) ? 'Save Region' : 'Create Region'));
 				$.event('submit', form_1, submitCluster);
 				$.bind_value(input_3, () => $.get(clsCode), ($$value) => $.set(clsCode, $$value));
 				$.bind_value(input_4, () => $.get(clsName), ($$value) => $.set(clsName, $$value));
@@ -1158,6 +1205,7 @@ export default function NodesView($$anchor, $$props) {
 				$.bind_value(input_6, () => $.get(clsCity), ($$value) => $.set(clsCity, $$value));
 				$.bind_value(input_7, () => $.get(clsWgCidr), ($$value) => $.set(clsWgCidr, $$value));
 				$.bind_value(input_8, () => $.get(clsCtCidr), ($$value) => $.set(clsCtCidr, $$value));
+				$.bind_select_value(select_2, () => $.get(clsVisibility), ($$value) => $.set(clsVisibility, $$value));
 
 				$.delegated('click', button_14, () => {
 					$.set(showClusterModal, false);
@@ -1194,65 +1242,82 @@ export default function NodesView($$anchor, $$props) {
 
 			children: ($$anchor, $$slotProps) => {
 				var form_2 = root_19();
-				var div_89 = $.child(form_2);
-				var div_90 = $.child(div_89);
-				var select_2 = $.sibling($.child(div_90), 2);
+				var div_91 = $.child(form_2);
+				var div_92 = $.child(div_91);
+				var select_3 = $.sibling($.child(div_92), 2);
 
-				$.each(select_2, 21, () => store.data.clusters, (c) => c.id, ($$anchor, c) => {
-					var option_4 = root();
-					var text_47 = $.child(option_4);
+				$.each(select_3, 21, () => store.data.clusters, (c) => c.id, ($$anchor, c) => {
+					var option_6 = root();
+					var text_49 = $.child(option_6);
 
-					$.reset(option_4);
+					$.reset(option_6);
 
-					var option_4_value = {};
+					var option_6_value = {};
 
 					$.template_effect(() => {
-						$.set_text(text_47, `${$.get(c).code ?? ''} — ${$.get(c).display_name ?? ''}`);
+						$.set_text(text_49, `${$.get(c).code ?? ''} — ${$.get(c).display_name ?? ''}`);
 
-						if (option_4_value !== (option_4_value = $.get(c).id)) {
-							option_4.value = (option_4.__value = $.get(c).id) ?? '';
+						if (option_6_value !== (option_6_value = $.get(c).id)) {
+							option_6.value = (option_6.__value = $.get(c).id) ?? '';
 						}
 					});
 
-					$.append($$anchor, option_4);
+					$.append($$anchor, option_6);
 				});
 
-				$.reset(select_2);
-				$.reset(div_90);
-
-				var div_91 = $.sibling(div_90, 2);
-				var select_3 = $.sibling($.child(div_91), 2);
-				var option_5 = $.child(select_3);
-
-				option_5.value = option_5.__value = 'ssd';
-
-				var option_6 = $.sibling(option_5);
-
-				option_6.value = option_6.__value = 'hdd';
-
-				var option_7 = $.sibling(option_6);
-
-				option_7.value = option_7.__value = 'ssd,hdd';
 				$.reset(select_3);
-				$.reset(div_91);
+				$.reset(div_92);
 
-				var label_1 = $.sibling(div_91, 2);
+				var div_93 = $.sibling(div_92, 2);
+				var select_4 = $.sibling($.child(div_93), 2);
+				var option_7 = $.child(select_4);
+
+				option_7.value = option_7.__value = 'ssd';
+
+				var option_8 = $.sibling(option_7);
+
+				option_8.value = option_8.__value = 'hdd';
+
+				var option_9 = $.sibling(option_8);
+
+				option_9.value = option_9.__value = 'ssd,hdd';
+				$.reset(select_4);
+				$.reset(div_93);
+
+				var div_94 = $.sibling(div_93, 2);
+				var select_5 = $.sibling($.child(div_94), 2);
+				var option_10 = $.child(select_5);
+
+				option_10.value = option_10.__value = 'all';
+
+				var option_11 = $.sibling(option_10);
+
+				option_11.value = option_11.__value = 'preconfigured';
+
+				var option_12 = $.sibling(option_11);
+
+				option_12.value = option_12.__value = 'flexible';
+				$.reset(select_5);
+				$.reset(div_94);
+
+				var label_1 = $.sibling(div_94, 2);
 				var input_10 = $.child(label_1);
 
 				$.remove_input_defaults(input_10);
 				$.next(2);
 				$.reset(label_1);
 
-				var div_92 = $.sibling(label_1, 2);
-				var button_16 = $.child(div_92);
+				var div_95 = $.sibling(label_1, 2);
+				var button_16 = $.child(div_95);
 
 				$.next(2);
-				$.reset(div_92);
-				$.reset(div_89);
+				$.reset(div_95);
+				$.reset(div_91);
 				$.reset(form_2);
 				$.event('submit', form_2, submitEditNode);
-				$.bind_select_value(select_2, () => $.get(editNodeCluster), ($$value) => $.set(editNodeCluster, $$value));
-				$.bind_select_value(select_3, () => $.get(editNodeTiers), ($$value) => $.set(editNodeTiers, $$value));
+				$.bind_select_value(select_3, () => $.get(editNodeCluster), ($$value) => $.set(editNodeCluster, $$value));
+				$.bind_select_value(select_4, () => $.get(editNodeTiers), ($$value) => $.set(editNodeTiers, $$value));
+				$.bind_select_value(select_5, () => $.get(editNodePlans), ($$value) => $.set(editNodePlans, $$value));
 				$.bind_checked(input_10, () => $.get(editNodeCordoned), ($$value) => $.set(editNodeCordoned, $$value));
 
 				$.delegated('click', button_16, () => {

@@ -6,7 +6,7 @@ import WizardStepper from "/components/WizardStepper.js";
 import LiveOperationStepper from "/components/LiveOperationStepper.js";
 
 var root = $.from_html(`<button class="menu-item" type="button" role="menuitem">Recommended DNS Records</button>`);
-var root_1 = $.from_html(`<tr><td style="font-weight: 500"> </td><td><span class="badge badge-outline"> </span></td><td><span class="badge badge-secondary"> </span></td><td class="as-mono"> </td><td class="as-mono" style="font-size: var(--text-xs)"> </td><td><button class="button button-ghost button-icon button-sm" type="button">⋮</button> <div popover="" class="menu" role="menu" tabindex="-1" data-side="bottom" data-align="end"><!> <button class="menu-item menu-item-destructive" type="button" role="menuitem">Delete Application</button></div></td></tr>`);
+var root_1 = $.from_html(`<tr><td style="font-weight: 500"> </td><td><span class="badge badge-outline"> </span></td><td><span class="badge badge-secondary"> </span></td><td class="as-mono"> </td><td class="as-mono" style="font-size: var(--text-xs)"> </td><td><button class="button button-ghost button-icon button-sm" type="button">⋮</button> <div popover="" class="menu" role="menu" tabindex="-1" data-side="bottom" data-align="end"><!> <button class="menu-item" data-variant="destructive" type="button" role="menuitem">Delete Application</button></div></td></tr>`);
 var root_2 = $.from_html(`<tr><td colspan="6" class="as-muted">No applications in this project yet.</td></tr>`);
 var root_3 = $.from_html(`<div class="field"><label class="label" for="gw_n">Application Name</label><input class="input" id="gw_n" placeholder="my-rails-app" required=""/></div> <div class="field"><label class="label" for="gw_r">GitHub / GitLab Repository URL</label><input class="input as-mono" id="gw_r" placeholder="https://github.com/org/repo.git" required=""/></div> <div class="section" style="--gap: 0.75rem"><div class="col col-1-2"><div class="field"><label class="label" for="gw_b">Branch</label><input class="input as-mono" id="gw_b"/></div></div> <div class="col col-1-2"><div class="field"><label class="label" for="gw_rt">Runtime Preset</label> <select class="select" id="gw_rt"><option>Ruby on Rails</option><option>Laravel (PHP)</option><option>Node.js</option><option>Avant</option><option>Go</option><option>Custom</option></select></div></div></div> <div class="dialog-footer"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="button">Next →</button></div>`, 1);
 var root_4 = $.from_html(`<div class="section" style="--gap: 0.75rem"><div class="col col-1-3"><div class="field"><label class="label" for="gw_i">Instances</label><input class="input" id="gw_i" type="number" min="1" max="10"/></div></div> <div class="col col-1-3"><div class="field"><label class="label" for="gw_m">RAM (MB)</label><input class="input" id="gw_m" type="number" min="512" step="512"/></div></div> <div class="col col-1-3"><div class="field"><label class="label" for="gw_d">Disk (GB)</label><input class="input" id="gw_d" type="number" min="10" step="10"/></div></div></div> <div class="dialog-footer"><button class="button button-outline" type="button">← Back</button> <button class="button" type="button">Next →</button></div>`, 1);
@@ -30,7 +30,7 @@ var root_21 = $.from_html(`<form><div class="field-group"><div class="field"><la
 var root_22 = $.from_html(`<tr><td><span class="badge badge-outline"> </span></td><td class="as-mono" style="font-size: var(--text-xs)"> </td><td class="as-mono" style="font-size: var(--text-xs)"> </td><td class="as-mono"> </td><td><button class="button button-outline button-sm" type="button">Copy</button></td></tr>`);
 var root_23 = $.from_html(`<tr><td colspan="5" class="as-muted">No public IPv4 or IPv6 ingress addresses detected yet.</td></tr>`);
 var root_24 = $.from_html(`<div class="stack" style="--stack-gap: 0.75rem"><div class="table-wrap"><table class="table"><thead><tr><th>Type</th><th>Host / Domain</th><th>Value</th><th>TTL</th><th></th></tr></thead><tbody></tbody></table></div> <div class="dialog-footer"><button class="button" type="button">Done</button></div></div>`);
-var root_25 = $.from_html(`<header class="as-page-header"><div><h1 class="as-page-title">Applications</h1> <p class="as-page-desc">Transparent HTTP, HTTPS (Let's Encrypt / Self-Signed), and TCP ingress wired directly to your Cloud Servers.</p></div> <div class="cluster" style="--cluster-gap: 0.5rem"><button class="button button-outline button-sm" type="button">Migrate Backup</button> <button class="button button-outline button-sm" type="button">Deploy Git App</button> <button class="button button-sm" type="button">+ New Application</button></div></header> <div class="card"><div class="card-header"><div class="card-title"> </div></div> <div class="card-content"><div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th>Protocol</th><th>Visibility</th><th>Port</th><th>Domains</th><th style="width: 4rem">Actions</th></tr></thead><tbody></tbody></table></div></div></div> <!> <!> <!> <!>`, 1);
+var root_25 = $.from_html(`<header class="as-page-header"><div><h1 class="as-page-title">Applications</h1></div> <div class="cluster" style="--cluster-gap: 0.5rem"><button class="button button-outline button-sm" type="button">Migrate Backup</button> <button class="button button-outline button-sm" type="button">Deploy Git App</button> <button class="button button-sm" type="button">+ New Application</button></div></header> <div class="card"><div class="card-header"><div class="card-title"> </div></div> <div class="card-content"><div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th>Protocol</th><th>Visibility</th><th>Port</th><th>Domains</th><th style="width: 4rem">Actions</th></tr></thead><tbody></tbody></table></div></div></div> <!> <!> <!> <!>`, 1);
 
 export default function AppsView($$anchor, $$props) {
 	$.push($$props, true);
@@ -104,6 +104,20 @@ export default function AppsView($$anchor, $$props) {
 		}
 	}
 
+	async function ensureServersLoaded() {
+		if (store.data.computing.length) return;
+
+		try {
+			const pid = store.activeProject
+				? '?project_id=' + encodeURIComponent(store.activeProject)
+				: '';
+
+			const rows = await api('GET', '/api/v1/containers' + pid);
+
+			store.data.computing = rows || [];
+		} catch {}
+	}
+
 	function openCreate() {
 		$.set(pName, '');
 		$.set(pProtocol, 'https');
@@ -117,10 +131,7 @@ export default function AppsView($$anchor, $$props) {
 		$.set(pCertPem, '');
 		$.set(pKeyPem, '');
 		$.set(showCreate, true);
-
-		if (!store.data.computing.length) {
-			loadTab('computing');
-		}
+		ensureServersLoaded();
 	}
 
 	async function openDnsRecommendations(proxyId) {
@@ -416,6 +427,7 @@ export default function AppsView($$anchor, $$props) {
 			return $.get(showGitWizard);
 		},
 		title: 'Deploy Git Application',
+		maxWidth: '44rem',
 		onclose: () => {
 			$.set(showGitWizard, false);
 		},
@@ -1227,7 +1239,8 @@ export default function AppsView($$anchor, $$props) {
 
 	$.template_effect(() => $.set_text(text, `Active Applications (${$.get(projectProxies).length ?? ''})`));
 
-	$.delegated('click', button, () => {
+	$.delegated('click', button, async () => {
+		await ensureServersLoaded();
 		$.set(migrateJob, null);
 		$.set(mServerId, $.get(projectServers)[0]?.id || '', true);
 		$.set(mFilesUrl, '');

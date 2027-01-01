@@ -60,6 +60,7 @@ function emptyData() {
 		orgMembers: [],
 		activeOrgId: '',
 		users: [],
+		staffRoles: [],
 		audit: []
 	};
 }
@@ -67,7 +68,9 @@ function emptyData() {
 export const store = $.proxy({
 	token: loadSavedToken(),
 	rememberMe: HAS_DOM ? Boolean(localStorage.getItem('as_token')) : false,
-	theme: HAS_DOM ? localStorage.getItem('as_theme') || 'dark' : 'dark',
+	theme: HAS_DOM
+		? localStorage.getItem('as_theme') === 'dark' ? 'dark' : 'light'
+		: 'light',
 	loginError: '',
 	totpError: '',
 	loading: false,
@@ -165,6 +168,11 @@ export function applyTheme() {
 
 	root.classList.remove('dark', 'light');
 	root.classList.add(store.theme === 'light' ? 'light' : 'dark');
+
+	const meta = document.querySelector('meta[name="theme-color"]');
+
+	if (meta) meta.setAttribute('content', store.theme === 'dark' ? 'oklch(0.145 0 0)' : 'oklch(1 0 0)');
+
 	localStorage.setItem('as_theme', store.theme);
 }
 
@@ -225,9 +233,10 @@ export function tabForPath(p) {
 	if (path === '/admin/templates') return 'templates';
 	if (path === '/admin/plans') return 'plans';
 	if (path === '/admin/dns') return 'admin_dns';
-	if (path === '/admin/ops') return 'admin_ops';
+	if (path === '/admin/ops' || path === '/admin/ips' || path === '/admin/backups' || path === '/admin/email' || path === '/admin/support') return 'admin_ops';
 	if (path === '/admin/tether') return 'tether';
 	if (path === '/admin/users') return 'users';
+	if (path === '/admin/roles') return 'roles';
 	if (path === '/admin/audit') return 'audit';
 	if (path === '/dns' || path.startsWith('/dns/')) return 'dns';
 	if (path === '/apps') return 'applications';
@@ -592,13 +601,17 @@ export async function loadTab(tab, force = false, paramId = '') {
 
 			store.data.adminDns = d;
 		} else if (tab === 'admin_ops') {
-			const [smtp, users] = await Promise.all([
+			const [smtp, users, nodes] = await Promise.all([
 				g('/api/v1/admin/smtp', (d) => {
 					store.data.smtp = d;
 				}).catch(() => null),
 
 				g('/api/v1/users', (d) => {
 					store.data.users = d || [];
+				}).catch(() => []),
+
+				g('/api/v1/nodes', (d) => {
+					store.data.nodes = d || [];
 				}).catch(() => [])
 			]);
 
@@ -606,6 +619,7 @@ export async function loadTab(tab, force = false, paramId = '') {
 
 			store.data.smtp = smtp;
 			store.data.users = users || [];
+			store.data.nodes = nodes || [];
 		} else if (tab === 'computing') {
 			const [cts, nodes, clusters] = await Promise.all([
 				g('/api/v1/containers', (d) => {
@@ -655,14 +669,10 @@ export async function loadTab(tab, force = false, paramId = '') {
 
 			store.data.dnsRecords = recs || [];
 		} else if (tab === 'applications') {
-			const [proxies, svcs, certs] = await Promise.all([
+			const [proxies, certs] = await Promise.all([
 				g('/api/v1/proxies', (d) => {
 					store.data.applications = d || [];
 				}),
-
-				g('/api/v1/services' + pid, (d) => {
-					store.data.databases = (d || []).filter((s) => s.category === 'application');
-				}).catch(() => []),
 
 				g('/api/v1/certificates', (d) => {
 					store.data.certificates = d || [];
@@ -672,7 +682,6 @@ export async function loadTab(tab, force = false, paramId = '') {
 			if (seq !== _tabSeq) return;
 
 			store.data.applications = proxies || [];
-			store.data.databases = (svcs || []).filter((s) => s.category === 'application');
 			store.data.certificates = certs || [];
 		} else if (tab === 'databases' || tab === 'cache' || tab === 'storage') {
 			const cat = tab === 'databases'
@@ -771,13 +780,28 @@ export async function loadTab(tab, force = false, paramId = '') {
 
 			store.data.orgMembers = members || [];
 		} else if (tab === 'users') {
-			const users = await g('/api/v1/users', (d) => {
-				store.data.users = d || [];
-			});
+			const [users, roles] = await Promise.all([
+				g('/api/v1/users', (d) => {
+					store.data.users = d || [];
+				}),
+
+				g('/api/v1/admin/staff-roles', (d) => {
+					store.data.staffRoles = d || [];
+				}).catch(() => [])
+			]);
 
 			if (seq !== _tabSeq) return;
 
 			store.data.users = users || [];
+			store.data.staffRoles = roles || [];
+		} else if (tab === 'roles') {
+			const roles = await g('/api/v1/admin/staff-roles', (d) => {
+				store.data.staffRoles = d || [];
+			});
+
+			if (seq !== _tabSeq) return;
+
+			store.data.staffRoles = roles || [];
 		} else if (tab === 'audit') {
 			const audit = await g('/api/v1/audit', (d) => {
 				store.data.audit = d || [];

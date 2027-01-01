@@ -11,9 +11,9 @@ var root_4 = $.from_html(`<tr><td class="as-mono"> </td><td><span class="badge b
 var root_5 = $.from_html(`<tr><td colspan="6" class="as-muted">No DNS records yet.</td></tr>`);
 var root_6 = $.from_html(`<div class="card"><div class="card-header"><div class="card-title"> </div> <div class="card-action"><div class="cluster" style="--cluster-gap: 0.5rem"><input class="input" type="search" style="width: 12rem" placeholder="Filter records…"/> <button class="button button-outline button-sm" type="button">Export BIND</button> <button class="button button-outline button-sm" type="button">Import BIND</button> <button class="button button-sm" type="button">+ Add Record</button></div></div></div> <div class="card-content"><div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th>Type</th><th>Value</th><th>TTL</th><th>Priority</th><th>Actions</th></tr></thead><tbody></tbody></table></div></div></div>`);
 var root_7 = $.from_html(`<form><div class="field-group"><div class="field"><label class="label" for="zn_d">Domain Name</label><input class="input as-mono" id="zn_d" placeholder="example.com" required=""/></div> <div class="dialog-footer"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit">Create Zone</button></div></div></form>`);
-var root_8 = $.from_html(`<form><div class="field-group"><div class="section" style="--gap: 0.75rem"><div class="col col-1-2"><div class="field"><label class="label" for="dr_n">Name</label><input class="input as-mono" id="dr_n" required=""/></div></div> <div class="col col-1-2"><div class="field"><label class="label" for="dr_t">Type</label> <select class="select" id="dr_t"><option>A</option><option>AAAA</option><option>CNAME</option><option>TXT</option><option>MX</option><option>SRV</option><option>CAA</option></select></div></div></div> <div class="field"><label class="label" for="dr_v">Value</label><input class="input as-mono" id="dr_v" placeholder="147.135.39.208" required=""/></div> <div class="section" style="--gap: 0.75rem"><div class="col col-1-2"><div class="field"><label class="label" for="dr_ttl">TTL</label><input class="input" id="dr_ttl" type="number" min="60"/></div></div> <div class="col col-1-2"><div class="field"><label class="label" for="dr_pr">Priority (MX/SRV)</label><input class="input" id="dr_pr" type="number" min="0"/></div></div></div> <div class="dialog-footer"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit">Add Record</button></div></div></form>`);
+var root_8 = $.from_html(`<form><div class="field-group"><div class="section" style="--gap: 0.75rem"><div class="col col-1-2"><div class="field"><label class="label" for="dr_n">Name</label><input class="input as-mono" id="dr_n" required=""/></div></div> <div class="col col-1-2"><div class="field"><label class="label" for="dr_t">Type</label> <select class="select" id="dr_t"><option>A</option><option>AAAA</option><option>CNAME</option><option>TXT</option><option>MX</option><option>SRV</option><option>CAA</option></select></div></div></div> <div class="field"><label class="label" for="dr_v">Value</label><input class="input as-mono" id="dr_v" placeholder="147.135.39.208" required=""/></div> <div class="section" style="--gap: 0.75rem"><div class="col col-1-2"><div class="field"><label class="label" for="dr_ttl">TTL</label><input class="input" id="dr_ttl" type="number" min="60"/></div></div> <div class="col col-1-2"><div class="field"><label class="label" for="dr_pr">Priority (MX/SRV)</label><input class="input" id="dr_pr" type="number" min="0"/></div></div></div> <div class="dialog-footer"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit"> </button></div></div></form>`);
 var root_9 = $.from_html(`<form><div class="field-group"><div class="field"><label class="label" for="bind_txt">BIND Text Zonefile</label> <textarea class="textarea as-mono" id="bind_txt" rows="8" placeholder="$TTL 300 @ IN A 203.0.113.10" required=""></textarea></div> <div class="dialog-footer"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit">Import Records</button></div></div></form>`);
-var root_10 = $.from_html(`<header class="as-page-header"><div><h1 class="as-page-title">Managed DNS</h1> <p class="as-page-desc">Stage records or import BIND zonefiles immediately; propagation activates once domain nameservers match your assigned pair.</p></div> <div><button class="button button-sm" type="button">+ Add Domain</button></div></header> <div class="stack" style="--stack-gap: 1rem"><div class="card"><div class="card-header"><div class="card-title"> </div></div> <div class="card-content"><div class="table-wrap"><table class="table"><thead><tr><th>Domain</th><th>Status</th><th>Assigned Nameservers</th><th>Actions</th></tr></thead><tbody></tbody></table></div></div></div> <!></div> <!> <!> <!>`, 1);
+var root_10 = $.from_html(`<header class="as-page-header"><div><h1 class="as-page-title">Managed DNS</h1></div> <div><button class="button button-sm" type="button">+ Add Domain</button></div></header> <div class="stack" style="--stack-gap: 1rem"><div class="card"><div class="card-header"><div class="card-title"> </div></div> <div class="card-content"><div class="table-wrap"><table class="table"><thead><tr><th>Domain</th><th>Status</th><th>Assigned Nameservers</th><th>Actions</th></tr></thead><tbody></tbody></table></div></div></div> <!></div> <!> <!> <!>`, 1);
 
 export default function DnsView($$anchor, $$props) {
 	$.push($$props, true);
@@ -563,11 +563,14 @@ export default function DnsView($$anchor, $$props) {
 
 				var div_31 = $.sibling(div_26, 2);
 				var button_11 = $.child(div_31);
+				var button_12 = $.sibling(button_11, 2);
+				var text_10 = $.child(button_12, true);
 
-				$.next(2);
+				$.reset(button_12);
 				$.reset(div_31);
 				$.reset(div_19);
 				$.reset(form_1);
+				$.template_effect(() => $.set_text(text_10, $.get(editingRecId) ? 'Save Record' : 'Add Record'));
 				$.event('submit', form_1, createRecord);
 				$.bind_value(input_2, () => $.get(rName), ($$value) => $.set(rName, $$value));
 				$.bind_select_value(select, () => $.get(rType), ($$value) => $.set(rType, $$value));
@@ -613,7 +616,7 @@ export default function DnsView($$anchor, $$props) {
 				$.reset(div_33);
 
 				var div_34 = $.sibling(div_33, 2);
-				var button_12 = $.child(div_34);
+				var button_13 = $.child(div_34);
 
 				$.next(2);
 				$.reset(div_34);
@@ -622,7 +625,7 @@ export default function DnsView($$anchor, $$props) {
 				$.event('submit', form_2, importBind);
 				$.bind_value(textarea, () => $.get(bindText), ($$value) => $.set(bindText, $$value));
 
-				$.delegated('click', button_12, () => {
+				$.delegated('click', button_13, () => {
 					$.set(showBindModal, false);
 				});
 
