@@ -78,6 +78,14 @@ fn main {
     t.check_eq(api.handle(make_req("GET", "/css/alumna.css")).status, 200, "alumna.css 200")
     t.check_eq(api.handle(make_req("GET", "/css/alumna-shadcn.css")).status, 200, "alumna-shadcn.css 200")
     t.check_eq(api.handle(make_req("GET", "/css/airsailer.css")).status, 200, "airsailer.css 200")
+    t.check_eq(api.handle(make_req("GET", "/components/App.css")).status, 200, "App.css 200 avoids serial 404 probe")
+    t.check(ui_html.contains("<link rel=\"modulepreload\" href=\"/components/App.js\">"), "UI preloads core SPA boot modules")
+    gz_r = api.handle(http.Request.build("GET", "/css/alumna-shadcn.css", [
+      http.Header { name: "Accept-Encoding", value: "gzip, deflate" }
+    ]))
+    t.check_eq(gz_r.status, 200, "pre-gzipped CSS 200")
+    t.check_eq(gz_r.headers().get("content-encoding") ?? "", "gzip", "pre-gzipped CSS sets Content-Encoding: gzip")
+    t.check_eq(gz_r.headers().get("vary") ?? "", "Accept-Encoding", "pre-gzipped CSS sets Vary: Accept-Encoding")
 
     // 2. Protected route rejects unauthenticated
     unauth = api.handle(make_req("GET", "/api/v1/nodes"))
@@ -95,6 +103,11 @@ fn main {
     }
     tok = login_doc.str("token") ?? ""
     t.check(tok.size >= 32, "session token issued")
+
+    bs_r = api.handle(make_req("GET", "/api/v1/bootstrap", "", tok))
+    t.check_eq(bs_r.status, 200, "GET /api/v1/bootstrap 200")
+    bs_body = bs_r.body_text() ?? ""
+    t.check(bs_body.contains("\"me\":") && bs_body.contains("\"features\":") && bs_body.contains("\"notifications\":") && bs_body.contains("\"orgs\":"), "GET /api/v1/bootstrap returns me, features, notifications, and orgs in 1 RTT")
 
     // 4. Setup & verify TOTP 2FA
     setup_r = api.handle(make_req("POST", "/api/v1/auth/totp/setup", "", tok))

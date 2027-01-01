@@ -162,17 +162,13 @@ export async function boot() {
     return;
   }
   try {
-    const [res, feat, ntfs, orgs] = await Promise.all([
-      api('GET', '/api/v1/auth/me'),
-      api('GET', '/api/v1/features').catch(() => ({ dns_enabled: false, dns_base_domain: 'ns.airsailer.io', support_enabled: false, show_pricing: true })),
-      api('GET', '/api/v1/notifications').catch(() => []),
-      api('GET', '/api/v1/orgs').catch(() => [])
-    ]);
+    const bs = await api('GET', '/api/v1/bootstrap');
+    const res = bs.me || {};
     store.me = res.user;
-    store.features = feat || store.features;
-    store.data.notifications = ntfs || [];
+    store.features = bs.features || store.features;
+    store.data.notifications = bs.notifications || [];
     store.projects = res.projects || [];
-    store.orgs = orgs || [];
+    store.orgs = bs.orgs || [];
     if (!store.projects.some(p => p.id === store.activeProject)) {
       store.activeProject = store.projects.length ? store.projects[0].id : '';
     }

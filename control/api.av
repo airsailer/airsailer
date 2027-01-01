@@ -166,6 +166,15 @@ pub class ControlApi {
     }
     if method == "GET" && !path.starts_with("/api/") {
       if asset = lookup_ui_asset(path) {
+        ae = (req.header("accept-encoding") ?? "").to_lower()
+        if asset.gzip_body.size > 0 && ae.contains("gzip") {
+          return http.Response.bytes(asset.gzip_body, 200)
+            .header("Content-Type", asset.content_type)
+            .header("Content-Encoding", "gzip")
+            .header("Vary", "Accept-Encoding")
+            .header("X-Content-Type-Options", "nosniff")
+            .header("Cache-Control", asset.cache_control)
+        }
         return http.Response.text(asset.body, 200)
           .header("Content-Type", asset.content_type)
           .header("X-Content-Type-Options", "nosniff")
@@ -233,6 +242,9 @@ pub class ControlApi {
 
     if method == "GET" && path == "/api/v1/auth/me" {
       return self.handle_me(cdb, sess, via_tether)
+    }
+    if method == "GET" && path == "/api/v1/bootstrap" {
+      return self.handle_bootstrap(cdb, sess, via_tether)
     }
     if method == "POST" && path == "/api/v1/auth/password-change" {
       return self.handle_password_change(cdb, sess, raw_token, body)
@@ -3838,6 +3850,21 @@ pub class ControlApi {
     for ip in created_ips { _ = b.add(ip) }
     _ = b.end()
     http.Response.json(b.end().to_s(), 201).header("Cache-Control", "no-store")
+  }
+
+  fn handle_bootstrap(cdb: ControlDb, sess: SessionRow, via_tether: Bool): http.Response {
+    me_r = self.handle_me(cdb, sess, via_tether)
+    if me_r.status != 200 {
+      return me_r
+    }
+    me_body = me_r.body_text() ?? "{}"
+    feat_r = self.handle_get_features(cdb)
+    feat_body = if feat_r.status == 200 { feat_r.body_text() ?? "{}" } else { "{}" }
+    ntf_r = self.handle_list_notifications(cdb, sess)
+    ntf_body = if ntf_r.status == 200 { ntf_r.body_text() ?? "[]" } else { "[]" }
+    org_r = self.handle_list_orgs(cdb, sess)
+    org_body = if org_r.status == 200 { org_r.body_text() ?? "[]" } else { "[]" }
+    ok_json("{\"me\":${me_body},\"features\":${feat_body},\"notifications\":${ntf_body},\"orgs\":${org_body}}")
   }
 
   fn handle_delete_service(cdb: ControlDb, sess: SessionRow, service_id: String): http.Response {

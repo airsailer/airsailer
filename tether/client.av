@@ -269,20 +269,38 @@ pub fn tether_request_timeout_ms(method: String, path: String): Int {
 }
 
 // Computes the strict CSP header for HTML responses, dynamically pinning the exact
-// SHA-256 hash of an Alumna `<script type="importmap">...</script>` block when present.
+// SHA-256 hash of every inline `<script>...</script>` block (such as the theme-sync
+// snippet and Alumna's `<script type="importmap">`) without enabling `'unsafe-inline'`.
 pub fn build_tether_html_csp(html: String): String {
-  open_tag = "<script type=\"importmap\">"
-  close_tag = "</script>"
-  script_src = "'self'"
-  if start_idx = html.index_of(open_tag) {
-    body_start = start_idx + open_tag.size
-    rest = html.slice(body_start, html.size)
-    if end_rel = rest.index_of(close_tag) {
-      inner = rest.slice(0, end_rel)
-      h = digest.sha256(inner.bytes).to_base64()
-      script_src = "'self' 'sha256-${h}'"
+  parts: Array(String) = ["'self'"]
+  pos = 0
+  while pos < html.size {
+    rest = html.slice(pos, html.size)
+    open_rel = switch rest.index_of("<script") {
+      case idx: Int { idx }
+      case nil { break }
     }
+    tag_start = pos + open_rel
+    after_open = html.slice(tag_start, html.size)
+    gt_rel = switch after_open.index_of(">") {
+      case idx: Int { idx }
+      case nil { break }
+    }
+    attrs = after_open.slice(7, gt_rel)
+    body_start = tag_start + gt_rel + 1
+    after_gt = html.slice(body_start, html.size)
+    close_rel = switch after_gt.index_of("</script>") {
+      case idx: Int { idx }
+      case nil { break }
+    }
+    if !attrs.contains("src=") && close_rel > 0 {
+      inner = after_gt.slice(0, close_rel)
+      h = digest.sha256(inner.bytes).to_base64()
+      parts.push("'sha256-${h}'")
+    }
+    pos = body_start + close_rel + 9
   }
+  script_src = parts.join(" ")
   "default-src 'self'; script-src ${script_src}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'"
 }
 
@@ -311,7 +329,11 @@ pub fn forward_tether_ui_request(
   switch call_fn(req.method, target_url, body, bearer, cfg.ca_file, cfg.cert_file, cfg.key_file, cfg.device_secret) {
     case rep: MtlsHttpReply {
       cc = if rep.status == 200 && is_cacheable_tether_asset(req.method, raw_path) {
-        "private, max-age=300"
+        if raw_path.starts_with("/_alumna/vendor/") {
+          "private, max-age=31536000, immutable"
+        } else {
+          "private, max-age=3600"
+        }
       } else {
         "no-store"
       }

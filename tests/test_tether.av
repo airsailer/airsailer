@@ -364,7 +364,8 @@ fn test_tether_enrollment_and_live_mtls_ui {
   assert_true((r_ui.headers().get("x-frame-options") ?? "") == "DENY" && (r_ui.headers().get("x-content-type-options") ?? "") == "nosniff" && ui_csp.contains("script-src 'self' 'sha256-"), "tether preserves CSP with importmap SHA-256 hash, X-Frame-Options, and nosniff headers on HTML")
 
   r_css = fwd(http.Request.build("GET", "/css/alumna-shadcn.css"))
-  assert_true(r_css.status == 200 && (r_css.headers().get("content-type") ?? "").contains("text/css") && (r_css.headers().get("cache-control") ?? "").contains("max-age=300"), "tether forwards Alumna ShadCN CSS with text/css and browser cache header")
+  assert_true(r_css.status == 200 && (r_css.headers().get("content-type") ?? "").contains("text/css") && (r_css.headers().get("cache-control") ?? "").contains("max-age=3600"), "tether forwards Alumna ShadCN CSS with text/css and browser cache header")
+  assert_true(ui_csp.split("'sha256-").size == 3, "tether CSP hashes both inline theme-sync script and importmap")
 
   r_hlth = fwd(http.Request.build("GET", "/api/v1/health"))
   assert_true(r_hlth.status == 200 && (r_hlth.body_text() ?? "").contains("airsailer-control"), "tether reuses keep-alive mTLS connection for /api/v1/health")

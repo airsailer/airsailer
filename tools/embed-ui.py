@@ -1,9 +1,15 @@
 #!/usr/bin/env python3
-"""Generates control/ui.av embedding all compiled Alumna Frontend assets from ui/build/."""
+"""Generates control/ui.av embedding all compiled Alumna Frontend assets from ui/build/.
+
+Also injects <link rel="modulepreload"> hints for the core SPA boot graph into
+ui/build/index.html, writes an empty components/App.css placeholder so Alumna's
+runtime skips its serial 404 probe, hashes every inline <script> block for strict
+CSP, and pre-compresses JS/CSS assets with deterministic gzip (mtime=0).
+"""
 
 import base64
+import gzip
 import hashlib
-import os
 import re
 from pathlib import Path
 
@@ -19,38 +25,93 @@ MIME = {
     ".json": "application/json; charset=utf-8",
 }
 
+CORE_PRELOAD_PREFIXES = (
+    "_alumna/app.js",
+    "_alumna/config.js",
+    "_alumna/match.js",
+    "_alumna/vendor/",
+    "components/App.js",
+    "components/store.js",
+    "components/ui/Place.js",
+)
+
+
+def is_core_preload(rel: str) -> bool:
+    if not rel.endswith(".js"):
+        return False
+    return any(rel == p or (p.endswith("/") and rel.startswith(p)) for p in CORE_PRELOAD_PREFIXES)
+
+
 def main():
-    if not (BUILD / "index.html").is_file():
+    index_path = BUILD / "index.html"
+    if not index_path.is_file():
         raise SystemExit("error: ui/build/index.html not found; run `alumna build` in ui/ first")
 
-    index_html = (BUILD / "index.html").read_text(encoding="utf-8")
-    m = re.search(r'<script\s+type="importmap">(.*?)</script>', index_html, re.S)
-    if m:
-        im_sha = base64.b64encode(hashlib.sha256(m.group(1).encode("utf-8")).digest()).decode("ascii")
-        script_src = f"'self' 'sha256-{im_sha}'"
-    else:
-        script_src = "'self'"
+    # Ensure /components/App.css exists as an empty 200 OK stylesheet so Alumna's runtime
+    # skips its serial fetch("/components/App.css") 404 probe before importing App.js.
+    app_css = BUILD / "components" / "App.css"
+    app_css.parent.mkdir(parents=True, exist_ok=True)
+    if not app_css.is_file():
+        app_css.write_text("", encoding="utf-8")
 
-    csp = f"default-src 'self'; script-src {script_src}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'"
+    # Remove any stale .gz files before scanning.
+    for old_gz in BUILD.rglob("*.gz"):
+        old_gz.unlink()
 
-    assets = []
+    all_rels = []
     for path in sorted(BUILD.rglob("*")):
         if not path.is_file():
             continue
         rel = path.relative_to(BUILD).as_posix()
         if rel == "alumna-manifest.json":
             continue
+        all_rels.append(rel)
+
+    # Inject <link rel="modulepreload"> for the core SPA boot graph into index.html
+    # so the browser downloads all boot modules in parallel instead of a 7-deep waterfall.
+    index_html = index_path.read_text(encoding="utf-8")
+    index_html = re.sub(r'\n?\s*<link rel="modulepreload" href="[^"]+">', "", index_html)
+    preloads = [f'  <link rel="modulepreload" href="/{r}">' for r in all_rels if is_core_preload(r)]
+    if preloads and "</head>" in index_html:
+        index_html = index_html.replace("</head>", "\n".join(preloads) + "\n</head>", 1)
+        index_path.write_text(index_html, encoding="utf-8")
+
+    # Compute SHA-256 CSP hashes for EVERY inline <script> block (no src= attribute).
+    hashes = []
+    for m in re.finditer(r"<script([^>]*)>(.*?)</script>", index_html, re.S):
+        attrs, inner = m.group(1), m.group(2)
+        if re.search(r'\bsrc\s*=', attrs):
+            continue
+        if inner:
+            digest = base64.b64encode(hashlib.sha256(inner.encode("utf-8")).digest()).decode("ascii")
+            hashes.append(f"'sha256-{digest}'")
+    script_src = " ".join(["'self'"] + hashes)
+    csp = f"default-src 'self'; script-src {script_src}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'"
+
+    assets = []
+    for rel in all_rels:
+        path = BUILD / rel
         url = "/" + rel
         ext = path.suffix.lower()
         mime = MIME.get(ext, "application/octet-stream")
         if rel.startswith("_alumna/vendor/"):
             cc = "public, max-age=31536000, immutable"
-        elif rel.startswith("css/"):
+        elif rel.startswith("css/") or rel.startswith("_alumna/") or rel.startswith("components/"):
             cc = "public, max-age=3600"
         else:
             cc = "no-store"
         ident = "asset_" + re.sub(r"[^a-zA-Z0-9]+", "_", rel).strip("_").lower()
-        assets.append((ident, url, f"../ui/build/{rel}", mime, cc))
+        gz_ident = ""
+        gz_emb = ""
+        if ext in (".js", ".css") and path.stat().st_size >= 512:
+            raw = path.read_bytes()
+            gz = gzip.compress(raw, compresslevel=9, mtime=0)
+            if len(gz) < len(raw):
+                gz_path = BUILD / (rel + ".gz")
+                gz_path.write_bytes(gz)
+                gz_ident = ident + "_gz"
+                gz_emb = f"../ui/build/{rel}.gz"
+        assets.append((ident, url, f"../ui/build/{rel}", mime, cc, gz_ident, gz_emb))
 
     lines = [
         "// Embedded Alumna Frontend (Svelte 5 + Alumna ShadCN) Web UI assets.",
@@ -60,11 +121,14 @@ def main():
         "  pub content_type: String",
         "  pub cache_control: String",
         "  pub body: String",
+        "  pub gzip_body: Bytes",
         "}",
         "",
     ]
-    for ident, _url, emb, _mime, _cc in assets:
+    for ident, _url, emb, _mime, _cc, gz_ident, gz_emb in assets:
         lines.append(f'const {ident} = embed_string("{emb}")')
+        if gz_ident:
+            lines.append(f'const {gz_ident} = embed_bytes("{gz_emb}")')
 
     lines += [
         "",
@@ -78,9 +142,10 @@ def main():
         "",
         "pub fn lookup_ui_asset(path: String): UiAsset? {",
     ]
-    for ident, url, _emb, mime, cc in assets:
+    for ident, url, _emb, mime, cc, gz_ident, _gz_emb in assets:
+        gz_expr = gz_ident if gz_ident else '"".bytes'
         lines.append(f'  if path == "{url}" {{')
-        lines.append(f'    return UiAsset {{ content_type: "{mime}", cache_control: "{cc}", body: {ident} }}')
+        lines.append(f'    return UiAsset {{ content_type: "{mime}", cache_control: "{cc}", body: {ident}, gzip_body: {gz_expr} }}')
         lines.append("  }")
     lines += [
         "  nil",
@@ -89,7 +154,9 @@ def main():
     ]
 
     OUT.write_text("\n".join(lines), encoding="utf-8")
-    print(f"Generated {OUT} with {len(assets)} embedded Alumna Frontend assets (CSP importmap hash pinned).")
+    gz_count = sum(1 for a in assets if a[5])
+    print(f"Generated {OUT} with {len(assets)} embedded assets ({gz_count} pre-gzipped, {len(preloads)} modulepreloads, {len(hashes)} CSP script hashes).")
+
 
 if __name__ == "__main__":
     main()

@@ -70,6 +70,8 @@
   let newOrgName = $state('');
 
   onMount(() => {
+    const pre = document.getElementById('as-preboot');
+    if (pre) pre.remove();
     boot();
   });
 
