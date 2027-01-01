@@ -443,6 +443,9 @@ pub class ControlDb {
     } else {
       cdb.exec_sql("PRAGMA foreign_keys=ON;")?
       cdb.exec_sql("PRAGMA busy_timeout=5000;")?
+      cdb.exec_sql("PRAGMA synchronous=NORMAL;")?
+      cdb.exec_sql("PRAGMA temp_store=MEMORY;")?
+      cdb.exec_sql("PRAGMA cache_size=-16000;")?
     }
     cdb
   }
@@ -472,6 +475,9 @@ pub class ControlDb {
     self.exec_sql("PRAGMA journal_mode=WAL;")?
     self.exec_sql("PRAGMA foreign_keys=ON;")?
     self.exec_sql("PRAGMA busy_timeout=5000;")?
+    self.exec_sql("PRAGMA synchronous=NORMAL;")?
+    self.exec_sql("PRAGMA temp_store=MEMORY;")?
+    self.exec_sql("PRAGMA cache_size=-16000;")?
 
     self.exec_sql("CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('super_admin', 'admin', 'user')), totp_secret_enc TEXT NOT NULL DEFAULT '', totp_enabled INTEGER NOT NULL DEFAULT 0, totp_last_step INTEGER NOT NULL DEFAULT 0, totp_failed_attempts INTEGER NOT NULL DEFAULT 0, totp_locked_until INTEGER NOT NULL DEFAULT 0, login_failed_attempts INTEGER NOT NULL DEFAULT 0, login_locked_until INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);")?
     // Safe additive migrations for pre-existing databases.
@@ -567,6 +573,19 @@ pub class ControlDb {
     self.exec_sql("CREATE TABLE IF NOT EXISTS support_tickets (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, subject TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'unread' CHECK(status IN ('unread', 'open', 'closed')), holder_user_id TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);")?
     self.exec_sql("CREATE TABLE IF NOT EXISTS support_messages (id TEXT PRIMARY KEY, ticket_id TEXT NOT NULL REFERENCES support_tickets(id) ON DELETE CASCADE, sender_user_id TEXT NOT NULL, sender_kind TEXT NOT NULL CHECK(sender_kind IN ('customer', 'staff', 'system')), body TEXT NOT NULL, created_at INTEGER NOT NULL);")?
     self.exec_sql("CREATE TABLE IF NOT EXISTS server_monitors (container_id TEXT PRIMARY KEY REFERENCES containers(id) ON DELETE CASCADE, enabled INTEGER NOT NULL DEFAULT 0, check_port INTEGER NOT NULL DEFAULT 80, check_path TEXT NOT NULL DEFAULT '/', interval_sec INTEGER NOT NULL DEFAULT 30, fail_threshold INTEGER NOT NULL DEFAULT 3, max_reboots INTEGER NOT NULL DEFAULT 3, window_minutes INTEGER NOT NULL DEFAULT 60, cooldown_sec INTEGER NOT NULL DEFAULT 60, paused_reason TEXT NOT NULL DEFAULT '', grace_until_ms INTEGER NOT NULL DEFAULT 0, consecutive_failures INTEGER NOT NULL DEFAULT 0, auto_reboots INTEGER NOT NULL DEFAULT 0, window_start_ms INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT 'ACTIVE', updated_at INTEGER NOT NULL);")?
+
+    // Hot-path covering indexes to prevent full table scans on auth, tether, telemetry, and listings.
+    self.exec_sql("CREATE INDEX IF NOT EXISTS idx_tether_devices_secret ON tether_devices(secret_hash, revoked, expires_at);")?
+    self.exec_sql("CREATE INDEX IF NOT EXISTS idx_tether_devices_active ON tether_devices(revoked, expires_at);")?
+    self.exec_sql("CREATE INDEX IF NOT EXISTS idx_notifications_user_created ON notifications(user_id, created_at DESC);")?
+    self.exec_sql("CREATE INDEX IF NOT EXISTS idx_accounts_owner ON accounts(owner_user_id, kind);")?
+    self.exec_sql("CREATE INDEX IF NOT EXISTS idx_account_members_user ON account_members(user_id, account_id);")?
+    self.exec_sql("CREATE INDEX IF NOT EXISTS idx_projects_account ON projects(account_id);")?
+    self.exec_sql("CREATE INDEX IF NOT EXISTS idx_project_members_user ON project_members(user_id, project_id);")?
+    self.exec_sql("CREATE INDEX IF NOT EXISTS idx_containers_project ON containers(project_id);")?
+    self.exec_sql("CREATE INDEX IF NOT EXISTS idx_containers_node_state ON containers(node_id, state, shared_cpu);")?
+    self.exec_sql("CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);")?
+    self.exec_sql("CREATE INDEX IF NOT EXISTS idx_services_project ON services(project_id);")?
   }
 
   // Rebuilds legacy dns_zones tables that still carry a column-level UNIQUE(domain)
@@ -3858,6 +3877,50 @@ pub class ControlDb {
       available_exclusive_cores: avail_excl,
       available_shared_millicores: avail_shared
     }
+  }
+
+  pub fn list_all_node_cpu_capacities: Hash(String, NodeCpuCapacity) | ControlError {
+    out: Hash(String, NodeCpuCapacity) = [:]
+    st = self.prep("SELECT n.id, n.total_cores, COALESCE(c.excl_cores, 0), COALESCE(c.shared_m, 0) FROM nodes n LEFT JOIN (SELECT node_id, SUM(CASE WHEN shared_cpu = 0 THEN vcpus ELSE 0 END) AS excl_cores, SUM(CASE WHEN shared_cpu = 1 THEN millicores ELSE 0 END) AS shared_m FROM containers WHERE state != 'DELETING' GROUP BY node_id) c ON c.node_id = n.id")?
+    defer { _ = st.close() }
+    while step_checked(st)? {
+      nid = st.col_text(0)
+      total = st.col_int(1)
+      excl = st.col_int(2)
+      shared_m = st.col_int(3)
+      shared_phys = if shared_m > 0 { (shared_m + 999) / 1000 } else { 0 }
+      avail_excl = if total - excl - shared_phys > 0 { total - excl - shared_phys } else { 0 }
+      avail_shared = if (total - excl) * 1000 - shared_m > 0 { (total - excl) * 1000 - shared_m } else { 0 }
+      out[nid] = NodeCpuCapacity {
+        total_cores: total,
+        exclusive_cores: excl,
+        shared_millicores: shared_m,
+        shared_physical_cores: shared_phys,
+        available_exclusive_cores: avail_excl,
+        available_shared_millicores: avail_shared
+      }
+    }
+    out
+  }
+
+  pub fn list_all_node_cluster_meta: Hash(String, Array(String)) | ControlError {
+    out: Hash(String, Array(String)) = [:]
+    st = self.prep("SELECT id, cluster_id, cordoned, storage_tiers FROM nodes")?
+    defer { _ = st.close() }
+    while step_checked(st)? {
+      out[st.col_text(0)] = [st.col_text(1), st.col_int(2).to_s(), st.col_text(3)]
+    }
+    out
+  }
+
+  pub fn get_all_settings: Hash(String, String) | ControlError {
+    out: Hash(String, String) = [:]
+    st = self.prep("SELECT key, value FROM platform_settings")?
+    defer { _ = st.close() }
+    while step_checked(st)? {
+      out[st.col_text(0)] = st.col_text(1)
+    }
+    out
   }
 
   // --- Regions / Clusters, Server Plans, Flexible Pricing, & Platform Settings ---

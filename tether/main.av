@@ -150,57 +150,118 @@ fn main {
       }
     }
     _ = srv.reply_timeout(310000)
-    puts("airsailer-tether UI proxy listening on http://${lt.host}:${lt.port} -> ${cfg.control_tether_url} (6x non-blocking mTLS pool + shared cache)")
+    puts("airsailer-tether UI proxy listening on http://${lt.host}:${lt.port} -> ${cfg.control_tether_url} (pipelined mTLS keep-alive + shared cache)")
 
-    // Shared in-memory static asset cache across all 6 mTLS workers and the event loop fast-path.
+    // Shared in-memory static asset cache across the event-loop fast-path and pipelined worker.
     empty_cache: Hash(String, CachedStaticAsset) = [:]
     shared_cache = sync.Mutex.new(empty_cache)
     req_ch = sync.Channel(TetherWireReq).new(256)
 
-    for w_idx in 0..6 {
-      _ = w_idx
-      w_url = cfg.control_tether_url
-      w_ca = cfg.ca_file
-      w_crt = cfg.cert_file
-      w_key = cfg.key_file
-      w_sec = cfg.device_secret
-      _ = spawn {
-        switch MtlsKeepAliveClient.open(w_url, w_ca, w_crt, w_key, w_sec) {
-          case ka: MtlsKeepAliveClient {
-            defer ka.close()
-            while msg = req_ch.recv() {
-              now = time.now().unix_ms()
-              cached_rep: MtlsHttpReply? = if is_cacheable_tether_asset(msg.method, msg.path) {
-                lookup_cached_asset(shared_cache, msg.path, now)
-              } else {
-                nil
-              }
-              if rep = cached_rep {
-                _ = msg.reply.send(build_tether_http_response(msg.method, msg.raw_path, rep))
-                continue
-              }
-              timeout_ms = tether_request_timeout_ms(msg.method, msg.path)
-              switch ka.request(msg.method, msg.path, msg.body, msg.bearer, timeout_ms, 4194304) {
-                case rep: MtlsHttpReply {
-                  if rep.status == 200 && is_cacheable_tether_asset(msg.method, msg.path) {
-                    shared_cache.with((c) {
-                      if c.size < 128 {
-                        c[msg.path] = CachedStaticAsset { reply: rep, expires_at_ms: now + 3600000 }
-                      }
-                    })
+    // Single persistent HTTP/1.1 pipelining mTLS worker: eliminates multi-socket
+    // accept-queue head-of-line stalls on airsailer-control while sending bursts of
+    // parallel browser GET requests in ONE single WAN RTT!
+    w_url = cfg.control_tether_url
+    w_ca = cfg.ca_file
+    w_crt = cfg.cert_file
+    w_key = cfg.key_file
+    w_sec = cfg.device_secret
+    _ = spawn {
+      switch MtlsKeepAliveClient.open(w_url, w_ca, w_crt, w_key, w_sec) {
+        case ka: MtlsKeepAliveClient {
+          defer ka.close()
+          while first_msg = req_ch.recv() {
+            // Drain any additional concurrently-arrived GET requests for pipelining in 1 RTT.
+            batch: Array(TetherWireReq) = [first_msg]
+            if first_msg.method == "GET" {
+              while batch.size < 16 {
+                if next_msg = req_ch.try_recv() {
+                  if next_msg.method == "GET" {
+                    batch.push(next_msg)
+                  } else {
+                    // Process the accumulated GET batch first, then handle the mutating request.
+                    _ = req_ch.try_send(next_msg)
+                    break
                   }
-                  _ = msg.reply.send(build_tether_http_response(msg.method, msg.raw_path, rep))
-                }
-                case err: ControlError {
-                  b = json.Json.object()
-                  b.set("error", "tether upstream failed: ${err.message()}")
-                  _ = msg.reply.send(http.Response.json(b.end().to_s(), 502))
+                } else {
+                  break
                 }
               }
             }
+
+            now = time.now().unix_ms()
+            if batch.size > 1 {
+              // Filter out any newly-cached hits before pipelining the remaining GETs.
+              uncached: Array(TetherWireReq) = []
+              paths: Array(String) = []
+              bearers: Array(String) = []
+              for m in batch {
+                if is_cacheable_tether_asset(m.method, m.path) {
+                  if rep = lookup_cached_asset(shared_cache, m.path, now) {
+                    _ = m.reply.send(build_tether_http_response(m.method, m.raw_path, rep))
+                    continue
+                  }
+                }
+                uncached.push(m)
+                paths.push(m.path)
+                bearers.push(m.bearer)
+              }
+              if uncached.size > 0 {
+                switch ka.request_get_batch(paths, bearers, 15000, 4194304) {
+                  case reps: Array(MtlsHttpReply) {
+                    for i in 0..uncached.size {
+                      m = uncached[i]
+                      rep = reps[i]
+                      if rep.status == 200 && is_cacheable_tether_asset(m.method, m.path) {
+                        shared_cache.with((c) {
+                          if c.size < 128 {
+                            c[m.path] = CachedStaticAsset { reply: rep, expires_at_ms: now + 3600000 }
+                          }
+                        })
+                      }
+                      _ = m.reply.send(build_tether_http_response(m.method, m.raw_path, rep))
+                    }
+                  }
+                  case err: ControlError {
+                    b = json.Json.object()
+                    b.set("error", "tether upstream failed: ${err.message()}")
+                    err_body = b.end().to_s()
+                    for m in uncached {
+                      _ = m.reply.send(http.Response.json(err_body, 502))
+                    }
+                  }
+                }
+              }
+              continue
+            }
+
+            msg = batch[0]
+            if is_cacheable_tether_asset(msg.method, msg.path) {
+              if rep = lookup_cached_asset(shared_cache, msg.path, now) {
+                _ = msg.reply.send(build_tether_http_response(msg.method, msg.raw_path, rep))
+                continue
+              }
+            }
+            timeout_ms = tether_request_timeout_ms(msg.method, msg.path)
+            switch ka.request(msg.method, msg.path, msg.body, msg.bearer, timeout_ms, 4194304) {
+              case rep: MtlsHttpReply {
+                if rep.status == 200 && is_cacheable_tether_asset(msg.method, msg.path) {
+                  shared_cache.with((c) {
+                    if c.size < 128 {
+                      c[msg.path] = CachedStaticAsset { reply: rep, expires_at_ms: now + 3600000 }
+                    }
+                  })
+                }
+                _ = msg.reply.send(build_tether_http_response(msg.method, msg.raw_path, rep))
+              }
+              case err: ControlError {
+                b = json.Json.object()
+                b.set("error", "tether upstream failed: ${err.message()}")
+                _ = msg.reply.send(http.Response.json(b.end().to_s(), 502))
+              }
+            }
           }
-          case ControlError { }
         }
+        case ControlError { }
       }
     }
 

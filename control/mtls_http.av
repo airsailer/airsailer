@@ -270,6 +270,7 @@ pub class MtlsKeepAliveClient {
   tether_token: String
   conn: tls.Conn?
   leftover: Bytes
+  last_used_ms: Int
 
   pub fn self.open(
     base_url: String,
@@ -285,10 +286,10 @@ pub class MtlsKeepAliveClient {
     if tether_token.size > 0 && has_crlf_or_ctl(tether_token) {
       return ControlError.new_err("invalid control character in tether_token")
     }
-    MtlsKeepAliveClient.new(u.host, u.port, ca_file, client_cert, client_key, tether_token, nil, "".bytes)
+    MtlsKeepAliveClient.new(u.host, u.port, ca_file, client_cert, client_key, tether_token, nil, "".bytes, 0)
   }
 
-  fn initialize(self.host, self.port, self.ca_file, self.client_cert, self.client_key, self.tether_token, self.conn, self.leftover) {
+  fn initialize(self.host, self.port, self.ca_file, self.client_cert, self.client_key, self.tether_token, self.conn, self.leftover, self.last_used_ms) {
   }
 
   pub fn close {
@@ -297,11 +298,17 @@ pub class MtlsKeepAliveClient {
     }
     self.conn = nil
     self.leftover = "".bytes
+    self.last_used_ms = 0
   }
 
   fn ensure_connected(timeout_ms: Int): tls.Conn | ControlError {
     if c = self.conn {
-      return c
+      now = time.now().unix_ms()
+      if self.last_used_ms > 0 && now - self.last_used_ms > 4000 {
+        self.close()
+      } else {
+        return c
+      }
     }
     c = switch tls.connect(self.host, self.port, false, self.ca_file, timeout_ms, self.client_cert, self.client_key) {
       case ok: tls.Conn { ok }
@@ -309,6 +316,7 @@ pub class MtlsKeepAliveClient {
     }
     self.conn = c
     self.leftover = "".bytes
+    self.last_used_ms = time.now().unix_ms()
     c
   }
 
@@ -374,8 +382,13 @@ pub class MtlsKeepAliveClient {
       chunk = switch c.read(8192) {
         case bs: Bytes { bs }
         case err: tls.TlsError {
+          pre_resp = resp_buf.size == 0
+          msg = err.message()
           self.close()
-          return ControlError.new_err("mTLS read failed: ${err.message()}")
+          if pre_resp && !msg.contains("timed out") && !msg.contains("timeout") {
+            return ControlError.new_err("stale_socket: mTLS read failed: ${msg}")
+          }
+          return ControlError.new_err("mTLS read failed: ${msg}")
         }
       }
       if chunk.size == 0 {
@@ -482,6 +495,242 @@ pub class MtlsKeepAliveClient {
     if server_close {
       self.close()
     }
+    self.last_used_ms = time.now().unix_ms()
+    MtlsHttpReply { status: status, body: String.from_utf8(final_body) ?? "", content_type: resp_ct }
+  }
+
+  // Sends one HTTP/1.1 request onto `c` (without reading the response yet) so callers
+  // can pipeline multiple idempotent GET requests in a single WAN RTT.
+  pub fn write_pipelined_req(
+    c: tls.Conn,
+    method: String,
+    path: String,
+    body: String,
+    bearer_token: String,
+    timeout_ms: Int
+  ): Void | ControlError {
+    body_bytes = body.bytes
+    host_hdr = if self.host.contains(":") { "[${self.host}]:${self.port}" } else { "${self.host}:${self.port}" }
+    req = Buf.new()
+    req.push_str("${method} ${path} HTTP/1.1\r\n")
+    req.push_str("Host: ${host_hdr}\r\n")
+    req.push_str("Content-Type: application/json\r\n")
+    if bearer_token.size > 0 {
+      req.push_str("Authorization: Bearer ${bearer_token}\r\n")
+    }
+    if self.tether_token.size > 0 {
+      req.push_str("X-Airsailer-Tether-Token: ${self.tether_token}\r\n")
+    }
+    req.push_str("Content-Length: ${body_bytes.size}\r\n")
+    req.push_str("Connection: keep-alive\r\n\r\n")
+    req.push_bytes(body_bytes)
+    _ = c.set_write_timeout(timeout_ms)
+    switch c.write(req.to_bytes()) {
+      case err: tls.TlsError {
+        self.close()
+        return ControlError.new_err("stale_socket: mTLS write failed: ${err.message()}")
+      }
+      else { }
+    }
+  }
+
+  // Pipelines a batch of GET requests in one single write (1 WAN RTT for the whole batch)
+  // and reads all responses in order, falling back cleanly to sequential requests if
+  // the socket was stale before the first response.
+  pub fn request_get_batch(
+    paths: Array(String),
+    bearers: Array(String),
+    timeout_ms: Int = 15000,
+    max_response: Int = 4194304
+  ): Array(MtlsHttpReply) | ControlError {
+    if paths.size == 0 { return [] }
+    if paths.size == 1 {
+      r = self.request("GET", paths[0], "", bearers[0], timeout_ms, max_response)?
+      return [r]
+    }
+    for i in 0..paths.size {
+      if paths[i].size == 0 || has_ctl_or_space(paths[i]) {
+        return ControlError.new_err("invalid HTTP path")
+      }
+      if bearers[i].size > 0 && has_crlf_or_ctl(bearers[i]) {
+        return ControlError.new_err("invalid control character in bearer_token")
+      }
+    }
+    c = self.ensure_connected(timeout_ms)?
+    host_hdr = if self.host.contains(":") { "[${self.host}]:${self.port}" } else { "${self.host}:${self.port}" }
+    wire = Buf.new()
+    for i in 0..paths.size {
+      wire.push_str("GET ${paths[i]} HTTP/1.1\r\n")
+      wire.push_str("Host: ${host_hdr}\r\n")
+      wire.push_str("Content-Type: application/json\r\n")
+      if bearers[i].size > 0 {
+        wire.push_str("Authorization: Bearer ${bearers[i]}\r\n")
+      }
+      if self.tether_token.size > 0 {
+        wire.push_str("X-Airsailer-Tether-Token: ${self.tether_token}\r\n")
+      }
+      wire.push_str("Content-Length: 0\r\n")
+      wire.push_str("Connection: keep-alive\r\n\r\n")
+    }
+    _ = c.set_write_timeout(timeout_ms)
+    switch c.write(wire.to_bytes()) {
+      case err: tls.TlsError {
+        self.close()
+        // Retry once on fresh socket
+        return self.request_get_batch_seq(paths, bearers, timeout_ms, max_response)
+      }
+      else { }
+    }
+    out: Array(MtlsHttpReply) = []
+    for i in 0..paths.size {
+      switch self.read_one_response(c, timeout_ms, max_response) {
+        case rep: MtlsHttpReply { out.push(rep) }
+        case err: ControlError {
+          self.close()
+          if i == 0 && err.message().starts_with("stale_socket: ") {
+            return self.request_get_batch_seq(paths, bearers, timeout_ms, max_response)
+          }
+          return err
+        }
+      }
+    }
+    out
+  }
+
+  fn request_get_batch_seq(
+    paths: Array(String),
+    bearers: Array(String),
+    timeout_ms: Int,
+    max_response: Int
+  ): Array(MtlsHttpReply) | ControlError {
+    out: Array(MtlsHttpReply) = []
+    for i in 0..paths.size {
+      r = self.request("GET", paths[i], "", bearers[i], timeout_ms, max_response)?
+      out.push(r)
+    }
+    out
+  }
+
+  fn read_one_response(c: tls.Conn, timeout_ms: Int, max_response: Int): MtlsHttpReply | ControlError {
+    deadline = if timeout_ms > 0 { time.now().unix_ms() + timeout_ms } else { 0 }
+    resp_buf = Buf.new()
+    if self.leftover.size > 0 {
+      resp_buf.push_bytes(self.leftover)
+      self.leftover = "".bytes
+    }
+    hend = -1
+    while true {
+      raw_cur = resp_buf.to_bytes()
+      if idx = find_crlf2(raw_cur) {
+        hend = idx
+        break
+      }
+      if resp_buf.size > 65536 {
+        self.close()
+        return ControlError.new_err("mTLS response headers too large")
+      }
+      if deadline > 0 {
+        rem = deadline - time.now().unix_ms()
+        if rem <= 0 {
+          self.close()
+          return ControlError.new_err("mTLS response deadline exceeded")
+        }
+        _ = c.set_read_timeout(rem)
+      }
+      chunk = switch c.read(8192) {
+        case bs: Bytes { bs }
+        case err: tls.TlsError {
+          pre_resp = resp_buf.size == 0
+          msg = err.message()
+          self.close()
+          if pre_resp && !msg.contains("timed out") && !msg.contains("timeout") {
+            return ControlError.new_err("stale_socket: mTLS read failed: ${msg}")
+          }
+          return ControlError.new_err("mTLS read failed: ${msg}")
+        }
+      }
+      if chunk.size == 0 {
+        pre_resp = resp_buf.size == 0
+        self.close()
+        if pre_resp {
+          return ControlError.new_err("stale_socket: mTLS connection closed before headers")
+        }
+        return ControlError.new_err("mTLS connection closed mid-headers")
+      }
+      resp_buf.push_bytes(chunk)
+    }
+    raw_head = resp_buf.to_bytes()
+    head_str = String.from_utf8(raw_head.slice(0, hend)) ?? ""
+    lines = head_str.split("\r\n")
+    if lines.size == 0 {
+      self.close()
+      return ControlError.new_err("empty mTLS HTTP response")
+    }
+    sp = lines[0].split(" ")
+    if sp.size < 2 {
+      self.close()
+      return ControlError.new_err("malformed mTLS HTTP status line")
+    }
+    status = sp[1].to_i() ?? 0
+    if status < 100 || status > 599 {
+      self.close()
+      return ControlError.new_err("invalid mTLS HTTP status")
+    }
+    content_len = -1
+    resp_ct = "application/json"
+    srv_close = false
+    for i in 1..lines.size {
+      if colon = lines[i].index_of(":") {
+        hn = lines[i].slice(0, colon).strip()
+        hv = lines[i].slice(colon + 1, lines[i].size).strip()
+        if hn.eq_ignore_ascii_case("content-length") {
+          content_len = hv.to_i() ?? -1
+        } else if hn.eq_ignore_ascii_case("content-type") {
+          resp_ct = hv
+        } else if hn.eq_ignore_ascii_case("connection") && hv.eq_ignore_ascii_case("close") {
+          srv_close = true
+        }
+      }
+    }
+    if content_len < 0 || content_len > max_response {
+      self.close()
+      return ControlError.new_err("invalid or excessive Content-Length in pipelined mTLS response")
+    }
+    body_buf = Buf.new()
+    if raw_head.size > hend + 4 {
+      body_buf.push_bytes(raw_head.slice(hend + 4, raw_head.size))
+    }
+    while body_buf.size < content_len {
+      if deadline > 0 {
+        rem = deadline - time.now().unix_ms()
+        if rem <= 0 {
+          self.close()
+          return ControlError.new_err("mTLS response deadline exceeded")
+        }
+        _ = c.set_read_timeout(rem)
+      }
+      chunk = switch c.read(16384) {
+        case bs: Bytes { bs }
+        case err: tls.TlsError {
+          self.close()
+          return ControlError.new_err("mTLS body read failed: ${err.message()}")
+        }
+      }
+      if chunk.size == 0 {
+        self.close()
+        return ControlError.new_err("truncated mTLS response body")
+      }
+      body_buf.push_bytes(chunk)
+    }
+    all_body = body_buf.to_bytes()
+    final_body = if all_body.size > content_len {
+      self.leftover = all_body.slice(content_len, all_body.size)
+      all_body.slice(0, content_len)
+    } else {
+      all_body
+    }
+    if srv_close { self.close() }
+    self.last_used_ms = time.now().unix_ms()
     MtlsHttpReply { status: status, body: String.from_utf8(final_body) ?? "", content_type: resp_ct }
   }
 
@@ -530,10 +779,10 @@ pub fn serve_tether_keepalive_conn(
   conn: tls.Conn,
   handler: fn(tls.HttpsRequest): tls.HttpsReply,
   max_body: Int = 262144,
-  idle_timeout_ms: Int = 1500,
-  req_timeout_ms: Int = 5000,
-  max_reqs: Int = 64,
-  conn_max_ms: Int = 15000
+  idle_timeout_ms: Int = 60000,
+  req_timeout_ms: Int = 30000,
+  max_reqs: Int = 1000,
+  conn_max_ms: Int = 600000
 ) {
   conn_deadline = time.now().unix_ms() + conn_max_ms
   leftover = "".bytes
@@ -547,7 +796,7 @@ pub fn serve_tether_keepalive_conn(
     hend = -1
     first_wait = if req_idx == 0 { req_timeout_ms } else { idle_timeout_ms }
     deadline = time.now().unix_ms() + first_wait
-    if deadline > conn_deadline { deadline = conn_deadline }
+    if req_idx > 0 && deadline > conn_deadline { deadline = conn_deadline }
     while true {
       cur = buf.to_bytes()
       if idx = find_crlf2(cur) {

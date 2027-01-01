@@ -151,6 +151,14 @@ pub class ControlApi {
   }
 
   pub fn handle(req: http.Request, via_tether: Bool = false): http.Response {
+    self.handle_inner(req, via_tether, nil)
+  }
+
+  pub fn handle_with_db(cdb: ControlDb, req: http.Request, via_tether: Bool = false): http.Response {
+    self.handle_inner(req, via_tether, cdb)
+  }
+
+  fn handle_inner(req: http.Request, via_tether: Bool, existing_db: ControlDb?): http.Response {
     method = req.method
     path = req.path
     body = req.body_text() ?? ""
@@ -211,11 +219,19 @@ pub class ControlApi {
       return ok_json(b.end().to_s())
     }
 
-    cdb = switch ControlDb.open(self.db_path, false) {
+    owned_db = if _ = existing_db { false } else { true }
+    cdb = switch existing_db {
       case d: ControlDb { d }
-      case err: ControlError { return err_resp(500, err.message()) }
+      case nil {
+        switch ControlDb.open(self.db_path, false) {
+          case d: ControlDb { d }
+          case err: ControlError { return err_resp(500, err.message()) }
+        }
+      }
     }
-    defer cdb.close()
+    defer {
+      if owned_db { cdb.close() }
+    }
 
     if method == "POST" && path == "/api/v1/auth/login" {
       return self.handle_login(cdb, body, via_tether)
@@ -261,9 +277,6 @@ pub class ControlApi {
 
     if method == "GET" && path == "/api/v1/auth/me" {
       return self.handle_me(cdb, sess, via_tether)
-    }
-    if method == "GET" && path == "/api/v1/bootstrap" {
-      return self.handle_bootstrap(cdb, sess, via_tether)
     }
     if method == "POST" && path == "/api/v1/auth/password-change" {
       return self.handle_password_change(cdb, sess, raw_token, body)
@@ -1015,6 +1028,20 @@ pub class ControlApi {
     }
     admin = is_admin(sess)
     parts: Array(String) = []
+    caps = switch cdb.list_all_node_cpu_capacities() {
+      case m: Hash(String, NodeCpuCapacity) { m }
+      case ControlError {
+        empty_c: Hash(String, NodeCpuCapacity) = [:]
+        empty_c
+      }
+    }
+    metas = switch cdb.list_all_node_cluster_meta() {
+      case m: Hash(String, Array(String)) { m }
+      case ControlError {
+        empty_m: Hash(String, Array(String)) = [:]
+        empty_m
+      }
+    }
     for n in nodes {
       b = json.Json.object()
       b.set("id", n.id)
@@ -1023,23 +1050,17 @@ pub class ControlApi {
       b.set("container_subnet", n.container_subnet)
       b.set("status", n.status)
       b.set("lxcfs_healthy", n.lxcfs_healthy)
-      switch cdb.get_node_cluster_and_cordon(n.id) {
-        case meta: Array(String) {
-          b.set("cluster_id", meta[0])
-          b.set("cordoned", meta[1] == "1")
-          b.set("storage_tiers", meta[2])
-        }
-        case ControlError { }
+      if meta = metas.get(n.id) {
+        b.set("cluster_id", meta[0])
+        b.set("cordoned", meta[1] == "1")
+        b.set("storage_tiers", meta[2])
       }
-      switch cdb.get_node_cpu_capacity(n.id) {
-        case cap: NodeCpuCapacity {
-          b.set("total_cores", cap.total_cores)
-          b.set("exclusive_cores", cap.exclusive_cores)
-          b.set("shared_millicores", cap.shared_millicores)
-          b.set("available_exclusive_cores", cap.available_exclusive_cores)
-          b.set("available_shared_millicores", cap.available_shared_millicores)
-        }
-        case ControlError { }
+      if cap = caps.get(n.id) {
+        b.set("total_cores", cap.total_cores)
+        b.set("exclusive_cores", cap.exclusive_cores)
+        b.set("shared_millicores", cap.shared_millicores)
+        b.set("available_exclusive_cores", cap.available_exclusive_cores)
+        b.set("available_shared_millicores", cap.available_shared_millicores)
       }
       if admin {
         b.set("private_ip", n.private_ip)
@@ -1432,6 +1453,13 @@ pub class ControlApi {
       case xs: Array(NodeTelemetryRow) { xs }
       case err: ControlError { return err_resp(500, err.message()) }
     }
+    caps = switch cdb.list_all_node_cpu_capacities() {
+      case m: Hash(String, NodeCpuCapacity) { m }
+      case ControlError {
+        empty_c: Hash(String, NodeCpuCapacity) = [:]
+        empty_c
+      }
+    }
     parts: Array(String) = []
     for r in rows {
       b = json.Json.object()
@@ -1441,10 +1469,7 @@ pub class ControlApi {
       b.set("lxcfs_healthy", r.lxcfs_healthy)
       b.set("last_seen_at", r.last_seen_at)
       b.set("total_cores", r.total_cores)
-      used_cores = switch cdb.get_node_cpu_capacity(r.node_id) {
-        case cap: NodeCpuCapacity { cap.exclusive_cores + cap.shared_physical_cores }
-        case ControlError { 0 }
-      }
+      used_cores = if cap = caps.get(r.node_id) { cap.exclusive_cores + cap.shared_physical_cores } else { 0 }
       b.set("used_cores", used_cores)
       b.set("total_ram_mb", r.total_ram_mb)
       b.set("used_ram_mb", r.used_ram_mb)
@@ -3429,22 +3454,17 @@ pub class ControlApi {
   }
 
   fn handle_get_features(cdb: ControlDb): http.Response {
-    dns_en = (switch cdb.get_setting("dns_enabled", "0") {
-      case s: String { s }
-      case ControlError { "0" }
-    }) == "1"
-    sup_en = (switch cdb.get_setting("support_enabled", "0") {
-      case s: String { s }
-      case ControlError { "0" }
-    }) == "1"
-    show_pr = (switch cdb.get_setting("show_pricing", "1") {
-      case s: String { s }
-      case ControlError { "1" }
-    }) == "1"
-    base_ns = switch cdb.get_setting("dns_base_domain", "ns.airsailer.io") {
-      case s: String { s }
-      case ControlError { "ns.airsailer.io" }
+    settings = switch cdb.get_all_settings() {
+      case m: Hash(String, String) { m }
+      case ControlError {
+        empty_s: Hash(String, String) = [:]
+        empty_s
+      }
     }
+    dns_en = (settings.get("dns_enabled") ?? "0") == "1"
+    sup_en = (settings.get("support_enabled") ?? "0") == "1"
+    show_pr = (settings.get("show_pricing") ?? "1") == "1"
+    base_ns = settings.get("dns_base_domain") ?? "ns.airsailer.io"
     b = json.Json.object()
     b.set("dns_enabled", dns_en)
     b.set("dns_base_domain", base_ns)
@@ -3591,14 +3611,13 @@ pub class ControlApi {
     if filter_pid.size > 0 && !self.can_access_project(cdb, sess, filter_pid) {
       return err_resp(403, "access denied to project '${filter_pid}'")
     }
-    svcs = switch cdb.list_services() {
+    svcs = switch cdb.list_services(filter_pid) {
       case xs: Array(ServiceRow) { xs }
       case err: ControlError { return err_resp(500, err.message()) }
     }
     parts: Array(String) = []
     for s in svcs {
-      if filter_pid.size > 0 && s.project_id != filter_pid { continue }
-      if !self.can_access_project(cdb, sess, s.project_id) { continue }
+      if filter_pid.size == 0 && !self.can_access_project(cdb, sess, s.project_id) { continue }
       b = json.Json.object()
       b.set("id", s.id)
       b.set("project_id", s.project_id)
@@ -3871,21 +3890,6 @@ pub class ControlApi {
     http.Response.json(b.end().to_s(), 201).header("Cache-Control", "no-store")
   }
 
-  fn handle_bootstrap(cdb: ControlDb, sess: SessionRow, via_tether: Bool): http.Response {
-    me_r = self.handle_me(cdb, sess, via_tether)
-    if me_r.status != 200 {
-      return me_r
-    }
-    me_body = me_r.body_text() ?? "{}"
-    feat_r = self.handle_get_features(cdb)
-    feat_body = if feat_r.status == 200 { feat_r.body_text() ?? "{}" } else { "{}" }
-    ntf_r = self.handle_list_notifications(cdb, sess)
-    ntf_body = if ntf_r.status == 200 { ntf_r.body_text() ?? "[]" } else { "[]" }
-    org_r = self.handle_list_orgs(cdb, sess)
-    org_body = if org_r.status == 200 { org_r.body_text() ?? "[]" } else { "[]" }
-    ok_json("{\"me\":${me_body},\"features\":${feat_body},\"notifications\":${ntf_body},\"orgs\":${org_body}}")
-  }
-
   fn handle_delete_service(cdb: ControlDb, sess: SessionRow, service_id: String): http.Response {
     svc = switch cdb.get_service(service_id) {
       case row: ServiceRow { row }
@@ -4108,6 +4112,64 @@ fn err_resp(status: Int, msg: String): http.Response {
   http.Response.json(b.end().to_s(), status).header("Cache-Control", "no-store")
 }
 
+// Fast-path handler for embedded static UI assets and /api/v1/health (zero DB, zero capture).
+// Returns nil for API requests that must be dispatched to the ControlApi worker pool.
+pub fn handle_public_static_or_health(req: http.Request): http.Response? {
+  method = req.method
+  path = req.path
+  if method == "GET" && path == "/login" {
+    return http.Response.text(render_login_html(), 200)
+      .header("Content-Type", "text/html; charset=utf-8")
+      .header("X-Frame-Options", "DENY")
+      .header("X-Content-Type-Options", "nosniff")
+      .header("Content-Security-Policy", ui_login_csp_header())
+      .header("Cache-Control", "no-store")
+  }
+  if method == "GET" && (path == "/" || path == "/index.html") {
+    return http.Response.text(render_dashboard_html(), 200)
+      .header("Content-Type", "text/html; charset=utf-8")
+      .header("X-Frame-Options", "DENY")
+      .header("X-Content-Type-Options", "nosniff")
+      .header("Content-Security-Policy", ui_csp_header())
+      .header("Cache-Control", "no-store")
+  }
+  if method == "GET" && !path.starts_with("/api/") {
+    if asset = lookup_ui_asset(path) {
+      ae = (req.header("accept-encoding") ?? "").to_lower()
+      if asset.gzip_body.size > 0 && ae.contains("gzip") {
+        return http.Response.bytes(asset.gzip_body, 200)
+          .header("Content-Type", asset.content_type)
+          .header("Content-Encoding", "gzip")
+          .header("Vary", "Accept-Encoding")
+          .header("X-Content-Type-Options", "nosniff")
+          .header("Cache-Control", asset.cache_control)
+      }
+      return http.Response.text(asset.body, 200)
+        .header("Content-Type", asset.content_type)
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Cache-Control", asset.cache_control)
+    }
+    if path.starts_with("/components/") || path.starts_with("/_alumna/") || path.starts_with("/css/") || path.starts_with("/middlewares/") || path == "/favicon.ico" {
+      return err_resp(404, "asset not found")
+    }
+    if !path.contains(".") {
+      return http.Response.text(render_dashboard_html(), 200)
+        .header("Content-Type", "text/html; charset=utf-8")
+        .header("X-Frame-Options", "DENY")
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Content-Security-Policy", ui_csp_header())
+        .header("Cache-Control", "no-store")
+    }
+  }
+  if method == "GET" && path == "/api/v1/health" {
+    b = json.Json.object()
+    b.set("status", "ok")
+    b.set("service", "airsailer-control")
+    return ok_json(b.end().to_s())
+  }
+  nil
+}
+
 // Bridges an incoming native mTLS request on the tether listener directly into ControlApi.
 // Enforces immediate per-device revocation and isolates tether devices from compute node
 // certs by verifying X-Airsailer-Tether-Token against non-revoked rows in tether_devices.
@@ -4144,7 +4206,7 @@ pub fn dispatch_tether_tls_request(api: ControlApi, req: tls.HttpsRequest): tls.
     }
   }
   http_req = http.Request.build(req.method, req.path, hdrs, req.body)
-  resp = api.handle(http_req, true)
+  resp = api.handle_with_db(cdb, http_req, true)
   ct = resp.headers().get("content-type") ?? "application/json"
   tls.HttpsReply {
     status: resp.status,

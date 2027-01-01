@@ -2,11 +2,11 @@
 
 import std.http
 import std.process
-import std.sync { Mutex }
+import std.sync { Channel, Mutex }
 import std.time
 import std.tls
 import control.agent_client { AgentClient, is_valid_agent_segment, is_valid_canonical_ip }
-import control.api { ControlApi, dispatch_tether_tls_request }
+import control.api { ControlApi, dispatch_tether_tls_request, handle_public_static_or_health }
 import control.crypto { ControlError, derive_master_key }
 import control.db { ClusterCaRow, ControlDb, TetherTicketIssued, UserRow }
 import control.join_firewall { JoinFirewall }
@@ -22,6 +22,14 @@ import control.join_service {
 }
 import control.mtls_http { serve_tether_keepalive_conn }
 import control.telemetry { poll_all_nodes_once }
+
+struct ControlHttpJob {
+  method: String
+  target: String
+  headers: Array(http.Header)
+  body: Bytes
+  reply: http.HttpReply
+}
 
 fn print_usage {
   puts("airsailer-control — Airsailer multi-node control plane")
@@ -336,8 +344,9 @@ fn main {
             t_client = AgentClient.mtls_client(t_ca, t_chain, t_key)
             t_jsvc = JoinService.create(t_key32, JoinFirewall.system(), t_jport, t_jpub, t_jfw, t_gate, t_host, t_port)
             t_api = ControlApi.new(t_db_path, t_key32, t_tok, t_client, t_jsvc)
-            // Keep-Alive mTLS loop with 1.5s idle timeout so rapid UI/API bursts reuse
-            // one TLS 1.3 handshake (1 RTT per request) without starving other workstations.
+            // Keep-Alive + HTTP/1.1 pipelining mTLS loop: airsailer-tether pipelines
+            // parallel browser requests over one persistent TLS 1.3 socket (1 WAN RTT
+            // per batch, zero multi-socket accept contention).
             while true {
               conn = switch t_listener.accept() {
                 case c: tls.Conn { c }
@@ -345,7 +354,7 @@ fn main {
               }
               serve_tether_keepalive_conn(conn, (req: tls.HttpsRequest): tls.HttpsReply {
                 dispatch_tether_tls_request(t_api, req)
-              }, 262144, 1500, 5000, 64)
+              }, 262144, 5000, 30000, 1000, 300000)
               conn.close()
             }
           }
@@ -418,17 +427,64 @@ fn main {
         return
       }
     }
-    // Per-request SQLite WAL connections with busy_timeout=5000 + BEGIN IMMEDIATE
-    // allow concurrent requests without blocking /health or UI behind slow agent fan-outs.
-    _ = srv.fallback((req: http.Request): http.Response {
-      client = if ca_file.size > 0 && ctrl_chain_file.size > 0 && ctrl_key_file.size > 0 {
-        AgentClient.mtls_client(ca_file, ctrl_chain_file, ctrl_key_file)
-      } else {
-        AgentClient.http_client()
+    _ = srv.reply_timeout(310000)
+    // Non-blocking HTTP event loop: embedded static UI assets and /api/v1/health answer
+    // inline with zero queueing, while database/agent API calls run on an 8-worker pool.
+    api_ch = Channel(ControlHttpJob).new(256)
+    for _w in 0..8 {
+      w_db = db_path
+      w_key32 = key32
+      w_tok = agent_token
+      w_ca = ca_file
+      w_crt = ctrl_chain_file
+      w_key = ctrl_key_file
+      w_jport = join_port
+      w_jpub = join_pub_host
+      w_jfw = join_firewall
+      w_gate = fw_gate
+      w_thost = tether_host
+      w_tport = tether_port
+      _ = spawn {
+        w_client = if w_ca.size > 0 && w_crt.size > 0 && w_key.size > 0 {
+          AgentClient.mtls_client(w_ca, w_crt, w_key)
+        } else {
+          AgentClient.http_client()
+        }
+        w_jsvc = JoinService.create(w_key32, JoinFirewall.system(), w_jport, w_jpub, w_jfw, w_gate, w_thost, w_tport)
+        w_api = ControlApi.new(w_db, w_key32, w_tok, w_client, w_jsvc)
+        while job = api_ch.recv() {
+          built = http.Request.build(job.method, job.target, job.headers, job.body)
+          _ = job.reply.send(w_api.handle(built, false))
+        }
       }
-      req_join_svc = JoinService.create(key32, JoinFirewall.system(), join_port, join_pub_host, join_firewall, fw_gate, tether_host, tether_port)
-      api = ControlApi.new(db_path, key32, agent_token, client, req_join_svc)
-      api.handle(req)
+    }
+    _ = srv.fallback((req: http.Request): http.Response {
+      if fast = handle_public_static_or_health(req) {
+        return fast
+      }
+      q = req.query() ?? ""
+      target = if q.size > 0 { "${req.path}?${q}" } else { req.path }
+      hdrs: Array(http.Header) = []
+      if auth = req.header("authorization") {
+        hdrs.push(http.Header { name: "Authorization", value: auth })
+      }
+      if ct = req.header("content-type") {
+        hdrs.push(http.Header { name: "Content-Type", value: ct })
+      }
+      if ae = req.header("accept-encoding") {
+        hdrs.push(http.Header { name: "Accept-Encoding", value: ae })
+      }
+      reply = req.reply()
+      if !api_ch.try_send(ControlHttpJob {
+        method: req.method,
+        target: target,
+        headers: hdrs,
+        body: req.body(),
+        reply: reply
+      }) {
+        return http.Response.json("{\"error\":\"server busy\"}", 503).header("Cache-Control", "no-store")
+      }
+      http.Response.later()
     })
     srv.serve()
     return

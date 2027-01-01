@@ -379,6 +379,15 @@ fn test_tether_enrollment_and_live_mtls_ui {
     http.Header { name: "Authorization", value: "Bearer ${admin_tok}" }
   ]))
   assert_true(r_tplq.status == 200 && (r_tplq.body_text() ?? "").contains("trixie"), "tether preserves query string (?all=1) over keep-alive mTLS")
+
+  // Pipelined GET batch executes multiple parallel GETs over 1 keep-alive mTLS socket
+  batch_ok = switch ka.request_get_batch(["/api/v1/health", "/api/v1/nodes", "/api/v1/features"], ["", admin_tok, admin_tok], 5000, 4194304) {
+    case reps: Array(MtlsHttpReply) {
+      reps.size == 3 && reps[0].status == 200 && reps[1].status == 200 && reps[2].status == 200
+    }
+    case ControlError { false }
+  }
+  assert_true(batch_ok, "MtlsKeepAliveClient.request_get_batch pipelines 3 GETs in 1 RTT on keep-alive mTLS socket")
   ka.close()
 
   // Valid Cluster CA cert WITHOUT tether device secret (e.g., compute node cert) is rejected 401
