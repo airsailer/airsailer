@@ -228,10 +228,26 @@ pub class AgentService {
     json_err(404, "not found")
   }
 
+  fn detect_host_arch: String {
+    switch CommandRunner.system().run("uname", ["-m"]) {
+      case out: process.Output {
+        if out.status == 0 {
+          m = out.stdout.strip()
+          if m == "x86_64" || m == "amd64" { return "amd64" }
+          if m == "aarch64" || m == "arm64" { return "arm64" }
+          if m.size > 0 { return m }
+        }
+      }
+      case SailError { }
+    }
+    "amd64"
+  }
+
   fn render_host_status_json: String {
     hs = self.sail.host_status()
     b = json.Json.object()
     b.set("node_id", self.config.node_id)
+    b.set("arch", self.detect_host_arch())
     b.set("lxc_available", hs.lxc_available)
     b.set("lxc_version", hs.lxc_version)
     b.set("lxcfs_healthy", hs.lxcfs.healthy)

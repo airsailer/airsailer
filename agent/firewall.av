@@ -56,7 +56,11 @@ pub class AgentFirewall {
     buf.push_str("table inet airsailer_isolation {\n")
     buf.push_str("  chain forward {\n")
     buf.push_str("    type filter hook forward priority filter - 10; policy accept;\n")
+    buf.push_str("    oifname \"wg-airsailer\" tcp flags syn tcp option maxseg size set rt mtu\n")
+    buf.push_str("    iifname \"wg-airsailer\" tcp flags syn tcp option maxseg size set rt mtu\n")
     buf.push_str("    ct state established,related accept\n")
+    buf.push_str("    ct state invalid drop\n")
+    buf.push_str("    ip saddr != ${cidr} ip daddr != ${cidr} accept\n")
 
     for pol in policies {
       valid_own: Array(String) = []
@@ -124,7 +128,11 @@ pub class AgentFirewall {
     }
   }
 
-  pub fn apply_isolation(cluster_container_cidr: String, policies: Array(ProjectNetPolicy)): Void | SailError {
+  pub fn apply_isolation(
+    cluster_container_cidr: String,
+    policies: Array(ProjectNetPolicy),
+    flush_ips: Array(String) = []
+  ): Void | SailError {
     rs = AgentFirewall.render_isolation_ruleset(cluster_container_cidr, policies)?
     full = "table inet airsailer_isolation\nflush table inet airsailer_isolation\n${rs}"
     dir = self.write_private_nft("airsailer-iso-nft", full)?
@@ -133,7 +141,16 @@ pub class AgentFirewall {
     if res.status != 0 {
       return SailError.storage("nft apply airsailer_isolation failed: ${res.stderr.strip()}")
     }
-    // Best-effort conntrack flush for container CIDR so revoked cross-project TCP links terminate promptly.
-    _ = self.runner.run("conntrack", ["-D", "-s", cluster_container_cidr.strip()])
+    // Targeted conntrack flush: only flush revoked/removed container IPs when provided
+    // so unrelated tenant TCP sessions are never disrupted on policy updates.
+    if flush_ips.size > 0 {
+      for raw_ip in flush_ips {
+        ip = raw_ip.strip()
+        if _ = parse_ipv4_u32(ip) {
+          _ = self.runner.run("conntrack", ["-D", "-s", ip])
+          _ = self.runner.run("conntrack", ["-D", "-d", ip])
+        }
+      }
+    }
   }
 }

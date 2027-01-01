@@ -275,6 +275,7 @@ pub fn render_proxy_config(
       if spec.keepalive > 0 {
         lines.push("  keepalive ${spec.keepalive};")
         lines.push("  keepalive_requests 1000;")
+        lines.push("  keepalive_time 1h;")
         lines.push("  keepalive_timeout 75s;")
       }
       lines.push("}")
@@ -318,10 +319,11 @@ pub fn render_proxy_config(
         lines.push("")
         lines.push("server {")
         lines.push("  server_name ${server_names};")
-        lines.push("  listen ${bind_prefix}443 ssl http2;")
+        lines.push("  listen ${bind_prefix}443 ssl;")
         if spec.visibility == ProxyVisibility.public {
-          lines.push("  listen [::]:443 ssl http2;")
+          lines.push("  listen [::]:443 ssl;")
         }
+        lines.push("  http2 on;")
         lines.push("  ssl_certificate ${certs_dir}/${cert_id}/fullchain.pem;")
         lines.push("  ssl_certificate_key ${certs_dir}/${cert_id}/privkey.pem;")
         push_http_proxy_location(lines, up, spec.max_body_mb)
@@ -354,6 +356,11 @@ fn push_http_proxy_location(lines: Array(String), up: String, max_body_mb: Int) 
   lines.push("    proxy_http_version 1.1;")
   lines.push("    proxy_buffering off;")
   lines.push("    proxy_request_buffering off;")
+  lines.push("    proxy_socket_keepalive on;")
+  lines.push("    proxy_buffer_size 16k;")
+  lines.push("    proxy_connect_timeout 10s;")
+  lines.push("    proxy_send_timeout 3600s;")
+  lines.push("    proxy_read_timeout 3600s;")
   lines.push("    proxy_set_header Host $host;")
   lines.push("    proxy_set_header X-Real-IP $remote_addr;")
   lines.push("    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;")
@@ -420,13 +427,13 @@ pub class NginxReconciler {
 
   fn ensure_ws_map: Bool | SailError {
     map_path = "${self.http_dir}/00-airsailer-ws-map.conf"
-    switch fs.size(map_path) {
-      case sz: Int {
-        if sz > 0 { return false }
+    content = "# Managed by Airsailer: WebSocket Connection upgrade map (empty string preserves upstream keepalive)\nmap $http_upgrade $airsailer_connection_upgrade {\n  default upgrade;\n  '' \"\";\n}\n"
+    switch fs.read(map_path) {
+      case cur: String {
+        if cur == content { return false }
       }
       case IoError { }
     }
-    content = "# Managed by Airsailer: WebSocket Connection upgrade map\nmap $http_upgrade $airsailer_connection_upgrade {\n  default upgrade;\n  '' close;\n}\n"
     atomic_write_file(map_path, content, 420)?
     true
   }

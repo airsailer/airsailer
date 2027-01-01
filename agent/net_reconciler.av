@@ -62,21 +62,24 @@ pub class NetReconciler {
   }
 
   // Idempotently ensures NAT MASQUERADE + FORWARD rules for container_subnet.
-  pub fn ensure_nat(container_subnet: String): Void | SailError {
+  // Excludes the full cluster_container_cidr so inter-node container traffic is never
+  // SNATed (preserving original source IPs for peer-node airsailer_isolation rules).
+  pub fn ensure_nat(container_subnet: String, cluster_container_cidr: String = "10.100.0.0/16"): Void | SailError {
     if !is_valid_cidr_or_ip(container_subnet) {
       return SailError.invalid_config("invalid container subnet CIDR: '${container_subnet}'")
     }
+    excl_cidr = if is_valid_cidr_or_ip(cluster_container_cidr) { cluster_container_cidr } else { container_subnet }
 
-    // 1. POSTROUTING MASQUERADE
+    // 1. POSTROUTING MASQUERADE (exclude entire cluster container CIDR)
     chk1 = self.runner.run("iptables", [
       "-t", "nat", "-C", "POSTROUTING",
-      "-s", container_subnet, "!", "-d", container_subnet,
+      "-s", container_subnet, "!", "-d", excl_cidr,
       "-j", "MASQUERADE"
     ])?
     if chk1.status != 0 {
       add1 = self.runner.run("iptables", [
         "-t", "nat", "-A", "POSTROUTING",
-        "-s", container_subnet, "!", "-d", container_subnet,
+        "-s", container_subnet, "!", "-d", excl_cidr,
         "-j", "MASQUERADE"
       ])?
       if add1.status != 0 {

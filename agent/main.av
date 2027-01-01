@@ -282,37 +282,10 @@ fn main {
       else { }
     }
 
-    // Scope mutexes by subsystem so slow container creation or fstrim never blocks
-    // /v1/health or Nginx/cert/ACME reconciliation across worker threads.
-    nginx_gate = Mutex(Int).new(0)
-    container_gate = Mutex(Int).new(0)
-    net_gate = Mutex(Int).new(0)
-
-    dispatch = (method: String, p: String, auth: String, body_str: String): http.Response {
-      run_req = (): http.Response {
-        req_cfg = if cfg_path.size > 0 {
-          switch load_agent_config(cfg_path) {
-            case c: AgentConfig { c }
-            case String { return http.Response.json("{\"error\":\"agent config reload failed\"}", 500) }
-          }
-        } else {
-          cfg
-        }
-        AgentService.new(req_cfg).handle_parts(method, p, auth, body_str)
-      }
-      if p.starts_with("/v1/proxies") || p.starts_with("/v1/certs") || p.starts_with("/v1/acme") {
-        return nginx_gate.with((_g): http.Response { run_req() })
-      }
-      if p.starts_with("/v1/containers") {
-        return container_gate.with((_g): http.Response { run_req() })
-      }
-      if p.starts_with("/v1/wireguard") || p.starts_with("/v1/firewall") {
-        return net_gate.with((_g): http.Response { run_req() })
-      }
-      run_req()
-    }
-
+    // Keep AgentService + ResourceManager resident in memory across RPCs instead of
+    // re-reading agent.json and double-scanning /var/lib/lxc on every request.
     if has_all_tls {
+      svc = AgentService.new(cfg)
       puts("airsailer-agent listening on https://${host}:${port} (native mTLS, node=${cfg.node_id})")
       listener = switch tls.listen(port, cfg.tls_cert_path, cfg.tls_key_path, host, cfg.tls_ca_path) {
         case l: tls.Listener { l }
@@ -330,7 +303,7 @@ fn main {
         }
         // Allow up to 300s for long-running container creation / package bootstrap execs over mTLS.
         _ = tls.serve_https_conn(conn, (req: tls.HttpsRequest): tls.HttpsReply {
-          resp = dispatch(req.method, req.path, req.header("authorization") ?? "", req.body_text() ?? "")
+          resp = svc.handle_parts(req.method, req.path, req.header("authorization") ?? "", req.body_text() ?? "")
           tls.HttpsReply {
             status: resp.status,
             content_type: "application/json",
@@ -340,6 +313,23 @@ fn main {
         conn.close()
       }
       return
+    }
+
+    nginx_gate = Mutex(Int).new(0)
+    container_gate = Mutex(Int).new(0)
+    net_gate = Mutex(Int).new(0)
+    dispatch = (method: String, p: String, auth: String, body_str: String): http.Response {
+      run_req = (): http.Response { AgentService.new(cfg).handle_parts(method, p, auth, body_str) }
+      if p.starts_with("/v1/proxies") || p.starts_with("/v1/certs") || p.starts_with("/v1/acme") {
+        return nginx_gate.with((_g): http.Response { run_req() })
+      }
+      if p.starts_with("/v1/containers") {
+        return container_gate.with((_g): http.Response { run_req() })
+      }
+      if p.starts_with("/v1/wireguard") || p.starts_with("/v1/firewall") {
+        return net_gate.with((_g): http.Response { run_req() })
+      }
+      run_req()
     }
 
     puts("airsailer-agent listening on http://${host}:${port} (loopback, node=${cfg.node_id})")

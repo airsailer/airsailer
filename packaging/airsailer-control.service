@@ -1,0 +1,18 @@
+[Unit]
+Description=Airsailer Control Plane
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/airsailer/control.env
+ExecStart=/usr/bin/airsailer-control serve --host=${AIRSAILER_HOST} --port=${AIRSAILER_PORT} --db=/var/lib/airsailer/control/control.db --mtls-dir=/var/lib/airsailer/control/pki
+Restart=on-failure
+RestartSec=2s
+LimitNOFILE=1048576
+LimitNPROC=65536
+TasksMax=infinity
+OOMScoreAdjust=-300
+
+[Install]
+WantedBy=multi-user.target
