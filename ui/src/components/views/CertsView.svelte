@@ -1,5 +1,6 @@
 <script>
   import { store, api, notify, openConfirm, loadTab } from '../store.svelte';
+  import Dialog from '../ui/Dialog.svelte';
 
   let showCreate = $state(false);
   let domain = $state('');
@@ -87,32 +88,25 @@
   </div>
 </div>
 
-{#if showCreate}
-  <div class="as-modal-backdrop" role="dialog" aria-modal="true" aria-label="New Certificate">
-    <div class="card as-modal-card">
-      <div class="card-header"><div class="card-title">New TLS Certificate</div></div>
-      <div class="card-content">
-        <form onsubmit={createCert}>
-          <div class="field-group">
-            <div class="field"><label class="label" for="ct_d">Domain</label><input class="input as-mono" id="ct_d" bind:value={domain} placeholder="app.example.com" required /></div>
-            <div class="field">
-              <label class="label" for="ct_m">Mode</label>
-              <select class="select" id="ct_m" bind:value={mode}>
-                <option value="self_signed">ECDSA Self-Signed</option>
-                <option value="cloudflare_origin">Import Origin Certificate</option>
-              </select>
-            </div>
-            {#if mode === 'cloudflare_origin'}
-              <div class="field"><label class="label" for="ct_p">Certificate PEM</label><textarea class="textarea as-mono" id="ct_p" rows="4" bind:value={certPem} required></textarea></div>
-              <div class="field"><label class="label" for="ct_k">Private Key PEM</label><textarea class="textarea as-mono" id="ct_k" rows="4" bind:value={keyPem} required></textarea></div>
-            {/if}
-            <div class="cluster" style="--cluster-gap: 0.5rem; justify-content: flex-end">
-              <button class="button button-outline" type="button" onclick={() => { showCreate = false; }}>Cancel</button>
-              <button class="button" type="submit">Create Certificate</button>
-            </div>
-          </div>
-        </form>
+<Dialog open={showCreate} title="New TLS Certificate" onclose={() => { showCreate = false; }}>
+  <form onsubmit={createCert}>
+    <div class="field-group">
+      <div class="field"><label class="label" for="ct_d">Domain</label><input class="input as-mono" id="ct_d" bind:value={domain} placeholder="app.example.com" required /></div>
+      <div class="field">
+        <label class="label" for="ct_m">Mode</label>
+        <select class="select" id="ct_m" bind:value={mode}>
+          <option value="self_signed">ECDSA Self-Signed</option>
+          <option value="cloudflare_origin">Import Origin Certificate</option>
+        </select>
+      </div>
+      {#if mode === 'cloudflare_origin'}
+        <div class="field"><label class="label" for="ct_p">Certificate PEM</label><textarea class="textarea as-mono" id="ct_p" rows="4" bind:value={certPem} required></textarea></div>
+        <div class="field"><label class="label" for="ct_k">Private Key PEM</label><textarea class="textarea as-mono" id="ct_k" rows="4" bind:value={keyPem} required></textarea></div>
+      {/if}
+      <div class="dialog-footer">
+        <button class="button button-outline" type="button" onclick={() => { showCreate = false; }}>Cancel</button>
+        <button class="button" type="submit">Create Certificate</button>
       </div>
     </div>
-  </div>
-{/if}
+  </form>
+</Dialog>

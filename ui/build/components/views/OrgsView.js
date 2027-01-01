@@ -1,12 +1,14 @@
 import * as $ from 'svelte/internal/client';
+import { goto } from "/_alumna/runtime.js";
 import { store, api, notify, openConfirm, loadTab } from "/components/store.js";
+import Dialog from "/components/ui/Dialog.js";
 
 var root = $.from_html(`<button class="card" type="button"><div class="cluster" style="justify-content: space-between"><strong> </strong> <span class="badge badge-outline"> </span></div></button>`);
 var root_1 = $.from_html(`<p class="as-muted">No organizations yet.</p>`);
 var root_2 = $.from_html(`<tr><td> </td><td><span class="badge badge-secondary"> </span></td><td><button class="button button-destructive button-sm" type="button">Remove</button></td></tr>`);
 var root_3 = $.from_html(`<div class="card"><div class="card-header"><div class="card-title"> </div></div> <div class="card-content"><form style="margin-bottom: 1rem"><div class="section" style="--gap: 0.5rem"><div class="col col-1-2"><input class="input" type="email" placeholder="user@example.com" required=""/></div> <div class="col col-1-4"><select class="select"><option>member</option><option>billing</option><option>admin</option><option>owner</option></select></div> <div class="col col-1-4"><button class="button button-sm" type="submit">Add</button></div></div></form> <div class="table-wrap"><table class="table"><thead><tr><th>Email</th><th>Role</th><th>Action</th></tr></thead><tbody></tbody></table></div></div></div>`);
 var root_4 = $.from_html(`<div class="card"><div class="card-content as-muted">Select an organization to manage members.</div></div>`);
-var root_5 = $.from_html(`<div class="as-modal-backdrop" role="dialog" aria-modal="true" aria-label="New Organization"><div class="card as-modal-card"><div class="card-header"><div class="card-title">Create Organization</div></div> <div class="card-content"><form><div class="field-group"><div class="field"><label class="label" for="og_n">Organization Name</label><input class="input" id="og_n" placeholder="Acme Cloud" required=""/></div> <div class="cluster" style="--cluster-gap: 0.5rem; justify-content: flex-end"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit">Create</button></div></div></form></div></div></div>`);
+var root_5 = $.from_html(`<form><div class="field-group"><div class="field"><label class="label" for="og_n">Organization Name</label><input class="input" id="og_n" placeholder="Acme Cloud" required=""/></div> <div class="dialog-footer"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit">Create</button></div></div></form>`);
 var root_6 = $.from_html(`<div class="section" style="--gap: 1rem"><div class="col col-1-2"><div class="card"><div class="card-header"><div class="card-title">Organizations</div> <div class="card-action"><button class="button button-sm" type="button">+ New Org</button></div></div> <div class="card-content"><div class="stack" style="--stack-gap: 0.5rem"></div></div></div></div> <div class="col col-1-2"><!></div></div> <!>`, 1);
 
 export default function OrgsView($$anchor, $$props) {
@@ -18,14 +20,9 @@ export default function OrgsView($$anchor, $$props) {
 	let invRole = $.state('member');
 	let activeOrg = $.derived(() => store.orgs.find((o) => o.id === store.data.activeOrgId) || null);
 
-	async function selectOrg(id) {
+	function selectOrg(id) {
 		store.data.activeOrgId = id;
-
-		try {
-			store.data.orgMembers = await api('GET', `/api/v1/orgs/${encodeURIComponent(id)}/members`);
-		} catch(err) {
-			notify(err.message, true);
-		}
+		goto('/orgs/' + encodeURIComponent(id));
 	}
 
 	async function createOrg(e) {
@@ -53,7 +50,7 @@ export default function OrgsView($$anchor, $$props) {
 			await api('POST', `/api/v1/orgs/${encodeURIComponent($.get(activeOrg).id)}/members`, { email: $.get(invEmail).trim(), role: $.get(invRole) });
 			$.set(invEmail, '');
 			notify('Organization member added');
-			await selectOrg($.get(activeOrg).id);
+			await loadTab('orgs', true, $.get(activeOrg).id);
 		} catch(err) {
 			notify(err.message, true);
 		}
@@ -64,7 +61,7 @@ export default function OrgsView($$anchor, $$props) {
 			try {
 				await api('DELETE', `/api/v1/orgs/${encodeURIComponent($.get(activeOrg).id)}/members/${encodeURIComponent(m.user_id)}`);
 				notify('Member removed');
-				await selectOrg($.get(activeOrg).id);
+				await loadTab('orgs', true, $.get(activeOrg).id);
 			} catch(err) {
 				notify(err.message, true);
 			}
@@ -232,29 +229,31 @@ export default function OrgsView($$anchor, $$props) {
 
 	var node_1 = $.sibling(div, 2);
 
-	{
-		var consequent_1 = ($$anchor) => {
-			var div_18 = root_5();
+	Dialog(node_1, {
+		get open() {
+			return $.get(showCreate);
+		},
+		title: 'Create Organization',
+		onclose: () => {
+			$.set(showCreate, false);
+		},
+
+		children: ($$anchor, $$slotProps) => {
+			var form_1 = root_5();
+			var div_18 = $.child(form_1);
 			var div_19 = $.child(div_18);
-			var div_20 = $.sibling($.child(div_19), 2);
-			var form_1 = $.child(div_20);
-			var div_21 = $.child(form_1);
-			var div_22 = $.child(div_21);
-			var input_1 = $.sibling($.child(div_22));
+			var input_1 = $.sibling($.child(div_19));
 
 			$.remove_input_defaults(input_1);
-			$.reset(div_22);
+			$.reset(div_19);
 
-			var div_23 = $.sibling(div_22, 2);
-			var button_3 = $.child(div_23);
+			var div_20 = $.sibling(div_19, 2);
+			var button_3 = $.child(div_20);
 
 			$.next(2);
-			$.reset(div_23);
-			$.reset(div_21);
-			$.reset(form_1);
 			$.reset(div_20);
-			$.reset(div_19);
 			$.reset(div_18);
+			$.reset(form_1);
 			$.event('submit', form_1, createOrg);
 			$.bind_value(input_1, () => $.get(orgName), ($$value) => $.set(orgName, $$value));
 
@@ -262,13 +261,10 @@ export default function OrgsView($$anchor, $$props) {
 				$.set(showCreate, false);
 			});
 
-			$.append($$anchor, div_18);
-		};
-
-		$.if(node_1, ($$render) => {
-			if ($.get(showCreate)) $$render(consequent_1);
-		});
-	}
+			$.append($$anchor, form_1);
+		},
+		$$slots: { default: true }
+	});
 
 	$.delegated('click', button, () => {
 		$.set(showCreate, true);

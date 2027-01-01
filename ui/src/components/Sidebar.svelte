@@ -1,10 +1,11 @@
 <script>
   import { route } from 'alumna';
   import {
-    store, api, boot, loadTab, logout, toggleTheme,
+    store, api, loadTab, logout, toggleTheme, persistBootCache,
     isAdmin, isStaff, notify, initials, tabForPath
   } from './store.svelte';
   import { on_menu_toggle, menu_keydown, choose_item, tip_enter, tip_leave, hide_on_escape } from './ui/Place.svelte';
+  import Dialog from './ui/Dialog.svelte';
 
   let rail_tip = $state(null);
   let rail_label = $state('');
@@ -66,6 +67,7 @@
     try {
       const updated = await api('PATCH', `/api/v1/projects/${encodeURIComponent(renameProjTarget.id)}`, { name: renameProjVal.trim() });
       store.projects = store.projects.map(p => p.id === updated.id ? updated : p);
+      persistBootCache();
       renameProjTarget = null;
       notify(`Project renamed to '${updated.name}'`);
     } catch (err) {
@@ -82,9 +84,11 @@
       showNewProj = false;
       newProjName = '';
       newProjAcc = '';
+      store.projects = [...store.projects, r];
       store.activeProject = r.id;
+      persistBootCache();
       notify(`Project '${r.name}' created`);
-      await boot();
+      await loadTab(tabForPath(route.path), true);
     } catch (err) {
       notify(err.message, true);
     }
@@ -96,8 +100,9 @@
       const r = await api('POST', '/api/v1/orgs', { name: newOrgName.trim() });
       showNewOrg = false;
       newOrgName = '';
+      store.orgs = [...store.orgs, r];
+      persistBootCache();
       notify(`Organization '${r.name}' created`);
-      await boot();
     } catch (err) {
       notify(err.message, true);
     }
@@ -115,8 +120,8 @@
   <a
     class="sidebar-link"
     {href}
-    data-active={route.path === href ? '' : undefined}
-    aria-current={route.path === href ? 'page' : undefined}
+    data-active={route.path === href || route.path.startsWith(href + '/') ? '' : undefined}
+    aria-current={route.path === href || route.path.startsWith(href + '/') ? 'page' : undefined}
     aria-label={store.sidebarCollapsed ? label : undefined}
     data-tip={label}
     onclick={() => { hide_rail(); store.sidebarOpen = false; }}
@@ -348,70 +353,49 @@
 
 <div id="as-rail-tip" bind:this={rail_tip} popover="manual" class="tooltip" data-side="end" data-align="middle">{rail_label}</div>
 
-{#if showNewProj}
-  <div class="as-modal-backdrop" role="dialog" aria-modal="true" aria-label="New Project">
-    <div class="card as-modal-card">
-      <div class="card-header"><div class="card-title">New Project</div></div>
-      <div class="card-content">
-        <form onsubmit={submitNewProject}>
-          <div class="field-group">
-            <div class="field"><label class="label" for="np_n">Project Name</label><input class="input" id="np_n" bind:value={newProjName} placeholder="production" required /></div>
-            {#if store.orgs.length > 0}
-              <div class="field">
-                <label class="label" for="np_acc">Workspace</label>
-                <select class="select" id="np_acc" bind:value={newProjAcc}>
-                  <option value="">Personal Account</option>
-                  {#each store.orgs as o (o.id)}
-                    <option value={o.account_id || o.id}>{o.name}</option>
-                  {/each}
-                </select>
-              </div>
-            {/if}
-            <div class="cluster" style="--cluster-gap: 0.5rem; justify-content: flex-end">
-              <button class="button button-outline" type="button" onclick={() => { showNewProj = false; }}>Cancel</button>
-              <button class="button" type="submit">Create Project</button>
-            </div>
-          </div>
-        </form>
+<Dialog open={showNewProj} title="New Project" onclose={() => { showNewProj = false; }}>
+  <form onsubmit={submitNewProject}>
+    <div class="field-group">
+      <div class="field"><label class="label" for="np_n">Project Name</label><input class="input" id="np_n" bind:value={newProjName} placeholder="production" required /></div>
+      {#if store.orgs.length > 0}
+        <div class="field">
+          <label class="label" for="np_acc">Workspace</label>
+          <select class="select" id="np_acc" bind:value={newProjAcc}>
+            <option value="">Personal Account</option>
+            {#each store.orgs as o (o.id)}
+              <option value={o.account_id || o.id}>{o.name}</option>
+            {/each}
+          </select>
+        </div>
+      {/if}
+      <div class="dialog-footer">
+        <button class="button button-outline" type="button" onclick={() => { showNewProj = false; }}>Cancel</button>
+        <button class="button" type="submit">Create Project</button>
       </div>
     </div>
-  </div>
-{/if}
+  </form>
+</Dialog>
 
-{#if renameProjTarget}
-  <div class="as-modal-backdrop" role="dialog" aria-modal="true" aria-label="Rename Project">
-    <div class="card as-modal-card">
-      <div class="card-header"><div class="card-title">Rename Project</div></div>
-      <div class="card-content">
-        <form onsubmit={submitRenameProject}>
-          <div class="field-group">
-            <div class="field"><label class="label" for="rp_n">New Project Name</label><input class="input" id="rp_n" bind:value={renameProjVal} required /></div>
-            <div class="cluster" style="--cluster-gap: 0.5rem; justify-content: flex-end">
-              <button class="button button-outline" type="button" onclick={() => { renameProjTarget = null; }}>Cancel</button>
-              <button class="button" type="submit">Save Name</button>
-            </div>
-          </div>
-        </form>
+<Dialog open={Boolean(renameProjTarget)} title="Rename Project" onclose={() => { renameProjTarget = null; }}>
+  <form onsubmit={submitRenameProject}>
+    <div class="field-group">
+      <div class="field"><label class="label" for="rp_n">New Project Name</label><input class="input" id="rp_n" bind:value={renameProjVal} required /></div>
+      <div class="dialog-footer">
+        <button class="button button-outline" type="button" onclick={() => { renameProjTarget = null; }}>Cancel</button>
+        <button class="button" type="submit">Save Name</button>
       </div>
     </div>
-  </div>
-{/if}
+  </form>
+</Dialog>
 
-{#if showNewOrg}
-  <div class="as-modal-backdrop" role="dialog" aria-modal="true" aria-label="New Organization">
-    <div class="card as-modal-card">
-      <div class="card-header"><div class="card-title">New Organization</div></div>
-      <div class="card-content">
-        <form onsubmit={submitNewOrg}>
-          <div class="field-group">
-            <div class="field"><label class="label" for="no_n">Organization Name</label><input class="input" id="no_n" bind:value={newOrgName} placeholder="Acme Cloud" required /></div>
-            <div class="cluster" style="--cluster-gap: 0.5rem; justify-content: flex-end">
-              <button class="button button-outline" type="button" onclick={() => { showNewOrg = false; }}>Cancel</button>
-              <button class="button" type="submit">Create Organization</button>
-            </div>
-          </div>
-        </form>
+<Dialog open={showNewOrg} title="New Organization" onclose={() => { showNewOrg = false; }}>
+  <form onsubmit={submitNewOrg}>
+    <div class="field-group">
+      <div class="field"><label class="label" for="no_n">Organization Name</label><input class="input" id="no_n" bind:value={newOrgName} placeholder="Acme Cloud" required /></div>
+      <div class="dialog-footer">
+        <button class="button button-outline" type="button" onclick={() => { showNewOrg = false; }}>Cancel</button>
+        <button class="button" type="submit">Create Organization</button>
       </div>
     </div>
-  </div>
-{/if}
+  </form>
+</Dialog>

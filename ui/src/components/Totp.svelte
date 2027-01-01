@@ -14,7 +14,7 @@
       if (r.token) setToken(r.token, store.rememberMe);
       setTotpPending(false);
       totpInput = '';
-      await boot();
+      await boot(true);
       const role = store.me?.role || '';
       goto(role === 'super_admin' || role === 'admin' ? '/nodes' : '/servers');
     } catch (err) {

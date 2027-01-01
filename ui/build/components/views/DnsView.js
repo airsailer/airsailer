@@ -1,5 +1,7 @@
 import * as $ from 'svelte/internal/client';
+import { goto } from "/_alumna/runtime.js";
 import { store, api, notify, openConfirm, loadTab } from "/components/store.js";
+import Dialog from "/components/ui/Dialog.js";
 
 var root = $.from_html(`<button class="button button-outline button-sm" type="button">Verify NS</button>`);
 var root_1 = $.from_html(`<tr><td><button class="button button-ghost button-sm" type="button"><strong class="as-mono"> </strong></button></td><td><span> </span></td><td class="as-mono" style="font-size: var(--text-xs)"> </td><td><div class="cluster" style="--cluster-gap: 0.375rem"><!> <button class="button button-destructive button-sm" type="button">Delete</button></div></td></tr>`);
@@ -7,9 +9,9 @@ var root_2 = $.from_html(`<tr><td colspan="4" class="as-muted">No DNS zones in t
 var root_3 = $.from_html(`<tr><td class="as-mono"> </td><td><span class="badge badge-outline"> </span></td><td class="as-mono" style="max-width: 24rem; overflow: hidden; text-overflow: ellipsis"> </td><td class="as-mono"> </td><td><button class="button button-destructive button-sm" type="button">Delete</button></td></tr>`);
 var root_4 = $.from_html(`<tr><td colspan="5" class="as-muted">No DNS records yet.</td></tr>`);
 var root_5 = $.from_html(`<div class="card"><div class="card-header"><div class="card-title"> </div> <div class="card-action"><div class="cluster" style="--cluster-gap: 0.5rem"><button class="button button-outline button-sm" type="button">Import BIND</button> <button class="button button-sm" type="button">+ Add Record</button></div></div></div> <div class="card-content"><div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th>Type</th><th>Value</th><th>TTL</th><th>Action</th></tr></thead><tbody></tbody></table></div></div></div>`);
-var root_6 = $.from_html(`<div class="as-modal-backdrop" role="dialog" aria-modal="true" aria-label="Add DNS Zone"><div class="card as-modal-card"><div class="card-header"><div class="card-title">Add Domain</div></div> <div class="card-content"><form><div class="field-group"><div class="field"><label class="label" for="zn_d">Domain Name</label><input class="input as-mono" id="zn_d" placeholder="example.com" required=""/></div> <div class="cluster" style="--cluster-gap: 0.5rem; justify-content: flex-end"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit">Create Zone</button></div></div></form></div></div></div>`);
-var root_7 = $.from_html(`<div class="as-modal-backdrop" role="dialog" aria-modal="true" aria-label="Add DNS Record"><div class="card as-modal-card"><div class="card-header"><div class="card-title"> </div></div> <div class="card-content"><form><div class="field-group"><div class="section" style="--gap: 0.75rem"><div class="col col-1-2"><div class="field"><label class="label" for="dr_n">Name</label><input class="input as-mono" id="dr_n" required=""/></div></div> <div class="col col-1-2"><div class="field"><label class="label" for="dr_t">Type</label> <select class="select" id="dr_t"><option>A</option><option>AAAA</option><option>CNAME</option><option>TXT</option><option>MX</option><option>SRV</option><option>CAA</option></select></div></div></div> <div class="field"><label class="label" for="dr_v">Value</label><input class="input as-mono" id="dr_v" placeholder="147.135.39.208" required=""/></div> <div class="section" style="--gap: 0.75rem"><div class="col col-1-2"><div class="field"><label class="label" for="dr_ttl">TTL</label><input class="input" id="dr_ttl" type="number" min="60"/></div></div> <div class="col col-1-2"><div class="field"><label class="label" for="dr_pr">Priority (MX/SRV)</label><input class="input" id="dr_pr" type="number" min="0"/></div></div></div> <div class="cluster" style="--cluster-gap: 0.5rem; justify-content: flex-end"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit">Add Record</button></div></div></form></div></div></div>`);
-var root_8 = $.from_html(`<div class="as-modal-backdrop" role="dialog" aria-modal="true" aria-label="Import BIND Zonefile"><div class="card as-modal-card"><div class="card-header"><div class="card-title"> </div></div> <div class="card-content"><form><div class="field-group"><div class="field"><label class="label" for="bind_txt">BIND Text Zonefile</label> <textarea class="textarea as-mono" id="bind_txt" rows="8" placeholder="$TTL 300 @ IN A 203.0.113.10" required=""></textarea></div> <div class="cluster" style="--cluster-gap: 0.5rem; justify-content: flex-end"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit">Import Records</button></div></div></form></div></div></div>`);
+var root_6 = $.from_html(`<form><div class="field-group"><div class="field"><label class="label" for="zn_d">Domain Name</label><input class="input as-mono" id="zn_d" placeholder="example.com" required=""/></div> <div class="dialog-footer"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit">Create Zone</button></div></div></form>`);
+var root_7 = $.from_html(`<form><div class="field-group"><div class="section" style="--gap: 0.75rem"><div class="col col-1-2"><div class="field"><label class="label" for="dr_n">Name</label><input class="input as-mono" id="dr_n" required=""/></div></div> <div class="col col-1-2"><div class="field"><label class="label" for="dr_t">Type</label> <select class="select" id="dr_t"><option>A</option><option>AAAA</option><option>CNAME</option><option>TXT</option><option>MX</option><option>SRV</option><option>CAA</option></select></div></div></div> <div class="field"><label class="label" for="dr_v">Value</label><input class="input as-mono" id="dr_v" placeholder="147.135.39.208" required=""/></div> <div class="section" style="--gap: 0.75rem"><div class="col col-1-2"><div class="field"><label class="label" for="dr_ttl">TTL</label><input class="input" id="dr_ttl" type="number" min="60"/></div></div> <div class="col col-1-2"><div class="field"><label class="label" for="dr_pr">Priority (MX/SRV)</label><input class="input" id="dr_pr" type="number" min="0"/></div></div></div> <div class="dialog-footer"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit">Add Record</button></div></div></form>`);
+var root_8 = $.from_html(`<form><div class="field-group"><div class="field"><label class="label" for="bind_txt">BIND Text Zonefile</label> <textarea class="textarea as-mono" id="bind_txt" rows="8" placeholder="$TTL 300 @ IN A 203.0.113.10" required=""></textarea></div> <div class="dialog-footer"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit">Import Records</button></div></div></form>`);
 var root_9 = $.from_html(`<div class="stack" style="--stack-gap: 1rem"><div class="card"><div class="card-header"><div class="card-title">Managed DNS Zones</div> <div class="card-description">Stage records or import BIND zonefiles immediately; propagation activates once domain nameservers match your assigned pair.</div> <div class="card-action"><button class="button button-sm" type="button">+ Add Domain</button></div></div> <div class="card-content"><div class="table-wrap"><table class="table"><thead><tr><th>Domain</th><th>Status</th><th>Assigned Nameservers</th><th>Actions</th></tr></thead><tbody></tbody></table></div></div></div> <!></div> <!> <!> <!>`, 1);
 
 export default function DnsView($$anchor, $$props) {
@@ -38,14 +40,9 @@ export default function DnsView($$anchor, $$props) {
 
 	let activeZone = $.derived(() => store.data.dns.find((z) => z.id === store.data.activeZoneId) || null);
 
-	async function selectZone(id) {
+	function selectZone(id) {
 		store.data.activeZoneId = id;
-
-		try {
-			store.data.dnsRecords = await api('GET', `/api/v1/dns/zones/${encodeURIComponent(id)}/records`);
-		} catch(err) {
-			notify(err.message, true);
-		}
+		goto('/dns/' + encodeURIComponent(id));
 	}
 
 	async function createZone(e) {
@@ -116,7 +113,7 @@ export default function DnsView($$anchor, $$props) {
 			$.set(rName, '@');
 			$.set(rValue, '');
 			notify('DNS record added');
-			await selectZone($.get(activeZone).id);
+			await loadTab('dns', true, $.get(activeZone).id);
 		} catch(err) {
 			notify(err.message, true);
 		}
@@ -133,7 +130,7 @@ export default function DnsView($$anchor, $$props) {
 			$.set(showBindModal, false);
 			$.set(bindText, '');
 			notify(`Imported ${r.imported} DNS records from BIND zonefile`);
-			await selectZone($.get(activeZone).id);
+			await loadTab('dns', true, $.get(activeZone).id);
 		} catch(err) {
 			notify(err.message, true);
 		}
@@ -144,7 +141,7 @@ export default function DnsView($$anchor, $$props) {
 			try {
 				await api('DELETE', `/api/v1/dns/zones/${encodeURIComponent($.get(activeZone).id)}/records/${encodeURIComponent(rec.id)}`);
 				notify('Record deleted');
-				await selectZone($.get(activeZone).id);
+				await loadTab('dns', true, $.get(activeZone).id);
 			} catch(err) {
 				notify(err.message, true);
 			}
@@ -350,29 +347,31 @@ export default function DnsView($$anchor, $$props) {
 
 	var node_2 = $.sibling(div, 2);
 
-	{
-		var consequent_2 = ($$anchor) => {
-			var div_14 = root_6();
+	Dialog(node_2, {
+		get open() {
+			return $.get(showZoneModal);
+		},
+		title: 'Add Domain',
+		onclose: () => {
+			$.set(showZoneModal, false);
+		},
+
+		children: ($$anchor, $$slotProps) => {
+			var form = root_6();
+			var div_14 = $.child(form);
 			var div_15 = $.child(div_14);
-			var div_16 = $.sibling($.child(div_15), 2);
-			var form = $.child(div_16);
-			var div_17 = $.child(form);
-			var div_18 = $.child(div_17);
-			var input = $.sibling($.child(div_18));
+			var input = $.sibling($.child(div_15));
 
 			$.remove_input_defaults(input);
-			$.reset(div_18);
+			$.reset(div_15);
 
-			var div_19 = $.sibling(div_18, 2);
-			var button_7 = $.child(div_19);
+			var div_16 = $.sibling(div_15, 2);
+			var button_7 = $.child(div_16);
 
 			$.next(2);
-			$.reset(div_19);
-			$.reset(div_17);
-			$.reset(form);
 			$.reset(div_16);
-			$.reset(div_15);
 			$.reset(div_14);
+			$.reset(form);
 			$.event('submit', form, createZone);
 			$.bind_value(input, () => $.get(zDomain), ($$value) => $.set(zDomain, $$value));
 
@@ -380,173 +379,168 @@ export default function DnsView($$anchor, $$props) {
 				$.set(showZoneModal, false);
 			});
 
-			$.append($$anchor, div_14);
-		};
-
-		$.if(node_2, ($$render) => {
-			if ($.get(showZoneModal)) $$render(consequent_2);
-		});
-	}
+			$.append($$anchor, form);
+		},
+		$$slots: { default: true }
+	});
 
 	var node_3 = $.sibling(node_2, 2);
 
 	{
-		var consequent_3 = ($$anchor) => {
-			var div_20 = root_7();
-			var div_21 = $.child(div_20);
-			var div_22 = $.child(div_21);
-			var div_23 = $.child(div_22);
-			var text_8 = $.child(div_23);
+		let $0 = $.derived(() => `Add DNS Record — ${$.get(activeZone)?.domain || ''}`);
 
-			$.reset(div_23);
-			$.reset(div_22);
+		Dialog(node_3, {
+			get open() {
+				return $.get(showRecModal);
+			},
 
-			var div_24 = $.sibling(div_22, 2);
-			var form_1 = $.child(div_24);
-			var div_25 = $.child(form_1);
-			var div_26 = $.child(div_25);
-			var div_27 = $.child(div_26);
-			var div_28 = $.child(div_27);
-			var input_1 = $.sibling($.child(div_28));
+			get title() {
+				return $.get($0);
+			},
 
-			$.remove_input_defaults(input_1);
-			$.reset(div_28);
-			$.reset(div_27);
-
-			var div_29 = $.sibling(div_27, 2);
-			var div_30 = $.child(div_29);
-			var select = $.sibling($.child(div_30), 2);
-			var option = $.child(select);
-
-			option.value = option.__value = 'A';
-
-			var option_1 = $.sibling(option);
-
-			option_1.value = option_1.__value = 'AAAA';
-
-			var option_2 = $.sibling(option_1);
-
-			option_2.value = option_2.__value = 'CNAME';
-
-			var option_3 = $.sibling(option_2);
-
-			option_3.value = option_3.__value = 'TXT';
-
-			var option_4 = $.sibling(option_3);
-
-			option_4.value = option_4.__value = 'MX';
-
-			var option_5 = $.sibling(option_4);
-
-			option_5.value = option_5.__value = 'SRV';
-
-			var option_6 = $.sibling(option_5);
-
-			option_6.value = option_6.__value = 'CAA';
-			$.reset(select);
-			$.reset(div_30);
-			$.reset(div_29);
-			$.reset(div_26);
-
-			var div_31 = $.sibling(div_26, 2);
-			var input_2 = $.sibling($.child(div_31));
-
-			$.remove_input_defaults(input_2);
-			$.reset(div_31);
-
-			var div_32 = $.sibling(div_31, 2);
-			var div_33 = $.child(div_32);
-			var div_34 = $.child(div_33);
-			var input_3 = $.sibling($.child(div_34));
-
-			$.remove_input_defaults(input_3);
-			$.reset(div_34);
-			$.reset(div_33);
-
-			var div_35 = $.sibling(div_33, 2);
-			var div_36 = $.child(div_35);
-			var input_4 = $.sibling($.child(div_36));
-
-			$.remove_input_defaults(input_4);
-			$.reset(div_36);
-			$.reset(div_35);
-			$.reset(div_32);
-
-			var div_37 = $.sibling(div_32, 2);
-			var button_8 = $.child(div_37);
-
-			$.next(2);
-			$.reset(div_37);
-			$.reset(div_25);
-			$.reset(form_1);
-			$.reset(div_24);
-			$.reset(div_21);
-			$.reset(div_20);
-			$.template_effect(() => $.set_text(text_8, `Add DNS Record — ${$.get(activeZone)?.domain ?? ''}`));
-			$.event('submit', form_1, createRecord);
-			$.bind_value(input_1, () => $.get(rName), ($$value) => $.set(rName, $$value));
-			$.bind_select_value(select, () => $.get(rType), ($$value) => $.set(rType, $$value));
-			$.bind_value(input_2, () => $.get(rValue), ($$value) => $.set(rValue, $$value));
-			$.bind_value(input_3, () => $.get(rTtl), ($$value) => $.set(rTtl, $$value));
-			$.bind_value(input_4, () => $.get(rPrio), ($$value) => $.set(rPrio, $$value));
-
-			$.delegated('click', button_8, () => {
+			onclose: () => {
 				$.set(showRecModal, false);
-			});
+			},
 
-			$.append($$anchor, div_20);
-		};
+			children: ($$anchor, $$slotProps) => {
+				var form_1 = root_7();
+				var div_17 = $.child(form_1);
+				var div_18 = $.child(div_17);
+				var div_19 = $.child(div_18);
+				var div_20 = $.child(div_19);
+				var input_1 = $.sibling($.child(div_20));
 
-		$.if(node_3, ($$render) => {
-			if ($.get(showRecModal)) $$render(consequent_3);
+				$.remove_input_defaults(input_1);
+				$.reset(div_20);
+				$.reset(div_19);
+
+				var div_21 = $.sibling(div_19, 2);
+				var div_22 = $.child(div_21);
+				var select = $.sibling($.child(div_22), 2);
+				var option = $.child(select);
+
+				option.value = option.__value = 'A';
+
+				var option_1 = $.sibling(option);
+
+				option_1.value = option_1.__value = 'AAAA';
+
+				var option_2 = $.sibling(option_1);
+
+				option_2.value = option_2.__value = 'CNAME';
+
+				var option_3 = $.sibling(option_2);
+
+				option_3.value = option_3.__value = 'TXT';
+
+				var option_4 = $.sibling(option_3);
+
+				option_4.value = option_4.__value = 'MX';
+
+				var option_5 = $.sibling(option_4);
+
+				option_5.value = option_5.__value = 'SRV';
+
+				var option_6 = $.sibling(option_5);
+
+				option_6.value = option_6.__value = 'CAA';
+				$.reset(select);
+				$.reset(div_22);
+				$.reset(div_21);
+				$.reset(div_18);
+
+				var div_23 = $.sibling(div_18, 2);
+				var input_2 = $.sibling($.child(div_23));
+
+				$.remove_input_defaults(input_2);
+				$.reset(div_23);
+
+				var div_24 = $.sibling(div_23, 2);
+				var div_25 = $.child(div_24);
+				var div_26 = $.child(div_25);
+				var input_3 = $.sibling($.child(div_26));
+
+				$.remove_input_defaults(input_3);
+				$.reset(div_26);
+				$.reset(div_25);
+
+				var div_27 = $.sibling(div_25, 2);
+				var div_28 = $.child(div_27);
+				var input_4 = $.sibling($.child(div_28));
+
+				$.remove_input_defaults(input_4);
+				$.reset(div_28);
+				$.reset(div_27);
+				$.reset(div_24);
+
+				var div_29 = $.sibling(div_24, 2);
+				var button_8 = $.child(div_29);
+
+				$.next(2);
+				$.reset(div_29);
+				$.reset(div_17);
+				$.reset(form_1);
+				$.event('submit', form_1, createRecord);
+				$.bind_value(input_1, () => $.get(rName), ($$value) => $.set(rName, $$value));
+				$.bind_select_value(select, () => $.get(rType), ($$value) => $.set(rType, $$value));
+				$.bind_value(input_2, () => $.get(rValue), ($$value) => $.set(rValue, $$value));
+				$.bind_value(input_3, () => $.get(rTtl), ($$value) => $.set(rTtl, $$value));
+				$.bind_value(input_4, () => $.get(rPrio), ($$value) => $.set(rPrio, $$value));
+
+				$.delegated('click', button_8, () => {
+					$.set(showRecModal, false);
+				});
+
+				$.append($$anchor, form_1);
+			},
+			$$slots: { default: true }
 		});
 	}
 
 	var node_4 = $.sibling(node_3, 2);
 
 	{
-		var consequent_4 = ($$anchor) => {
-			var div_38 = root_8();
-			var div_39 = $.child(div_38);
-			var div_40 = $.child(div_39);
-			var div_41 = $.child(div_40);
-			var text_9 = $.child(div_41);
+		let $0 = $.derived(() => `Import BIND Zonefile — ${$.get(activeZone)?.domain || ''}`);
 
-			$.reset(div_41);
-			$.reset(div_40);
+		Dialog(node_4, {
+			get open() {
+				return $.get(showBindModal);
+			},
 
-			var div_42 = $.sibling(div_40, 2);
-			var form_2 = $.child(div_42);
-			var div_43 = $.child(form_2);
-			var div_44 = $.child(div_43);
-			var textarea = $.sibling($.child(div_44), 2);
+			get title() {
+				return $.get($0);
+			},
 
-			$.remove_textarea_child(textarea);
-			$.reset(div_44);
-
-			var div_45 = $.sibling(div_44, 2);
-			var button_9 = $.child(div_45);
-
-			$.next(2);
-			$.reset(div_45);
-			$.reset(div_43);
-			$.reset(form_2);
-			$.reset(div_42);
-			$.reset(div_39);
-			$.reset(div_38);
-			$.template_effect(() => $.set_text(text_9, `Import BIND Zonefile — ${$.get(activeZone)?.domain ?? ''}`));
-			$.event('submit', form_2, importBind);
-			$.bind_value(textarea, () => $.get(bindText), ($$value) => $.set(bindText, $$value));
-
-			$.delegated('click', button_9, () => {
+			onclose: () => {
 				$.set(showBindModal, false);
-			});
+			},
 
-			$.append($$anchor, div_38);
-		};
+			children: ($$anchor, $$slotProps) => {
+				var form_2 = root_8();
+				var div_30 = $.child(form_2);
+				var div_31 = $.child(div_30);
+				var textarea = $.sibling($.child(div_31), 2);
 
-		$.if(node_4, ($$render) => {
-			if ($.get(showBindModal)) $$render(consequent_4);
+				$.remove_textarea_child(textarea);
+				$.reset(div_31);
+
+				var div_32 = $.sibling(div_31, 2);
+				var button_9 = $.child(div_32);
+
+				$.next(2);
+				$.reset(div_32);
+				$.reset(div_30);
+				$.reset(form_2);
+				$.event('submit', form_2, importBind);
+				$.bind_value(textarea, () => $.get(bindText), ($$value) => $.set(bindText, $$value));
+
+				$.delegated('click', button_9, () => {
+					$.set(showBindModal, false);
+				});
+
+				$.append($$anchor, form_2);
+			},
+			$$slots: { default: true }
 		});
 	}
 

@@ -1,5 +1,5 @@
 <script module>
-// Shared Svelte 5 reactive state store & API client for Airsailer Control Plane.
+// Shared Svelte 5 reactive state store, separated REST client, and SWR cache for Airsailer Control Plane.
 import { redirect } from 'alumna';
 
 const HAS_DOM = typeof window !== 'undefined' && typeof sessionStorage !== 'undefined';
@@ -27,6 +27,7 @@ export const store = $state({
   theme: HAS_DOM ? (localStorage.getItem('as_theme') || 'dark') : 'dark',
   loginError: '',
   totpError: '',
+  loading: false,
   me: _cached?.me || null,
   features: _cached?.features || {
     dns_enabled: false,
@@ -77,6 +78,44 @@ export const store = $state({
   }
 });
 
+// Per-endpoint Stale-While-Revalidate (SWR) cache keyed by URL + activeProject.
+const _swr = new Map();
+
+function ttlFor(path) {
+  if (path.startsWith('/api/v1/features') || path.startsWith('/api/v1/recipes')) return 300_000;
+  if (
+    path.startsWith('/api/v1/templates') ||
+    path.startsWith('/api/v1/plans') ||
+    path.startsWith('/api/v1/pricing/flexible') ||
+    path.startsWith('/api/v1/orgs') ||
+    path.startsWith('/api/v1/clusters') ||
+    path.startsWith('/api/v1/cluster/ca')
+  ) return 60_000;
+  if (path.startsWith('/api/v1/notifications')) return 30_000;
+  return 15_000;
+}
+
+export function invalidateCache() {
+  _swr.clear();
+}
+
+export function persistBootCache() {
+  if (!HAS_DOM || !store.me) return;
+  if (store.me.role) {
+    if (store.rememberMe) localStorage.setItem('as_role', store.me.role);
+    else sessionStorage.setItem('as_role', store.me.role);
+  }
+  try {
+    sessionStorage.setItem('as_boot_cache', JSON.stringify({
+      me: store.me,
+      features: store.features,
+      projects: store.projects,
+      orgs: store.orgs,
+      activeProject: store.activeProject
+    }));
+  } catch {}
+}
+
 export function applyTheme() {
   if (!HAS_DOM) return;
   const root = document.documentElement;
@@ -101,6 +140,9 @@ export function setTotpPending(pending) {
 export function setToken(token, remember = false) {
   store.token = token || '';
   store.rememberMe = Boolean(remember);
+  _swr.clear();
+  _bootedToken = '';
+  _bootedAt = 0;
   if (!HAS_DOM) return;
   sessionStorage.removeItem('as_token');
   localStorage.removeItem('as_token');
@@ -125,14 +167,14 @@ export function tabForPath(p) {
   if (path === '/admin/tether') return 'tether';
   if (path === '/admin/users') return 'users';
   if (path === '/admin/audit') return 'audit';
-  if (path === '/dns') return 'dns';
+  if (path === '/dns' || path.startsWith('/dns/')) return 'dns';
   if (path === '/apps') return 'applications';
   if (path === '/databases') return 'databases';
   if (path === '/cache') return 'cache';
   if (path === '/storage') return 'storage';
   if (path === '/certificates') return 'certificates';
-  if (path === '/support') return 'support';
-  if (path === '/orgs') return 'orgs';
+  if (path === '/support' || path.startsWith('/support/')) return 'support';
+  if (path === '/orgs' || path.startsWith('/orgs/')) return 'orgs';
   if (path === '/profile') return 'profile';
   return 'computing';
 }
@@ -145,11 +187,22 @@ export function isStaff() {
   return isAdmin() || Boolean(store.me && store.me.staff_permissions && store.me.staff_permissions.trim().length > 0);
 }
 
+let _toastTimer = null;
+
 export function notify(msg, isErr = false) {
   store.toast = { msg, isErr };
+  if (_toastTimer) clearTimeout(_toastTimer);
+  _toastTimer = setTimeout(() => {
+    store.toast = null;
+    _toastTimer = null;
+  }, isErr ? 6000 : 4000);
 }
 
 export function clearToast() {
+  if (_toastTimer) {
+    clearTimeout(_toastTimer);
+    _toastTimer = null;
+  }
   store.toast = null;
 }
 
@@ -203,40 +256,66 @@ export async function api(method, path, body) {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+  if (method !== 'GET') _swr.clear();
   return data;
 }
 
-let _bootPromise = null;
+export async function apiGet(path, opts = {}) {
+  const key = path + '::' + (store.activeProject || '');
+  const now = Date.now();
+  const ttl = ttlFor(path);
+  const hit = !opts.force ? _swr.get(key) : null;
+  if (hit) {
+    const age = now - hit.ts;
+    if (age < ttl) return hit.data;
+    if (age < ttl * 4) {
+      if (!hit.revalidating) {
+        hit.revalidating = true;
+        api('GET', path)
+          .then(fresh => {
+            _swr.set(key, { data: fresh, ts: Date.now(), revalidating: false });
+            opts.onRefresh?.(fresh);
+          })
+          .catch(() => { hit.revalidating = false; });
+      }
+      return hit.data;
+    }
+  }
+  const fresh = await api('GET', path);
+  _swr.set(key, { data: fresh, ts: Date.now(), revalidating: false });
+  return fresh;
+}
 
-export async function boot() {
+let _bootPromise = null;
+let _bootedToken = '';
+let _bootedAt = 0;
+
+export async function boot(force = false) {
   if (!store.token) {
     redirect('/login');
     return;
   }
+  if (!force && store.me && _bootedToken === store.token && Date.now() - _bootedAt < 30_000) {
+    return;
+  }
   try {
-    const bs = await api('GET', '/api/v1/bootstrap');
-    const res = bs.me || {};
-    store.me = res.user;
-    store.features = bs.features || store.features;
-    store.data.notifications = bs.notifications || [];
-    store.projects = res.projects || [];
-    store.orgs = bs.orgs || [];
+    const [meRes, features, notifications, orgs] = await Promise.all([
+      api('GET', '/api/v1/auth/me'),
+      apiGet('/api/v1/features', { force }).catch(() => store.features),
+      apiGet('/api/v1/notifications', { force }).catch(() => []),
+      apiGet('/api/v1/orgs', { force }).catch(() => [])
+    ]);
+    store.me = meRes.user;
+    store.features = features || store.features;
+    store.data.notifications = notifications || [];
+    store.projects = meRes.projects || [];
+    store.orgs = orgs || [];
     if (!store.projects.some(p => p.id === store.activeProject)) {
       store.activeProject = store.projects.length ? store.projects[0].id : '';
     }
-    if (HAS_DOM && store.me?.role) {
-      if (store.rememberMe) localStorage.setItem('as_role', store.me.role);
-      else sessionStorage.setItem('as_role', store.me.role);
-      try {
-        sessionStorage.setItem('as_boot_cache', JSON.stringify({
-          me: store.me,
-          features: store.features,
-          projects: store.projects,
-          orgs: store.orgs,
-          activeProject: store.activeProject
-        }));
-      } catch {}
-    }
+    _bootedToken = store.token;
+    _bootedAt = Date.now();
+    persistBootCache();
   } catch (e) {
     if (String(e.message || '').includes('TOTP')) {
       setTotpPending(true);
@@ -244,64 +323,86 @@ export async function boot() {
       return;
     }
     setToken('', false);
+    store.me = null;
     store.loginError = e.message || 'Session expired';
     redirect('/login');
   }
 }
 
 export function ensureBoot() {
+  if (store.me && _bootedToken === store.token && Date.now() - _bootedAt < 30_000) {
+    return Promise.resolve();
+  }
   if (!_bootPromise) {
     _bootPromise = boot().finally(() => { _bootPromise = null; });
   }
   return _bootPromise;
 }
 
-export async function loadTab(tab) {
+let _tabSeq = 0;
+
+export async function loadTab(tab, force = false, paramId = '') {
+  const seq = ++_tabSeq;
   store.tab = tab;
   store.sidebarOpen = false;
+  if (force) _swr.clear();
+  if (!store.me) {
+    await ensureBoot();
+    if (!store.me || seq !== _tabSeq) return;
+  }
+  store.loading = true;
+  const g = (p, onRefresh) => apiGet(p, { force, onRefresh });
   try {
     const admin = isAdmin();
     const pid = store.activeProject ? '?project_id=' + encodeURIComponent(store.activeProject) : '';
     if (tab === 'nodes') {
       const [nodes, telemetry, tickets, ca, clusters] = await Promise.all([
-        api('GET', '/api/v1/nodes'),
-        admin ? api('GET', '/api/v1/nodes/telemetry').catch(() => []) : Promise.resolve([]),
-        admin ? api('GET', '/api/v1/nodes/join-tickets').catch(() => []) : Promise.resolve([]),
-        admin ? api('GET', '/api/v1/cluster/ca').catch(() => null) : Promise.resolve(null),
-        api('GET', '/api/v1/clusters' + (admin ? '?all=1' : '')).catch(() => [])
+        g('/api/v1/nodes', d => { store.data.nodes = d || []; }),
+        admin ? g('/api/v1/nodes/telemetry', d => { store.data.telemetry = d || []; }).catch(() => []) : Promise.resolve([]),
+        admin ? g('/api/v1/nodes/join-tickets', d => { store.data.tickets = d || []; }).catch(() => []) : Promise.resolve([]),
+        admin ? g('/api/v1/cluster/ca', d => { store.data.ca = d; }).catch(() => null) : Promise.resolve(null),
+        g('/api/v1/clusters' + (admin ? '?all=1' : ''), d => { store.data.clusters = d || []; }).catch(() => [])
       ]);
+      if (seq !== _tabSeq) return;
       store.data.nodes = nodes || [];
       store.data.telemetry = telemetry || [];
       store.data.tickets = tickets || [];
       store.data.ca = ca;
       store.data.clusters = clusters || [];
     } else if (tab === 'templates') {
-      store.data.templates = await api('GET', '/api/v1/templates' + (admin ? '?all=1' : ''));
+      const tpls = await g('/api/v1/templates' + (admin ? '?all=1' : ''), d => { store.data.templates = d || []; });
+      if (seq !== _tabSeq) return;
+      store.data.templates = tpls || [];
     } else if (tab === 'plans') {
       const [plans, fp] = await Promise.all([
-        api('GET', '/api/v1/plans' + (admin ? '?all=1' : '')),
-        api('GET', '/api/v1/pricing/flexible').catch(() => store.data.flexPricing)
+        g('/api/v1/plans' + (admin ? '?all=1' : ''), d => { store.data.plans = d || []; }),
+        g('/api/v1/pricing/flexible', d => { if (d) store.data.flexPricing = d; }).catch(() => store.data.flexPricing)
       ]);
+      if (seq !== _tabSeq) return;
       store.data.plans = plans || [];
       store.data.flexPricing = fp || store.data.flexPricing;
     } else if (tab === 'admin_dns') {
-      store.data.adminDns = await api('GET', '/api/v1/admin/dns-service');
+      const d = await g('/api/v1/admin/dns-service', v => { store.data.adminDns = v; });
+      if (seq !== _tabSeq) return;
+      store.data.adminDns = d;
     } else if (tab === 'admin_ops') {
       const [smtp, users] = await Promise.all([
-        api('GET', '/api/v1/admin/smtp').catch(() => null),
-        api('GET', '/api/v1/users').catch(() => [])
+        g('/api/v1/admin/smtp', d => { store.data.smtp = d; }).catch(() => null),
+        g('/api/v1/users', d => { store.data.users = d || []; }).catch(() => [])
       ]);
+      if (seq !== _tabSeq) return;
       store.data.smtp = smtp;
       store.data.users = users || [];
     } else if (tab === 'computing') {
       const [cts, nodes, tpls, plans, fp, clusters] = await Promise.all([
-        api('GET', '/api/v1/containers'),
-        api('GET', '/api/v1/nodes'),
-        api('GET', '/api/v1/templates').catch(() => []),
-        api('GET', '/api/v1/plans').catch(() => []),
-        api('GET', '/api/v1/pricing/flexible').catch(() => store.data.flexPricing),
-        api('GET', '/api/v1/clusters').catch(() => [])
+        g('/api/v1/containers', d => { store.data.computing = d || []; }),
+        g('/api/v1/nodes', d => { store.data.nodes = d || []; }),
+        g('/api/v1/templates', d => { store.data.templates = d || []; }).catch(() => []),
+        g('/api/v1/plans', d => { store.data.plans = d || []; }).catch(() => []),
+        g('/api/v1/pricing/flexible', d => { if (d) store.data.flexPricing = d; }).catch(() => store.data.flexPricing),
+        g('/api/v1/clusters', d => { store.data.clusters = d || []; }).catch(() => [])
       ]);
+      if (seq !== _tabSeq) return;
       store.data.computing = cts || [];
       store.data.nodes = nodes || [];
       store.data.templates = tpls || [];
@@ -309,68 +410,97 @@ export async function loadTab(tab) {
       store.data.flexPricing = fp || store.data.flexPricing;
       store.data.clusters = clusters || [];
     } else if (tab === 'dns') {
-      const zones = await api('GET', '/api/v1/dns/zones' + pid);
+      const zones = await g('/api/v1/dns/zones' + pid, d => { store.data.dns = d || []; });
+      if (seq !== _tabSeq) return;
       store.data.dns = zones || [];
-      if (store.data.activeZoneId && !store.data.dns.some(z => z.id === store.data.activeZoneId)) {
+      if (paramId && store.data.dns.some(z => z.id === paramId)) {
+        store.data.activeZoneId = paramId;
+      } else if (store.data.activeZoneId && !store.data.dns.some(z => z.id === store.data.activeZoneId)) {
         store.data.activeZoneId = '';
       }
       if (!store.data.activeZoneId && store.data.dns.length) {
         store.data.activeZoneId = store.data.dns[0].id;
       }
-      store.data.dnsRecords = store.data.activeZoneId
-        ? await api('GET', '/api/v1/dns/zones/' + encodeURIComponent(store.data.activeZoneId) + '/records').catch(() => [])
+      const recs = store.data.activeZoneId
+        ? await g('/api/v1/dns/zones/' + encodeURIComponent(store.data.activeZoneId) + '/records', d => { store.data.dnsRecords = d || []; }).catch(() => [])
         : [];
+      if (seq !== _tabSeq) return;
+      store.data.dnsRecords = recs || [];
     } else if (tab === 'applications') {
       const [proxies, svcs, certs] = await Promise.all([
-        api('GET', '/api/v1/proxies'),
-        api('GET', '/api/v1/services' + pid).catch(() => []),
-        api('GET', '/api/v1/certificates').catch(() => [])
+        g('/api/v1/proxies', d => { store.data.applications = d || []; }),
+        g('/api/v1/services' + pid, d => { store.data.databases = (d || []).filter(s => s.category === 'application'); }).catch(() => []),
+        g('/api/v1/certificates', d => { store.data.certificates = d || []; }).catch(() => [])
       ]);
+      if (seq !== _tabSeq) return;
       store.data.applications = proxies || [];
       store.data.databases = (svcs || []).filter(s => s.category === 'application');
       store.data.certificates = certs || [];
     } else if (tab === 'databases' || tab === 'cache' || tab === 'storage') {
       const cat = tab === 'databases' ? 'database' : (tab === 'cache' ? 'cache_events' : 'object_storage');
       const [svcs, recipes] = await Promise.all([
-        api('GET', '/api/v1/services' + pid),
-        api('GET', '/api/v1/recipes').catch(() => [])
+        g('/api/v1/services' + pid, d => { store.data[tab] = (d || []).filter(s => s.category === cat); }),
+        g('/api/v1/recipes', d => { store.data.recipes = d || []; }).catch(() => [])
       ]);
+      if (seq !== _tabSeq) return;
       store.data[tab] = (svcs || []).filter(s => s.category === cat);
       store.data.recipes = recipes || [];
     } else if (tab === 'certificates') {
       const [certs, exp] = await Promise.all([
-        api('GET', '/api/v1/certificates'),
-        admin ? api('GET', '/api/v1/certificates/expiring').catch(() => []) : Promise.resolve([])
+        g('/api/v1/certificates', d => { store.data.certificates = d || []; }),
+        admin ? g('/api/v1/certificates/expiring', d => { store.data.expiring = d || []; }).catch(() => []) : Promise.resolve([])
       ]);
+      if (seq !== _tabSeq) return;
       store.data.certificates = certs || [];
       store.data.expiring = exp || [];
     } else if (tab === 'support') {
-      const tks = await api('GET', '/api/v1/support/tickets?view=all');
+      const tks = await g('/api/v1/support/tickets?view=all', d => { store.data.supportTickets = d || []; });
+      if (seq !== _tabSeq) return;
       store.data.supportTickets = tks || [];
-      if (store.data.activeTicketId && !store.data.supportTickets.some(t => t.id === store.data.activeTicketId)) {
+      if (paramId && store.data.supportTickets.some(t => t.id === paramId)) {
+        store.data.activeTicketId = paramId;
+      } else if (store.data.activeTicketId && !store.data.supportTickets.some(t => t.id === store.data.activeTicketId)) {
         store.data.activeTicketId = '';
       }
       if (!store.data.activeTicketId && store.data.supportTickets.length) {
         store.data.activeTicketId = store.data.supportTickets[0].id;
       }
-      store.data.supportMessages = store.data.activeTicketId
-        ? await api('GET', '/api/v1/support/tickets/' + encodeURIComponent(store.data.activeTicketId) + '/messages').catch(() => [])
+      const msgs = store.data.activeTicketId
+        ? await g('/api/v1/support/tickets/' + encodeURIComponent(store.data.activeTicketId) + '/messages', d => { store.data.supportMessages = d || []; }).catch(() => [])
         : [];
+      if (seq !== _tabSeq) return;
+      store.data.supportMessages = msgs || [];
     } else if (tab === 'tether') {
-      store.data.tether = await api('GET', '/api/v1/tether/devices');
+      const devices = await g('/api/v1/tether/devices', d => { store.data.tether = d || []; });
+      if (seq !== _tabSeq) return;
+      store.data.tether = devices || [];
     } else if (tab === 'orgs') {
-      store.orgs = await api('GET', '/api/v1/orgs');
-      if (!store.data.activeOrgId && store.orgs.length) store.data.activeOrgId = store.orgs[0].id;
-      store.data.orgMembers = store.data.activeOrgId
-        ? await api('GET', '/api/v1/orgs/' + encodeURIComponent(store.data.activeOrgId) + '/members').catch(() => [])
+      const orgs = await g('/api/v1/orgs', d => { store.orgs = d || []; });
+      if (seq !== _tabSeq) return;
+      store.orgs = orgs || [];
+      if (paramId && store.orgs.some(o => o.id === paramId)) {
+        store.data.activeOrgId = paramId;
+      } else if (!store.data.activeOrgId && store.orgs.length) {
+        store.data.activeOrgId = store.orgs[0].id;
+      }
+      const members = store.data.activeOrgId
+        ? await g('/api/v1/orgs/' + encodeURIComponent(store.data.activeOrgId) + '/members', d => { store.data.orgMembers = d || []; }).catch(() => [])
         : [];
+      if (seq !== _tabSeq) return;
+      store.data.orgMembers = members || [];
     } else if (tab === 'users') {
-      store.data.users = await api('GET', '/api/v1/users');
+      const users = await g('/api/v1/users', d => { store.data.users = d || []; });
+      if (seq !== _tabSeq) return;
+      store.data.users = users || [];
     } else if (tab === 'audit') {
-      store.data.audit = await api('GET', '/api/v1/audit');
+      const audit = await g('/api/v1/audit', d => { store.data.audit = d || []; });
+      if (seq !== _tabSeq) return;
+      store.data.audit = audit || [];
     }
   } catch (e) {
-    notify(e.message, true);
+    if (seq === _tabSeq) notify(e.message, true);
+  } finally {
+    if (seq === _tabSeq) store.loading = false;
   }
 }
 

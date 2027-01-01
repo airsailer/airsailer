@@ -1,6 +1,7 @@
 <script>
   import { store, api, notify, openConfirm, loadTab, fmtRam, fmtStorage, pctOf, pctBadgeClass } from '../store.svelte';
   import { on_menu_toggle, menu_keydown } from '../ui/Place.svelte';
+  import Dialog from '../ui/Dialog.svelte';
 
   let showJoinModal = $state(false);
   let showClusterModal = $state(false);
@@ -310,76 +311,66 @@
   {/if}
 </div>
 
-{#if showJoinModal}
-  <div class="as-modal-backdrop" role="dialog" aria-modal="true" aria-label="Join Compute Node">
-    <div class="card as-modal-card">
-      <div class="card-header">
-        <div class="card-title">Join Compute Node</div>
-        <div class="card-description">Issues an ephemeral single-use IP-whitelisted join ticket on port 9444.</div>
-      </div>
-      <div class="card-content">
-        {#if joinResult}
-          <div class="stack" style="--stack-gap: 0.75rem">
-            <div class="alert"><div class="alert-title">Run on the new server:</div></div>
-            <pre class="as-pre">{joinResult.join_command}</pre>
-            <div class="cluster" style="justify-content: flex-end">
-              <button class="button" type="button" onclick={() => { showJoinModal = false; }}>Done</button>
-            </div>
-          </div>
-        {:else}
-          <form onsubmit={submitJoinTicket}>
-            <div class="field-group">
-              <div class="field"><label class="label" for="jn_name">Node Name</label><input class="input" id="jn_name" bind:value={joinName} placeholder="wing5" required /></div>
-              <div class="field"><label class="label" for="jn_ip">Expected Source IP</label><input class="input as-mono" id="jn_ip" bind:value={joinIp} placeholder="203.0.113.50" required /></div>
-              <div class="section" style="--gap: 0.75rem">
-                <div class="col col-1-2">
-                  <div class="field">
-                    <label class="label" for="jn_mode">Network Mode</label>
-                    <select class="select" id="jn_mode" bind:value={joinMode}>
-                      <option value="wireguard">WireGuard Mesh</option>
-                      <option value="lan">Dedicated Private LAN</option>
-                    </select>
-                  </div>
-                </div>
-                <div class="col col-1-2">
-                  <div class="field"><label class="label" for="jn_ttl">TTL (seconds, 60–900)</label><input class="input" id="jn_ttl" type="number" min="60" max="900" bind:value={joinTtl} /></div>
-                </div>
-              </div>
-              <div class="cluster" style="--cluster-gap: 0.5rem; justify-content: flex-end">
-                <button class="button button-outline" type="button" onclick={() => { showJoinModal = false; }}>Cancel</button>
-                <button class="button" type="submit">Issue Join Ticket</button>
-              </div>
-            </div>
-          </form>
-        {/if}
+<Dialog
+  open={showJoinModal}
+  title="Join Compute Node"
+  description="Issues an ephemeral single-use IP-whitelisted join ticket on port 9444."
+  onclose={() => { showJoinModal = false; }}
+>
+  {#if joinResult}
+    <div class="stack" style="--stack-gap: 0.75rem">
+      <div class="alert"><div class="alert-title">Run on the new server:</div></div>
+      <pre class="as-pre">{joinResult.join_command}</pre>
+      <div class="dialog-footer">
+        <button class="button" type="button" onclick={() => { showJoinModal = false; }}>Done</button>
       </div>
     </div>
-  </div>
-{/if}
+  {:else}
+    <form onsubmit={submitJoinTicket}>
+      <div class="field-group">
+        <div class="field"><label class="label" for="jn_name">Node Name</label><input class="input" id="jn_name" bind:value={joinName} placeholder="wing5" required /></div>
+        <div class="field"><label class="label" for="jn_ip">Expected Source IP</label><input class="input as-mono" id="jn_ip" bind:value={joinIp} placeholder="203.0.113.50" required /></div>
+        <div class="section" style="--gap: 0.75rem">
+          <div class="col col-1-2">
+            <div class="field">
+              <label class="label" for="jn_mode">Network Mode</label>
+              <select class="select" id="jn_mode" bind:value={joinMode}>
+                <option value="wireguard">WireGuard Mesh</option>
+                <option value="lan">Dedicated Private LAN</option>
+              </select>
+            </div>
+          </div>
+          <div class="col col-1-2">
+            <div class="field"><label class="label" for="jn_ttl">TTL (seconds, 60–900)</label><input class="input" id="jn_ttl" type="number" min="60" max="900" bind:value={joinTtl} /></div>
+          </div>
+        </div>
+        <div class="dialog-footer">
+          <button class="button button-outline" type="button" onclick={() => { showJoinModal = false; }}>Cancel</button>
+          <button class="button" type="submit">Issue Join Ticket</button>
+        </div>
+      </div>
+    </form>
+  {/if}
+</Dialog>
 
-{#if showClusterModal}
-  <div class="as-modal-backdrop" role="dialog" aria-modal="true" aria-label="New Region">
-    <div class="card as-modal-card">
-      <div class="card-header">
-        <div class="card-title">New Region / Cluster</div>
-        <div class="card-description">Create a named region such as hil2, iad1, or fra1.</div>
+<Dialog
+  open={showClusterModal}
+  title="New Region / Cluster"
+  description="Create a named region such as hil2, iad1, or fra1."
+  onclose={() => { showClusterModal = false; }}
+>
+  <form onsubmit={submitCluster}>
+    <div class="field-group">
+      <div class="field"><label class="label" for="cl_code">Region Code</label><input class="input as-mono" id="cl_code" bind:value={clsCode} placeholder="iad1" required /></div>
+      <div class="field"><label class="label" for="cl_name">Display Name</label><input class="input" id="cl_name" bind:value={clsName} placeholder="US East — Ashburn 1" required /></div>
+      <div class="section" style="--gap: 0.75rem">
+        <div class="col col-1-2"><div class="field"><label class="label" for="cl_co">Country</label><input class="input" id="cl_co" bind:value={clsCountry} placeholder="US" /></div></div>
+        <div class="col col-1-2"><div class="field"><label class="label" for="cl_ci">City</label><input class="input" id="cl_ci" bind:value={clsCity} placeholder="Ashburn" /></div></div>
       </div>
-      <div class="card-content">
-        <form onsubmit={submitCluster}>
-          <div class="field-group">
-            <div class="field"><label class="label" for="cl_code">Region Code</label><input class="input as-mono" id="cl_code" bind:value={clsCode} placeholder="iad1" required /></div>
-            <div class="field"><label class="label" for="cl_name">Display Name</label><input class="input" id="cl_name" bind:value={clsName} placeholder="US East — Ashburn 1" required /></div>
-            <div class="section" style="--gap: 0.75rem">
-              <div class="col col-1-2"><div class="field"><label class="label" for="cl_co">Country</label><input class="input" id="cl_co" bind:value={clsCountry} placeholder="US" /></div></div>
-              <div class="col col-1-2"><div class="field"><label class="label" for="cl_ci">City</label><input class="input" id="cl_ci" bind:value={clsCity} placeholder="Ashburn" /></div></div>
-            </div>
-            <div class="cluster" style="--cluster-gap: 0.5rem; justify-content: flex-end">
-              <button class="button button-outline" type="button" onclick={() => { showClusterModal = false; }}>Cancel</button>
-              <button class="button" type="submit">Create Region</button>
-            </div>
-          </div>
-        </form>
+      <div class="dialog-footer">
+        <button class="button button-outline" type="button" onclick={() => { showClusterModal = false; }}>Cancel</button>
+        <button class="button" type="submit">Create Region</button>
       </div>
     </div>
-  </div>
-{/if}
+  </form>
+</Dialog>

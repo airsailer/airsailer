@@ -8,121 +8,98 @@ pub struct UiAsset {
   pub gzip_body: Bytes
 }
 
+const shell_spa_html = embed_string("../ui/build/.embed/spa.html")
+const shell_login_html = embed_string("../ui/build/.embed/login.html")
 const asset_alumna_app_js = embed_string("../ui/build/_alumna/app.js")
-const asset_alumna_app_js_gz = embed_bytes("../ui/build/_alumna/app.js.gz")
+const asset_alumna_app_js_gz = embed_bytes("../ui/build/.embed/_alumna/app.js.gz")
 const asset_alumna_config_js = embed_string("../ui/build/_alumna/config.js")
-const asset_alumna_config_js_gz = embed_bytes("../ui/build/_alumna/config.js.gz")
+const asset_alumna_config_js_gz = embed_bytes("../ui/build/.embed/_alumna/config.js.gz")
 const asset_alumna_match_js = embed_string("../ui/build/_alumna/match.js")
-const asset_alumna_match_js_gz = embed_bytes("../ui/build/_alumna/match.js.gz")
+const asset_alumna_match_js_gz = embed_bytes("../ui/build/.embed/_alumna/match.js.gz")
 const asset_alumna_runtime_js = embed_string("../ui/build/_alumna/runtime.js")
-const asset_alumna_runtime_js_gz = embed_bytes("../ui/build/_alumna/runtime.js.gz")
-const asset_alumna_spa_html = embed_string("../ui/build/_alumna/spa.html")
+const asset_alumna_runtime_js_gz = embed_bytes("../ui/build/.embed/_alumna/runtime.js.gz")
 const asset_alumna_ssg_data_js = embed_string("../ui/build/_alumna/ssg-data.js")
 const asset_alumna_vendor_chunk_mnxfsklc_js = embed_string("../ui/build/_alumna/vendor/chunk-MNxFskLC.js")
-const asset_alumna_vendor_chunk_mnxfsklc_js_gz = embed_bytes("../ui/build/_alumna/vendor/chunk-MNxFskLC.js.gz")
+const asset_alumna_vendor_chunk_mnxfsklc_js_gz = embed_bytes("../ui/build/.embed/_alumna/vendor/chunk-MNxFskLC.js.gz")
 const asset_alumna_vendor_chunk_r7rtlf7l_js = embed_string("../ui/build/_alumna/vendor/chunk-R7RTLF7l.js")
 const asset_alumna_vendor_svelte_index_dlyu379z_js = embed_string("../ui/build/_alumna/vendor/svelte-index-dlyu379Z.js")
 const asset_alumna_vendor_svelte_internal_client_dwwahz0c_js = embed_string("../ui/build/_alumna/vendor/svelte-internal-client-DWwAHz0c.js")
-const asset_alumna_vendor_svelte_internal_client_dwwahz0c_js_gz = embed_bytes("../ui/build/_alumna/vendor/svelte-internal-client-DWwAHz0c.js.gz")
+const asset_alumna_vendor_svelte_internal_client_dwwahz0c_js_gz = embed_bytes("../ui/build/.embed/_alumna/vendor/svelte-internal-client-DWwAHz0c.js.gz")
 const asset_alumna_vendor_svelte_internal_flags_legacy_u0qhmkdm_js = embed_string("../ui/build/_alumna/vendor/svelte-internal-flags-legacy-u0qHMkDm.js")
 const asset_alumna_vendor_svelte_reactivity_emzfl3i2_js = embed_string("../ui/build/_alumna/vendor/svelte-reactivity-emZFl3i2.js")
-const asset_components_login_css = embed_string("../ui/build/components/Login.css")
 const asset_components_login_js = embed_string("../ui/build/components/Login.js")
-const asset_components_login_js_gz = embed_bytes("../ui/build/components/Login.js.gz")
-const asset_components_sidebar_css = embed_string("../ui/build/components/Sidebar.css")
+const asset_components_login_js_gz = embed_bytes("../ui/build/.embed/components/Login.js.gz")
 const asset_components_sidebar_js = embed_string("../ui/build/components/Sidebar.js")
-const asset_components_sidebar_js_gz = embed_bytes("../ui/build/components/Sidebar.js.gz")
-const asset_components_totp_css = embed_string("../ui/build/components/Totp.css")
+const asset_components_sidebar_js_gz = embed_bytes("../ui/build/.embed/components/Sidebar.js.gz")
 const asset_components_totp_js = embed_string("../ui/build/components/Totp.js")
-const asset_components_totp_js_gz = embed_bytes("../ui/build/components/Totp.js.gz")
-const asset_components_layouts_dash_css = embed_string("../ui/build/components/layouts/Dash.css")
+const asset_components_totp_js_gz = embed_bytes("../ui/build/.embed/components/Totp.js.gz")
 const asset_components_layouts_dash_js = embed_string("../ui/build/components/layouts/Dash.js")
-const asset_components_layouts_dash_js_gz = embed_bytes("../ui/build/components/layouts/Dash.js.gz")
-const asset_components_qr_css = embed_string("../ui/build/components/qr.css")
+const asset_components_layouts_dash_js_gz = embed_bytes("../ui/build/.embed/components/layouts/Dash.js.gz")
 const asset_components_qr_js = embed_string("../ui/build/components/qr.js")
-const asset_components_qr_js_gz = embed_bytes("../ui/build/components/qr.js.gz")
-const asset_components_store_css = embed_string("../ui/build/components/store.css")
+const asset_components_qr_js_gz = embed_bytes("../ui/build/.embed/components/qr.js.gz")
 const asset_components_store_js = embed_string("../ui/build/components/store.js")
-const asset_components_store_js_gz = embed_bytes("../ui/build/components/store.js.gz")
-const asset_components_ui_place_css = embed_string("../ui/build/components/ui/Place.css")
+const asset_components_store_js_gz = embed_bytes("../ui/build/.embed/components/store.js.gz")
+const asset_components_ui_dialog_js = embed_string("../ui/build/components/ui/Dialog.js")
+const asset_components_ui_dialog_js_gz = embed_bytes("../ui/build/.embed/components/ui/Dialog.js.gz")
 const asset_components_ui_place_js = embed_string("../ui/build/components/ui/Place.js")
-const asset_components_ui_place_js_gz = embed_bytes("../ui/build/components/ui/Place.js.gz")
-const asset_components_views_admindnsview_css = embed_string("../ui/build/components/views/AdminDnsView.css")
+const asset_components_ui_place_js_gz = embed_bytes("../ui/build/.embed/components/ui/Place.js.gz")
 const asset_components_views_admindnsview_js = embed_string("../ui/build/components/views/AdminDnsView.js")
-const asset_components_views_admindnsview_js_gz = embed_bytes("../ui/build/components/views/AdminDnsView.js.gz")
-const asset_components_views_adminopsview_css = embed_string("../ui/build/components/views/AdminOpsView.css")
+const asset_components_views_admindnsview_js_gz = embed_bytes("../ui/build/.embed/components/views/AdminDnsView.js.gz")
 const asset_components_views_adminopsview_js = embed_string("../ui/build/components/views/AdminOpsView.js")
-const asset_components_views_adminopsview_js_gz = embed_bytes("../ui/build/components/views/AdminOpsView.js.gz")
-const asset_components_views_appsview_css = embed_string("../ui/build/components/views/AppsView.css")
+const asset_components_views_adminopsview_js_gz = embed_bytes("../ui/build/.embed/components/views/AdminOpsView.js.gz")
 const asset_components_views_appsview_js = embed_string("../ui/build/components/views/AppsView.js")
-const asset_components_views_appsview_js_gz = embed_bytes("../ui/build/components/views/AppsView.js.gz")
-const asset_components_views_auditview_css = embed_string("../ui/build/components/views/AuditView.css")
+const asset_components_views_appsview_js_gz = embed_bytes("../ui/build/.embed/components/views/AppsView.js.gz")
 const asset_components_views_auditview_js = embed_string("../ui/build/components/views/AuditView.js")
-const asset_components_views_auditview_js_gz = embed_bytes("../ui/build/components/views/AuditView.js.gz")
-const asset_components_views_certsview_css = embed_string("../ui/build/components/views/CertsView.css")
+const asset_components_views_auditview_js_gz = embed_bytes("../ui/build/.embed/components/views/AuditView.js.gz")
 const asset_components_views_certsview_js = embed_string("../ui/build/components/views/CertsView.js")
-const asset_components_views_certsview_js_gz = embed_bytes("../ui/build/components/views/CertsView.js.gz")
-const asset_components_views_dnsview_css = embed_string("../ui/build/components/views/DnsView.css")
+const asset_components_views_certsview_js_gz = embed_bytes("../ui/build/.embed/components/views/CertsView.js.gz")
 const asset_components_views_dnsview_js = embed_string("../ui/build/components/views/DnsView.js")
-const asset_components_views_dnsview_js_gz = embed_bytes("../ui/build/components/views/DnsView.js.gz")
-const asset_components_views_nodesview_css = embed_string("../ui/build/components/views/NodesView.css")
+const asset_components_views_dnsview_js_gz = embed_bytes("../ui/build/.embed/components/views/DnsView.js.gz")
 const asset_components_views_nodesview_js = embed_string("../ui/build/components/views/NodesView.js")
-const asset_components_views_nodesview_js_gz = embed_bytes("../ui/build/components/views/NodesView.js.gz")
-const asset_components_views_orgsview_css = embed_string("../ui/build/components/views/OrgsView.css")
+const asset_components_views_nodesview_js_gz = embed_bytes("../ui/build/.embed/components/views/NodesView.js.gz")
 const asset_components_views_orgsview_js = embed_string("../ui/build/components/views/OrgsView.js")
-const asset_components_views_orgsview_js_gz = embed_bytes("../ui/build/components/views/OrgsView.js.gz")
-const asset_components_views_plansview_css = embed_string("../ui/build/components/views/PlansView.css")
+const asset_components_views_orgsview_js_gz = embed_bytes("../ui/build/.embed/components/views/OrgsView.js.gz")
 const asset_components_views_plansview_js = embed_string("../ui/build/components/views/PlansView.js")
-const asset_components_views_plansview_js_gz = embed_bytes("../ui/build/components/views/PlansView.js.gz")
-const asset_components_views_profileview_css = embed_string("../ui/build/components/views/ProfileView.css")
+const asset_components_views_plansview_js_gz = embed_bytes("../ui/build/.embed/components/views/PlansView.js.gz")
 const asset_components_views_profileview_js = embed_string("../ui/build/components/views/ProfileView.js")
-const asset_components_views_profileview_js_gz = embed_bytes("../ui/build/components/views/ProfileView.js.gz")
-const asset_components_views_serversview_css = embed_string("../ui/build/components/views/ServersView.css")
+const asset_components_views_profileview_js_gz = embed_bytes("../ui/build/.embed/components/views/ProfileView.js.gz")
 const asset_components_views_serversview_js = embed_string("../ui/build/components/views/ServersView.js")
-const asset_components_views_serversview_js_gz = embed_bytes("../ui/build/components/views/ServersView.js.gz")
-const asset_components_views_servicesview_css = embed_string("../ui/build/components/views/ServicesView.css")
+const asset_components_views_serversview_js_gz = embed_bytes("../ui/build/.embed/components/views/ServersView.js.gz")
 const asset_components_views_servicesview_js = embed_string("../ui/build/components/views/ServicesView.js")
-const asset_components_views_servicesview_js_gz = embed_bytes("../ui/build/components/views/ServicesView.js.gz")
-const asset_components_views_supportview_css = embed_string("../ui/build/components/views/SupportView.css")
+const asset_components_views_servicesview_js_gz = embed_bytes("../ui/build/.embed/components/views/ServicesView.js.gz")
 const asset_components_views_supportview_js = embed_string("../ui/build/components/views/SupportView.js")
-const asset_components_views_supportview_js_gz = embed_bytes("../ui/build/components/views/SupportView.js.gz")
-const asset_components_views_templatesview_css = embed_string("../ui/build/components/views/TemplatesView.css")
+const asset_components_views_supportview_js_gz = embed_bytes("../ui/build/.embed/components/views/SupportView.js.gz")
 const asset_components_views_templatesview_js = embed_string("../ui/build/components/views/TemplatesView.js")
-const asset_components_views_templatesview_js_gz = embed_bytes("../ui/build/components/views/TemplatesView.js.gz")
-const asset_components_views_tetherview_css = embed_string("../ui/build/components/views/TetherView.css")
+const asset_components_views_templatesview_js_gz = embed_bytes("../ui/build/.embed/components/views/TemplatesView.js.gz")
 const asset_components_views_tetherview_js = embed_string("../ui/build/components/views/TetherView.js")
-const asset_components_views_tetherview_js_gz = embed_bytes("../ui/build/components/views/TetherView.js.gz")
-const asset_components_views_usersview_css = embed_string("../ui/build/components/views/UsersView.css")
+const asset_components_views_tetherview_js_gz = embed_bytes("../ui/build/.embed/components/views/TetherView.js.gz")
 const asset_components_views_usersview_js = embed_string("../ui/build/components/views/UsersView.js")
-const asset_components_views_usersview_js_gz = embed_bytes("../ui/build/components/views/UsersView.js.gz")
+const asset_components_views_usersview_js_gz = embed_bytes("../ui/build/.embed/components/views/UsersView.js.gz")
 const asset_css_airsailer_css = embed_string("../ui/build/css/airsailer.css")
-const asset_css_airsailer_css_gz = embed_bytes("../ui/build/css/airsailer.css.gz")
+const asset_css_airsailer_css_gz = embed_bytes("../ui/build/.embed/css/airsailer.css.gz")
 const asset_css_alumna_shadcn_css = embed_string("../ui/build/css/alumna-shadcn.css")
-const asset_css_alumna_shadcn_css_gz = embed_bytes("../ui/build/css/alumna-shadcn.css.gz")
+const asset_css_alumna_shadcn_css_gz = embed_bytes("../ui/build/.embed/css/alumna-shadcn.css.gz")
 const asset_css_alumna_css = embed_string("../ui/build/css/alumna.css")
-const asset_css_alumna_css_gz = embed_bytes("../ui/build/css/alumna.css.gz")
-const asset_index_html = embed_string("../ui/build/index.html")
-const asset_login_index_html = embed_string("../ui/build/login/index.html")
+const asset_css_alumna_css_gz = embed_bytes("../ui/build/.embed/css/alumna.css.gz")
 const asset_middlewares_admin_js = embed_string("../ui/build/middlewares/admin.js")
 const asset_middlewares_auth_js = embed_string("../ui/build/middlewares/auth.js")
 const asset_middlewares_guest_js = embed_string("../ui/build/middlewares/guest.js")
-const asset_middlewares_guest_js_gz = embed_bytes("../ui/build/middlewares/guest.js.gz")
-const asset_totp_index_html = embed_string("../ui/build/totp/index.html")
+const asset_middlewares_guest_js_gz = embed_bytes("../ui/build/.embed/middlewares/guest.js.gz")
 
 pub fn ui_csp_header: String {
-  "default-src 'self'; script-src 'self' 'sha256-sGnmi3CqntPtrNhSYKDg2Fj1WY2+yji2l3U+WQHsnd0=' 'sha256-432x4Ib6AU0df8U7pqop5BiSuIn3RebpBC/NtX2iAJQ='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'"
+  "default-src 'self'; script-src 'self' 'sha256-sGnmi3CqntPtrNhSYKDg2Fj1WY2+yji2l3U+WQHsnd0=' 'sha256-cU4xqlCXA+VTpeK6d6Do8b4TZj/fXdmnp2YM60zrOyg='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'"
 }
 
 pub fn ui_login_csp_header: String {
-  "default-src 'self'; script-src 'self' 'sha256-sGnmi3CqntPtrNhSYKDg2Fj1WY2+yji2l3U+WQHsnd0=' 'sha256-432x4Ib6AU0df8U7pqop5BiSuIn3RebpBC/NtX2iAJQ='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'"
+  "default-src 'self'; script-src 'self' 'sha256-sGnmi3CqntPtrNhSYKDg2Fj1WY2+yji2l3U+WQHsnd0=' 'sha256-cU4xqlCXA+VTpeK6d6Do8b4TZj/fXdmnp2YM60zrOyg='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'"
 }
 
 pub fn render_dashboard_html: String {
-  asset_alumna_spa_html
+  shell_spa_html
 }
 
 pub fn render_login_html: String {
-  asset_login_index_html
+  shell_login_html
 }
 
 pub fn lookup_ui_asset(path: String): UiAsset? {
@@ -159,140 +136,74 @@ pub fn lookup_ui_asset(path: String): UiAsset? {
   if path == "/_alumna/vendor/svelte-reactivity-emZFl3i2.js" {
     return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=31536000, immutable", body: asset_alumna_vendor_svelte_reactivity_emzfl3i2_js, gzip_body: "".bytes }
   }
-  if path == "/components/Login.css" {
-    return UiAsset { content_type: "text/css; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_login_css, gzip_body: "".bytes }
-  }
   if path == "/components/Login.js" {
     return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_login_js, gzip_body: asset_components_login_js_gz }
-  }
-  if path == "/components/Sidebar.css" {
-    return UiAsset { content_type: "text/css; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_sidebar_css, gzip_body: "".bytes }
   }
   if path == "/components/Sidebar.js" {
     return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_sidebar_js, gzip_body: asset_components_sidebar_js_gz }
   }
-  if path == "/components/Totp.css" {
-    return UiAsset { content_type: "text/css; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_totp_css, gzip_body: "".bytes }
-  }
   if path == "/components/Totp.js" {
     return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_totp_js, gzip_body: asset_components_totp_js_gz }
-  }
-  if path == "/components/layouts/Dash.css" {
-    return UiAsset { content_type: "text/css; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_layouts_dash_css, gzip_body: "".bytes }
   }
   if path == "/components/layouts/Dash.js" {
     return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_layouts_dash_js, gzip_body: asset_components_layouts_dash_js_gz }
   }
-  if path == "/components/qr.css" {
-    return UiAsset { content_type: "text/css; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_qr_css, gzip_body: "".bytes }
-  }
   if path == "/components/qr.js" {
     return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_qr_js, gzip_body: asset_components_qr_js_gz }
-  }
-  if path == "/components/store.css" {
-    return UiAsset { content_type: "text/css; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_store_css, gzip_body: "".bytes }
   }
   if path == "/components/store.js" {
     return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_store_js, gzip_body: asset_components_store_js_gz }
   }
-  if path == "/components/ui/Place.css" {
-    return UiAsset { content_type: "text/css; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_ui_place_css, gzip_body: "".bytes }
+  if path == "/components/ui/Dialog.js" {
+    return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_ui_dialog_js, gzip_body: asset_components_ui_dialog_js_gz }
   }
   if path == "/components/ui/Place.js" {
     return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_ui_place_js, gzip_body: asset_components_ui_place_js_gz }
   }
-  if path == "/components/views/AdminDnsView.css" {
-    return UiAsset { content_type: "text/css; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_views_admindnsview_css, gzip_body: "".bytes }
-  }
   if path == "/components/views/AdminDnsView.js" {
     return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_views_admindnsview_js, gzip_body: asset_components_views_admindnsview_js_gz }
-  }
-  if path == "/components/views/AdminOpsView.css" {
-    return UiAsset { content_type: "text/css; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_views_adminopsview_css, gzip_body: "".bytes }
   }
   if path == "/components/views/AdminOpsView.js" {
     return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_views_adminopsview_js, gzip_body: asset_components_views_adminopsview_js_gz }
   }
-  if path == "/components/views/AppsView.css" {
-    return UiAsset { content_type: "text/css; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_views_appsview_css, gzip_body: "".bytes }
-  }
   if path == "/components/views/AppsView.js" {
     return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_views_appsview_js, gzip_body: asset_components_views_appsview_js_gz }
-  }
-  if path == "/components/views/AuditView.css" {
-    return UiAsset { content_type: "text/css; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_views_auditview_css, gzip_body: "".bytes }
   }
   if path == "/components/views/AuditView.js" {
     return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_views_auditview_js, gzip_body: asset_components_views_auditview_js_gz }
   }
-  if path == "/components/views/CertsView.css" {
-    return UiAsset { content_type: "text/css; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_views_certsview_css, gzip_body: "".bytes }
-  }
   if path == "/components/views/CertsView.js" {
     return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_views_certsview_js, gzip_body: asset_components_views_certsview_js_gz }
-  }
-  if path == "/components/views/DnsView.css" {
-    return UiAsset { content_type: "text/css; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_views_dnsview_css, gzip_body: "".bytes }
   }
   if path == "/components/views/DnsView.js" {
     return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_views_dnsview_js, gzip_body: asset_components_views_dnsview_js_gz }
   }
-  if path == "/components/views/NodesView.css" {
-    return UiAsset { content_type: "text/css; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_views_nodesview_css, gzip_body: "".bytes }
-  }
   if path == "/components/views/NodesView.js" {
     return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_views_nodesview_js, gzip_body: asset_components_views_nodesview_js_gz }
-  }
-  if path == "/components/views/OrgsView.css" {
-    return UiAsset { content_type: "text/css; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_views_orgsview_css, gzip_body: "".bytes }
   }
   if path == "/components/views/OrgsView.js" {
     return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_views_orgsview_js, gzip_body: asset_components_views_orgsview_js_gz }
   }
-  if path == "/components/views/PlansView.css" {
-    return UiAsset { content_type: "text/css; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_views_plansview_css, gzip_body: "".bytes }
-  }
   if path == "/components/views/PlansView.js" {
     return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_views_plansview_js, gzip_body: asset_components_views_plansview_js_gz }
-  }
-  if path == "/components/views/ProfileView.css" {
-    return UiAsset { content_type: "text/css; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_views_profileview_css, gzip_body: "".bytes }
   }
   if path == "/components/views/ProfileView.js" {
     return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_views_profileview_js, gzip_body: asset_components_views_profileview_js_gz }
   }
-  if path == "/components/views/ServersView.css" {
-    return UiAsset { content_type: "text/css; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_views_serversview_css, gzip_body: "".bytes }
-  }
   if path == "/components/views/ServersView.js" {
     return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_views_serversview_js, gzip_body: asset_components_views_serversview_js_gz }
-  }
-  if path == "/components/views/ServicesView.css" {
-    return UiAsset { content_type: "text/css; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_views_servicesview_css, gzip_body: "".bytes }
   }
   if path == "/components/views/ServicesView.js" {
     return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_views_servicesview_js, gzip_body: asset_components_views_servicesview_js_gz }
   }
-  if path == "/components/views/SupportView.css" {
-    return UiAsset { content_type: "text/css; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_views_supportview_css, gzip_body: "".bytes }
-  }
   if path == "/components/views/SupportView.js" {
     return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_views_supportview_js, gzip_body: asset_components_views_supportview_js_gz }
-  }
-  if path == "/components/views/TemplatesView.css" {
-    return UiAsset { content_type: "text/css; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_views_templatesview_css, gzip_body: "".bytes }
   }
   if path == "/components/views/TemplatesView.js" {
     return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_views_templatesview_js, gzip_body: asset_components_views_templatesview_js_gz }
   }
-  if path == "/components/views/TetherView.css" {
-    return UiAsset { content_type: "text/css; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_views_tetherview_css, gzip_body: "".bytes }
-  }
   if path == "/components/views/TetherView.js" {
     return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_views_tetherview_js, gzip_body: asset_components_views_tetherview_js_gz }
-  }
-  if path == "/components/views/UsersView.css" {
-    return UiAsset { content_type: "text/css; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_views_usersview_css, gzip_body: "".bytes }
   }
   if path == "/components/views/UsersView.js" {
     return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_views_usersview_js, gzip_body: asset_components_views_usersview_js_gz }

@@ -11,6 +11,8 @@ import {
 	fmtUsd
 } from "/components/store.js";
 
+import Dialog from "/components/ui/Dialog.js";
+
 var root = $.from_html(`<button class="button button-outline button-sm" type="button">Restart</button> <button class="button button-outline button-sm" type="button">Stop</button>`, 1);
 var root_1 = $.from_html(`<button class="button button-outline button-sm" type="button">Start</button>`);
 var root_2 = $.from_html(`<tr><td style="font-weight: 500"> </td><td> </td><td class="as-mono"> </td><td class="as-mono"> </td><td><span> </span></td><td><div class="cluster" style="--cluster-gap: 0.25rem; flex-wrap: wrap"><!> <button class="button button-outline button-sm" type="button">Resize</button> <button class="button button-outline button-sm" type="button">Clone</button> <button class="button button-outline button-sm" type="button">Monitor</button> <button class="button button-outline button-sm" type="button">Stats</button> <button class="button button-destructive button-sm" type="button">Delete</button></div></td></tr>`);
@@ -20,11 +22,11 @@ var root_5 = $.from_html(`<div class="field"><label class="label" for="cs_plan">
 var root_6 = $.from_html(`<div class="as-muted" style="font-size: var(--text-xs)">Estimated monthly cost: <strong class="as-mono"> </strong></div>`);
 var root_7 = $.from_html(`<div class="section" style="--gap: 0.75rem"><div class="col col-1-3"><div class="field"><label class="label" for="cs_cpu">Exclusive CPUs</label><input class="input" id="cs_cpu" type="number" min="1" max="256"/></div></div> <div class="col col-1-3"><div class="field"><label class="label" for="cs_ram">RAM (MB)</label><input class="input" id="cs_ram" type="number" min="512" step="512"/></div></div> <div class="col col-1-3"><div class="field"><label class="label" for="cs_disk">Disk (GB)</label><input class="input" id="cs_disk" type="number" min="10" step="10"/></div></div></div> <!>`, 1);
 var root_8 = $.from_html(`<details><summary class="as-muted" style="font-size: var(--text-xs); cursor: pointer">Advanced Admin Override (Optional Node / Custom IP)</summary> <div class="section" style="--gap: 0.75rem; margin-top: 0.5rem"><div class="col col-1-2"><div class="field"><label class="label" for="cs_node">Pin Specific Node</label> <select class="select" id="cs_node"><option>Automatic Placement</option><!></select></div></div> <div class="col col-1-2"><div class="field"><label class="label" for="cs_ip">Custom IPv4 (blank = auto)</label> <input class="input as-mono" id="cs_ip" placeholder="Auto-assigned"/></div></div></div></details>`);
-var root_9 = $.from_html(`<div class="as-modal-backdrop" role="dialog" aria-modal="true" aria-label="Create Cloud Server"><div class="card as-modal-card" style="max-width: 34rem"><div class="card-header"><div class="card-title">Create Cloud Server</div> <div class="card-description">Private IPv4 address is assigned automatically by Airsailer.</div></div> <div class="card-content"><form><div class="field-group"><div class="section" style="--gap: 0.75rem"><div class="col col-1-2"><div class="field"><label class="label" for="cs_name">Server Name</label> <input class="input" id="cs_name" placeholder="web-01" required=""/></div></div> <div class="col col-1-2"><div class="field"><label class="label" for="cs_cls">Region</label> <select class="select" id="cs_cls"></select></div></div></div> <div class="section" style="--gap: 0.75rem"><div class="col col-1-2"><div class="field"><label class="label" for="cs_distro">OS Distribution</label> <select class="select" id="cs_distro"></select></div></div> <div class="col col-1-2"><div class="field"><label class="label" for="cs_rel">Release</label> <select class="select" id="cs_rel"></select></div></div></div> <div class="cluster" style="--cluster-gap: 0.5rem"><button type="button">Pre-Configured Plan</button> <button type="button">Flexible (Exclusive)</button> <select class="select" style="width: auto; margin-left: auto" aria-label="Storage Tier"><option>Fast SSD / NVMe</option><option>Budget HDD</option></select></div> <!> <!> <div class="cluster" style="--cluster-gap: 0.5rem; justify-content: flex-end"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit">Create Cloud Server</button></div></div></form></div></div></div>`);
-var root_10 = $.from_html(`<div class="as-modal-backdrop" role="dialog" aria-modal="true" aria-label="Online Resize"><div class="card as-modal-card"><div class="card-header"><div class="card-title"> </div></div> <div class="card-content"><form><div class="field-group"><div class="field"><label class="label" for="rs_ram">RAM (MB)</label><input class="input" id="rs_ram" type="number" min="64" step="64" required=""/></div> <div class="field"><label class="label" for="rs_disk">Disk (GB)</label><input class="input" id="rs_disk" type="number" required=""/></div> <div class="cluster" style="--cluster-gap: 0.5rem; justify-content: flex-end"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit">Resize Online</button></div></div></form></div></div></div>`);
-var root_11 = $.from_html(`<div class="as-modal-backdrop" role="dialog" aria-modal="true" aria-label="Clone Server"><div class="card as-modal-card"><div class="card-header"><div class="card-title"> </div></div> <div class="card-content"><form><div class="field-group"><div class="field"><label class="label" for="cln_name">New Server Name</label><input class="input" id="cln_name" required=""/></div> <div class="cluster" style="--cluster-gap: 0.5rem; justify-content: flex-end"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit">Clone Server</button></div></div></form></div></div></div>`);
-var root_12 = $.from_html(`<div class="as-modal-backdrop" role="dialog" aria-modal="true" aria-label="Auto-Recovery Monitor"><div class="card as-modal-card"><div class="card-header"><div class="card-title"> </div> <div class="card-description">Automatically reboots the server if its HTTP/TCP endpoint goes offline. Pauses automatically on manual stop.</div></div> <div class="card-content"><form><div class="field-group"><label class="cluster" style="--cluster-gap: 0.5rem; cursor: pointer"><input type="checkbox" class="checkbox"/> <span>Enable Auto-Recovery Monitor</span></label> <div class="section" style="--gap: 0.75rem"><div class="col col-1-2"><div class="field"><label class="label" for="mn_port">Check Port</label><input class="input" id="mn_port" type="number" min="1" max="65535"/></div></div> <div class="col col-1-2"><div class="field"><label class="label" for="mn_path">HTTP Path</label><input class="input as-mono" id="mn_path"/></div></div></div> <div class="section" style="--gap: 0.75rem"><div class="col col-1-2"><div class="field"><label class="label" for="mn_max">Max Reboots</label><input class="input" id="mn_max" type="number" min="1" max="10"/></div></div> <div class="col col-1-2"><div class="field"><label class="label" for="mn_win">Window (minutes)</label><input class="input" id="mn_win" type="number" min="5" max="1440"/></div></div></div> <div class="cluster" style="--cluster-gap: 0.5rem; justify-content: flex-end"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit">Save Monitor</button></div></div></form></div></div></div>`);
-var root_13 = $.from_html(`<div class="as-modal-backdrop" role="dialog" aria-modal="true" aria-label="Live Server Stats"><div class="card as-modal-card"><div class="card-header"><div class="card-title"> </div></div> <div class="card-content"><pre class="as-pre"> </pre> <div class="cluster" style="justify-content: flex-end; margin-top: 0.75rem"><button class="button" type="button">Close</button></div></div></div></div>`);
+var root_9 = $.from_html(`<form><div class="field-group"><div class="section" style="--gap: 0.75rem"><div class="col col-1-2"><div class="field"><label class="label" for="cs_name">Server Name</label> <input class="input" id="cs_name" placeholder="web-01" required=""/></div></div> <div class="col col-1-2"><div class="field"><label class="label" for="cs_cls">Region</label> <select class="select" id="cs_cls"></select></div></div></div> <div class="section" style="--gap: 0.75rem"><div class="col col-1-2"><div class="field"><label class="label" for="cs_distro">OS Distribution</label> <select class="select" id="cs_distro"></select></div></div> <div class="col col-1-2"><div class="field"><label class="label" for="cs_rel">Release</label> <select class="select" id="cs_rel"></select></div></div></div> <div class="cluster" style="--cluster-gap: 0.5rem"><button type="button">Pre-Configured Plan</button> <button type="button">Flexible (Exclusive)</button> <select class="select" style="width: auto; margin-left: auto" aria-label="Storage Tier"><option>Fast SSD / NVMe</option><option>Budget HDD</option></select></div> <!> <!> <div class="dialog-footer"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit">Create Cloud Server</button></div></div></form>`);
+var root_10 = $.from_html(`<form><div class="field-group"><div class="field"><label class="label" for="rs_ram">RAM (MB)</label><input class="input" id="rs_ram" type="number" min="64" step="64" required=""/></div> <div class="field"><label class="label" for="rs_disk">Disk (GB)</label><input class="input" id="rs_disk" type="number" required=""/></div> <div class="dialog-footer"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit">Resize Online</button></div></div></form>`);
+var root_11 = $.from_html(`<form><div class="field-group"><div class="field"><label class="label" for="cln_name">New Server Name</label><input class="input" id="cln_name" required=""/></div> <div class="dialog-footer"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit">Clone Server</button></div></div></form>`);
+var root_12 = $.from_html(`<form><div class="field-group"><label class="cluster" style="--cluster-gap: 0.5rem; cursor: pointer"><input type="checkbox" class="checkbox"/> <span>Enable Auto-Recovery Monitor</span></label> <div class="section" style="--gap: 0.75rem"><div class="col col-1-2"><div class="field"><label class="label" for="mn_port">Check Port</label><input class="input" id="mn_port" type="number" min="1" max="65535"/></div></div> <div class="col col-1-2"><div class="field"><label class="label" for="mn_path">HTTP Path</label><input class="input as-mono" id="mn_path"/></div></div></div> <div class="section" style="--gap: 0.75rem"><div class="col col-1-2"><div class="field"><label class="label" for="mn_max">Max Reboots</label><input class="input" id="mn_max" type="number" min="1" max="10"/></div></div> <div class="col col-1-2"><div class="field"><label class="label" for="mn_win">Window (minutes)</label><input class="input" id="mn_win" type="number" min="5" max="1440"/></div></div></div> <div class="dialog-footer"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit">Save Monitor</button></div></div></form>`);
+var root_13 = $.from_html(`<pre class="as-pre"> </pre> <div class="dialog-footer"><button class="button" type="button">Close</button></div>`, 1);
 var root_14 = $.from_html(`<div class="card"><div class="card-header"><div class="card-title">Cloud Servers</div> <div class="card-description">Zero-overprovisioning cloud servers with automatic IP assignment, online resize, and auto-recovery monitors.</div> <div class="card-action"><button class="button button-sm" type="button">+ Create Cloud Server</button></div></div> <div class="card-content"><div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th>OS</th><th>Resources</th><th>IP Address</th><th>State</th><th>Actions</th></tr></thead><tbody></tbody></table></div></div></div> <!> <!> <!> <!> <!>`, 1);
 
 export default function ServersView($$anchor, $$props) {
@@ -367,25 +369,31 @@ export default function ServersView($$anchor, $$props) {
 
 	var node_1 = $.sibling(div, 2);
 
-	{
-		var consequent_4 = ($$anchor) => {
-			var div_6 = root_9();
+	Dialog(node_1, {
+		get open() {
+			return $.get(showCreate);
+		},
+		title: 'Create Cloud Server',
+		description: 'Private IPv4 address is assigned automatically by Airsailer.',
+		onclose: () => {
+			$.set(showCreate, false);
+		},
+
+		children: ($$anchor, $$slotProps) => {
+			var form = root_9();
+			var div_6 = $.child(form);
 			var div_7 = $.child(div_6);
-			var div_8 = $.sibling($.child(div_7), 2);
-			var form = $.child(div_8);
-			var div_9 = $.child(form);
-			var div_10 = $.child(div_9);
-			var div_11 = $.child(div_10);
-			var div_12 = $.child(div_11);
-			var input = $.sibling($.child(div_12), 2);
+			var div_8 = $.child(div_7);
+			var div_9 = $.child(div_8);
+			var input = $.sibling($.child(div_9), 2);
 
 			$.remove_input_defaults(input);
-			$.reset(div_12);
-			$.reset(div_11);
+			$.reset(div_9);
+			$.reset(div_8);
 
-			var div_13 = $.sibling(div_11, 2);
-			var div_14 = $.child(div_13);
-			var select = $.sibling($.child(div_14), 2);
+			var div_10 = $.sibling(div_8, 2);
+			var div_11 = $.child(div_10);
+			var select = $.sibling($.child(div_11), 2);
 
 			$.each(select, 21, () => store.data.clusters, (cl) => cl.id, ($$anchor, cl) => {
 				var option = root_4();
@@ -407,14 +415,14 @@ export default function ServersView($$anchor, $$props) {
 			});
 
 			$.reset(select);
-			$.reset(div_14);
-			$.reset(div_13);
+			$.reset(div_11);
 			$.reset(div_10);
+			$.reset(div_7);
 
-			var div_15 = $.sibling(div_10, 2);
-			var div_16 = $.child(div_15);
-			var div_17 = $.child(div_16);
-			var select_1 = $.sibling($.child(div_17), 2);
+			var div_12 = $.sibling(div_7, 2);
+			var div_13 = $.child(div_12);
+			var div_14 = $.child(div_13);
+			var select_1 = $.sibling($.child(div_14), 2);
 
 			$.each(select_1, 21, () => $.get(distros), $.index, ($$anchor, d) => {
 				var option_1 = root_4();
@@ -436,12 +444,12 @@ export default function ServersView($$anchor, $$props) {
 			});
 
 			$.reset(select_1);
-			$.reset(div_17);
-			$.reset(div_16);
+			$.reset(div_14);
+			$.reset(div_13);
 
-			var div_18 = $.sibling(div_16, 2);
-			var div_19 = $.child(div_18);
-			var select_2 = $.sibling($.child(div_19), 2);
+			var div_15 = $.sibling(div_13, 2);
+			var div_16 = $.child(div_15);
+			var select_2 = $.sibling($.child(div_16), 2);
 
 			$.each(select_2, 21, () => $.get(releasesForDistro), (r) => r.id, ($$anchor, r) => {
 				var option_2 = root_4();
@@ -465,12 +473,12 @@ export default function ServersView($$anchor, $$props) {
 			});
 
 			$.reset(select_2);
-			$.reset(div_19);
-			$.reset(div_18);
+			$.reset(div_16);
 			$.reset(div_15);
+			$.reset(div_12);
 
-			var div_20 = $.sibling(div_15, 2);
-			var button_9 = $.child(div_20);
+			var div_17 = $.sibling(div_12, 2);
+			var button_9 = $.child(div_17);
 			var button_10 = $.sibling(button_9, 2);
 			var select_3 = $.sibling(button_10, 2);
 			var option_3 = $.child(select_3);
@@ -481,14 +489,14 @@ export default function ServersView($$anchor, $$props) {
 
 			option_4.value = option_4.__value = 'hdd';
 			$.reset(select_3);
-			$.reset(div_20);
+			$.reset(div_17);
 
-			var node_2 = $.sibling(div_20, 2);
+			var node_2 = $.sibling(div_17, 2);
 
 			{
 				var consequent_1 = ($$anchor) => {
-					var div_21 = root_5();
-					var select_4 = $.sibling($.child(div_21), 2);
+					var div_18 = root_5();
+					var select_4 = $.sibling($.child(div_18), 2);
 
 					$.each(select_4, 21, () => $.get(plansForTier), (p) => p.id, ($$anchor, p) => {
 						var option_5 = root_4();
@@ -517,51 +525,51 @@ export default function ServersView($$anchor, $$props) {
 					});
 
 					$.reset(select_4);
-					$.reset(div_21);
+					$.reset(div_18);
 					$.bind_select_value(select_4, () => $.get(cPlanId), ($$value) => $.set(cPlanId, $$value));
-					$.append($$anchor, div_21);
+					$.append($$anchor, div_18);
 				};
 
 				var alternate_1 = ($$anchor) => {
 					var fragment_2 = root_7();
-					var div_22 = $.first_child(fragment_2);
-					var div_23 = $.child(div_22);
-					var div_24 = $.child(div_23);
-					var input_1 = $.sibling($.child(div_24));
+					var div_19 = $.first_child(fragment_2);
+					var div_20 = $.child(div_19);
+					var div_21 = $.child(div_20);
+					var input_1 = $.sibling($.child(div_21));
 
 					$.remove_input_defaults(input_1);
-					$.reset(div_24);
-					$.reset(div_23);
+					$.reset(div_21);
+					$.reset(div_20);
 
-					var div_25 = $.sibling(div_23, 2);
-					var div_26 = $.child(div_25);
-					var input_2 = $.sibling($.child(div_26));
+					var div_22 = $.sibling(div_20, 2);
+					var div_23 = $.child(div_22);
+					var input_2 = $.sibling($.child(div_23));
 
 					$.remove_input_defaults(input_2);
-					$.reset(div_26);
-					$.reset(div_25);
-
-					var div_27 = $.sibling(div_25, 2);
-					var div_28 = $.child(div_27);
-					var input_3 = $.sibling($.child(div_28));
-
-					$.remove_input_defaults(input_3);
-					$.reset(div_28);
-					$.reset(div_27);
+					$.reset(div_23);
 					$.reset(div_22);
 
-					var node_3 = $.sibling(div_22, 2);
+					var div_24 = $.sibling(div_22, 2);
+					var div_25 = $.child(div_24);
+					var input_3 = $.sibling($.child(div_25));
+
+					$.remove_input_defaults(input_3);
+					$.reset(div_25);
+					$.reset(div_24);
+					$.reset(div_19);
+
+					var node_3 = $.sibling(div_19, 2);
 
 					{
 						var consequent_2 = ($$anchor) => {
-							var div_29 = root_6();
-							var strong = $.sibling($.child(div_29));
+							var div_26 = root_6();
+							var strong = $.sibling($.child(div_26));
 							var text_9 = $.child(strong);
 
 							$.reset(strong);
-							$.reset(div_29);
+							$.reset(div_26);
 							$.template_effect(($0) => $.set_text(text_9, `${$0 ?? ''}/mo`), [() => fmtUsd($.get(flexEstimateCents)())]);
-							$.append($$anchor, div_29);
+							$.append($$anchor, div_26);
 						};
 
 						var d_1 = $.derived(() => store.features.show_pricing && $.get(flexEstimateCents)() > 0);
@@ -587,10 +595,10 @@ export default function ServersView($$anchor, $$props) {
 			{
 				var consequent_3 = ($$anchor) => {
 					var details = root_8();
-					var div_30 = $.sibling($.child(details), 2);
-					var div_31 = $.child(div_30);
-					var div_32 = $.child(div_31);
-					var select_5 = $.sibling($.child(div_32), 2);
+					var div_27 = $.sibling($.child(details), 2);
+					var div_28 = $.child(div_27);
+					var div_29 = $.child(div_28);
+					var select_5 = $.sibling($.child(div_29), 2);
 					var option_6 = $.child(select_5);
 
 					option_6.value = option_6.__value = '';
@@ -617,17 +625,17 @@ export default function ServersView($$anchor, $$props) {
 					});
 
 					$.reset(select_5);
-					$.reset(div_32);
-					$.reset(div_31);
+					$.reset(div_29);
+					$.reset(div_28);
 
-					var div_33 = $.sibling(div_31, 2);
-					var div_34 = $.child(div_33);
-					var input_4 = $.sibling($.child(div_34), 2);
+					var div_30 = $.sibling(div_28, 2);
+					var div_31 = $.child(div_30);
+					var input_4 = $.sibling($.child(div_31), 2);
 
 					$.remove_input_defaults(input_4);
-					$.reset(div_34);
-					$.reset(div_33);
+					$.reset(div_31);
 					$.reset(div_30);
+					$.reset(div_27);
 					$.reset(details);
 					$.bind_select_value(select_5, () => $.get(cCustomNode), ($$value) => $.set(cCustomNode, $$value));
 					$.bind_value(input_4, () => $.get(cCustomIp), ($$value) => $.set(cCustomIp, $$value));
@@ -642,16 +650,13 @@ export default function ServersView($$anchor, $$props) {
 				});
 			}
 
-			var div_35 = $.sibling(node_4, 2);
-			var button_11 = $.child(div_35);
+			var div_32 = $.sibling(node_4, 2);
+			var button_11 = $.child(div_32);
 
 			$.next(2);
-			$.reset(div_35);
-			$.reset(div_9);
-			$.reset(form);
-			$.reset(div_8);
-			$.reset(div_7);
+			$.reset(div_32);
 			$.reset(div_6);
+			$.reset(form);
 
 			$.template_effect(() => {
 				$.set_class(button_9, 1, `button button-sm ${$.get(createMode) === 'plan' ? '' : 'button-outline'}`);
@@ -678,260 +683,270 @@ export default function ServersView($$anchor, $$props) {
 				$.set(showCreate, false);
 			});
 
-			$.append($$anchor, div_6);
-		};
-
-		$.if(node_1, ($$render) => {
-			if ($.get(showCreate)) $$render(consequent_4);
-		});
-	}
+			$.append($$anchor, form);
+		},
+		$$slots: { default: true }
+	});
 
 	var node_6 = $.sibling(node_1, 2);
 
 	{
-		var consequent_5 = ($$anchor) => {
-			var div_36 = root_10();
-			var div_37 = $.child(div_36);
-			var div_38 = $.child(div_37);
-			var div_39 = $.child(div_38);
-			var text_11 = $.child(div_39);
+		let $0 = $.derived(() => Boolean($.get(resizeTarget)));
 
-			$.reset(div_39);
-			$.reset(div_38);
+		let $1 = $.derived(() => $.get(resizeTarget)
+			? `Online Resize — ${$.get(resizeTarget).name}`
+			: 'Online Resize');
 
-			var div_40 = $.sibling(div_38, 2);
-			var form_1 = $.child(div_40);
-			var div_41 = $.child(form_1);
-			var div_42 = $.child(div_41);
-			var input_5 = $.sibling($.child(div_42));
+		Dialog(node_6, {
+			get open() {
+				return $.get($0);
+			},
 
-			$.remove_input_defaults(input_5);
-			$.reset(div_42);
+			get title() {
+				return $.get($1);
+			},
 
-			var div_43 = $.sibling(div_42, 2);
-			var input_6 = $.sibling($.child(div_43));
-
-			$.remove_input_defaults(input_6);
-			$.reset(div_43);
-
-			var div_44 = $.sibling(div_43, 2);
-			var button_12 = $.child(div_44);
-
-			$.next(2);
-			$.reset(div_44);
-			$.reset(div_41);
-			$.reset(form_1);
-			$.reset(div_40);
-			$.reset(div_37);
-			$.reset(div_36);
-
-			$.template_effect(() => {
-				$.set_text(text_11, `Online Resize — ${$.get(resizeTarget).name ?? ''}`);
-				$.set_attribute(input_6, 'min', $.get(resizeTarget).disk_gb);
-			});
-
-			$.event('submit', form_1, submitResize);
-			$.bind_value(input_5, () => $.get(rRam), ($$value) => $.set(rRam, $$value));
-			$.bind_value(input_6, () => $.get(rDisk), ($$value) => $.set(rDisk, $$value));
-
-			$.delegated('click', button_12, () => {
+			onclose: () => {
 				$.set(resizeTarget, null);
-			});
+			},
 
-			$.append($$anchor, div_36);
-		};
+			children: ($$anchor, $$slotProps) => {
+				var fragment_3 = $.comment();
+				var node_7 = $.first_child(fragment_3);
 
-		$.if(node_6, ($$render) => {
-			if ($.get(resizeTarget)) $$render(consequent_5);
+				{
+					var consequent_4 = ($$anchor) => {
+						var form_1 = root_10();
+						var div_33 = $.child(form_1);
+						var div_34 = $.child(div_33);
+						var input_5 = $.sibling($.child(div_34));
+
+						$.remove_input_defaults(input_5);
+						$.reset(div_34);
+
+						var div_35 = $.sibling(div_34, 2);
+						var input_6 = $.sibling($.child(div_35));
+
+						$.remove_input_defaults(input_6);
+						$.reset(div_35);
+
+						var div_36 = $.sibling(div_35, 2);
+						var button_12 = $.child(div_36);
+
+						$.next(2);
+						$.reset(div_36);
+						$.reset(div_33);
+						$.reset(form_1);
+						$.template_effect(() => $.set_attribute(input_6, 'min', $.get(resizeTarget).disk_gb));
+						$.event('submit', form_1, submitResize);
+						$.bind_value(input_5, () => $.get(rRam), ($$value) => $.set(rRam, $$value));
+						$.bind_value(input_6, () => $.get(rDisk), ($$value) => $.set(rDisk, $$value));
+
+						$.delegated('click', button_12, () => {
+							$.set(resizeTarget, null);
+						});
+
+						$.append($$anchor, form_1);
+					};
+
+					$.if(node_7, ($$render) => {
+						if ($.get(resizeTarget)) $$render(consequent_4);
+					});
+				}
+
+				$.append($$anchor, fragment_3);
+			},
+			$$slots: { default: true }
 		});
 	}
 
-	var node_7 = $.sibling(node_6, 2);
+	var node_8 = $.sibling(node_6, 2);
 
 	{
-		var consequent_6 = ($$anchor) => {
-			var div_45 = root_11();
-			var div_46 = $.child(div_45);
-			var div_47 = $.child(div_46);
-			var div_48 = $.child(div_47);
-			var text_12 = $.child(div_48);
+		let $0 = $.derived(() => Boolean($.get(cloneTarget)));
+		let $1 = $.derived(() => $.get(cloneTarget) ? `Clone — ${$.get(cloneTarget).name}` : 'Clone Server');
 
-			$.reset(div_48);
-			$.reset(div_47);
+		Dialog(node_8, {
+			get open() {
+				return $.get($0);
+			},
 
-			var div_49 = $.sibling(div_47, 2);
-			var form_2 = $.child(div_49);
-			var div_50 = $.child(form_2);
-			var div_51 = $.child(div_50);
-			var input_7 = $.sibling($.child(div_51));
+			get title() {
+				return $.get($1);
+			},
 
-			$.remove_input_defaults(input_7);
-			$.reset(div_51);
-
-			var div_52 = $.sibling(div_51, 2);
-			var button_13 = $.child(div_52);
-
-			$.next(2);
-			$.reset(div_52);
-			$.reset(div_50);
-			$.reset(form_2);
-			$.reset(div_49);
-			$.reset(div_46);
-			$.reset(div_45);
-			$.template_effect(() => $.set_text(text_12, `Clone — ${$.get(cloneTarget).name ?? ''}`));
-			$.event('submit', form_2, submitClone);
-			$.bind_value(input_7, () => $.get(cloneName), ($$value) => $.set(cloneName, $$value));
-
-			$.delegated('click', button_13, () => {
+			onclose: () => {
 				$.set(cloneTarget, null);
-			});
+			},
 
-			$.append($$anchor, div_45);
-		};
+			children: ($$anchor, $$slotProps) => {
+				var form_2 = root_11();
+				var div_37 = $.child(form_2);
+				var div_38 = $.child(div_37);
+				var input_7 = $.sibling($.child(div_38));
 
-		$.if(node_7, ($$render) => {
-			if ($.get(cloneTarget)) $$render(consequent_6);
-		});
-	}
+				$.remove_input_defaults(input_7);
+				$.reset(div_38);
 
-	var node_8 = $.sibling(node_7, 2);
+				var div_39 = $.sibling(div_38, 2);
+				var button_13 = $.child(div_39);
 
-	{
-		var consequent_7 = ($$anchor) => {
-			var div_53 = root_12();
-			var div_54 = $.child(div_53);
-			var div_55 = $.child(div_54);
-			var div_56 = $.child(div_55);
-			var text_13 = $.child(div_56);
+				$.next(2);
+				$.reset(div_39);
+				$.reset(div_37);
+				$.reset(form_2);
+				$.event('submit', form_2, submitClone);
+				$.bind_value(input_7, () => $.get(cloneName), ($$value) => $.set(cloneName, $$value));
 
-			$.reset(div_56);
-			$.next(2);
-			$.reset(div_55);
+				$.delegated('click', button_13, () => {
+					$.set(cloneTarget, null);
+				});
 
-			var div_57 = $.sibling(div_55, 2);
-			var form_3 = $.child(div_57);
-			var div_58 = $.child(form_3);
-			var label = $.child(div_58);
-			var input_8 = $.child(label);
-
-			$.remove_input_defaults(input_8);
-			$.next(2);
-			$.reset(label);
-
-			var div_59 = $.sibling(label, 2);
-			var div_60 = $.child(div_59);
-			var div_61 = $.child(div_60);
-			var input_9 = $.sibling($.child(div_61));
-
-			$.remove_input_defaults(input_9);
-			$.reset(div_61);
-			$.reset(div_60);
-
-			var div_62 = $.sibling(div_60, 2);
-			var div_63 = $.child(div_62);
-			var input_10 = $.sibling($.child(div_63));
-
-			$.remove_input_defaults(input_10);
-			$.reset(div_63);
-			$.reset(div_62);
-			$.reset(div_59);
-
-			var div_64 = $.sibling(div_59, 2);
-			var div_65 = $.child(div_64);
-			var div_66 = $.child(div_65);
-			var input_11 = $.sibling($.child(div_66));
-
-			$.remove_input_defaults(input_11);
-			$.reset(div_66);
-			$.reset(div_65);
-
-			var div_67 = $.sibling(div_65, 2);
-			var div_68 = $.child(div_67);
-			var input_12 = $.sibling($.child(div_68));
-
-			$.remove_input_defaults(input_12);
-			$.reset(div_68);
-			$.reset(div_67);
-			$.reset(div_64);
-
-			var div_69 = $.sibling(div_64, 2);
-			var button_14 = $.child(div_69);
-
-			$.next(2);
-			$.reset(div_69);
-			$.reset(div_58);
-			$.reset(form_3);
-			$.reset(div_57);
-			$.reset(div_54);
-			$.reset(div_53);
-			$.template_effect(() => $.set_text(text_13, `Auto-Recovery Monitor — ${$.get(monitorTarget).name ?? ''}`));
-			$.event('submit', form_3, saveMonitor);
-			$.bind_checked(input_8, () => $.get(mEnabled), ($$value) => $.set(mEnabled, $$value));
-			$.bind_value(input_9, () => $.get(mPort), ($$value) => $.set(mPort, $$value));
-			$.bind_value(input_10, () => $.get(mPath), ($$value) => $.set(mPath, $$value));
-			$.bind_value(input_11, () => $.get(mMaxReboots), ($$value) => $.set(mMaxReboots, $$value));
-			$.bind_value(input_12, () => $.get(mWindow), ($$value) => $.set(mWindow, $$value));
-
-			$.delegated('click', button_14, () => {
-				$.set(monitorTarget, null);
-			});
-
-			$.append($$anchor, div_53);
-		};
-
-		$.if(node_8, ($$render) => {
-			if ($.get(monitorTarget)) $$render(consequent_7);
+				$.append($$anchor, form_2);
+			},
+			$$slots: { default: true }
 		});
 	}
 
 	var node_9 = $.sibling(node_8, 2);
 
 	{
-		var consequent_8 = ($$anchor) => {
-			var div_70 = root_13();
-			var div_71 = $.child(div_70);
-			var div_72 = $.child(div_71);
-			var div_73 = $.child(div_72);
-			var text_14 = $.child(div_73);
+		let $0 = $.derived(() => Boolean($.get(monitorTarget)));
 
-			$.reset(div_73);
-			$.reset(div_72);
+		let $1 = $.derived(() => $.get(monitorTarget)
+			? `Auto-Recovery Monitor — ${$.get(monitorTarget).name}`
+			: 'Auto-Recovery Monitor');
 
-			var div_74 = $.sibling(div_72, 2);
-			var pre = $.child(div_74);
-			var text_15 = $.child(pre, true);
+		Dialog(node_9, {
+			get open() {
+				return $.get($0);
+			},
 
-			$.reset(pre);
+			get title() {
+				return $.get($1);
+			},
+			description: 'Automatically reboots the server if its HTTP/TCP endpoint goes offline. Pauses automatically on manual stop.',
+			onclose: () => {
+				$.set(monitorTarget, null);
+			},
 
-			var div_75 = $.sibling(pre, 2);
-			var button_15 = $.child(div_75);
+			children: ($$anchor, $$slotProps) => {
+				var form_3 = root_12();
+				var div_40 = $.child(form_3);
+				var label = $.child(div_40);
+				var input_8 = $.child(label);
 
-			$.reset(div_75);
-			$.reset(div_74);
-			$.reset(div_71);
-			$.reset(div_70);
+				$.remove_input_defaults(input_8);
+				$.next(2);
+				$.reset(label);
 
-			$.template_effect(
-				($0) => {
-					$.set_text(text_14, `Live Stats — ${$.get(statsTarget).name ?? ''}`);
-					$.set_text(text_15, $0);
-				},
-				[
+				var div_41 = $.sibling(label, 2);
+				var div_42 = $.child(div_41);
+				var div_43 = $.child(div_42);
+				var input_9 = $.sibling($.child(div_43));
+
+				$.remove_input_defaults(input_9);
+				$.reset(div_43);
+				$.reset(div_42);
+
+				var div_44 = $.sibling(div_42, 2);
+				var div_45 = $.child(div_44);
+				var input_10 = $.sibling($.child(div_45));
+
+				$.remove_input_defaults(input_10);
+				$.reset(div_45);
+				$.reset(div_44);
+				$.reset(div_41);
+
+				var div_46 = $.sibling(div_41, 2);
+				var div_47 = $.child(div_46);
+				var div_48 = $.child(div_47);
+				var input_11 = $.sibling($.child(div_48));
+
+				$.remove_input_defaults(input_11);
+				$.reset(div_48);
+				$.reset(div_47);
+
+				var div_49 = $.sibling(div_47, 2);
+				var div_50 = $.child(div_49);
+				var input_12 = $.sibling($.child(div_50));
+
+				$.remove_input_defaults(input_12);
+				$.reset(div_50);
+				$.reset(div_49);
+				$.reset(div_46);
+
+				var div_51 = $.sibling(div_46, 2);
+				var button_14 = $.child(div_51);
+
+				$.next(2);
+				$.reset(div_51);
+				$.reset(div_40);
+				$.reset(form_3);
+				$.event('submit', form_3, saveMonitor);
+				$.bind_checked(input_8, () => $.get(mEnabled), ($$value) => $.set(mEnabled, $$value));
+				$.bind_value(input_9, () => $.get(mPort), ($$value) => $.set(mPort, $$value));
+				$.bind_value(input_10, () => $.get(mPath), ($$value) => $.set(mPath, $$value));
+				$.bind_value(input_11, () => $.get(mMaxReboots), ($$value) => $.set(mMaxReboots, $$value));
+				$.bind_value(input_12, () => $.get(mWindow), ($$value) => $.set(mWindow, $$value));
+
+				$.delegated('click', button_14, () => {
+					$.set(monitorTarget, null);
+				});
+
+				$.append($$anchor, form_3);
+			},
+			$$slots: { default: true }
+		});
+	}
+
+	var node_10 = $.sibling(node_9, 2);
+
+	{
+		let $0 = $.derived(() => Boolean($.get(statsTarget)));
+
+		let $1 = $.derived(() => $.get(statsTarget)
+			? `Live Stats — ${$.get(statsTarget).name}`
+			: 'Live Stats');
+
+		Dialog(node_10, {
+			get open() {
+				return $.get($0);
+			},
+
+			get title() {
+				return $.get($1);
+			},
+
+			onclose: () => {
+				$.set(statsTarget, null);
+			},
+
+			children: ($$anchor, $$slotProps) => {
+				var fragment_4 = root_13();
+				var pre = $.first_child(fragment_4);
+				var text_11 = $.child(pre, true);
+
+				$.reset(pre);
+
+				var div_52 = $.sibling(pre, 2);
+				var button_15 = $.child(div_52);
+
+				$.reset(div_52);
+
+				$.template_effect(($0) => $.set_text(text_11, $0), [
 					() => $.get(statsData)
 						? JSON.stringify($.get(statsData), null, 2)
 						: 'Loading…'
-				]
-			);
+				]);
 
-			$.delegated('click', button_15, () => {
-				$.set(statsTarget, null);
-			});
+				$.delegated('click', button_15, () => {
+					$.set(statsTarget, null);
+				});
 
-			$.append($$anchor, div_70);
-		};
-
-		$.if(node_9, ($$render) => {
-			if ($.get(statsTarget)) $$render(consequent_8);
+				$.append($$anchor, fragment_4);
+			},
+			$$slots: { default: true }
 		});
 	}
 

@@ -5,6 +5,7 @@
     store, api, ensureBoot, loadTab, notify, clearToast, closeConfirm, tabForPath
   } from '../store.svelte';
   import { on_menu_toggle, menu_keydown } from '../ui/Place.svelte';
+  import Dialog from '../ui/Dialog.svelte';
 
   let { sidebar, content } = $props();
 
@@ -39,8 +40,9 @@
 
   $effect(() => {
     const t = tabForPath(route.path);
+    const paramId = route.params?.id || '';
     store.tab = t;
-    loadTab(t);
+    loadTab(t, false, paramId);
   });
 
   async function markAllNotificationsRead() {
@@ -137,7 +139,7 @@
           {/each}
         </div>
 
-        <button class="button button-ghost button-icon" type="button" aria-label="Refresh" onclick={() => loadTab(currentTab)}>
+        <button class="button button-ghost button-icon" type="button" aria-label="Refresh" onclick={() => loadTab(currentTab, true, route.params?.id || '')}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><polyline points="21 3 21 8 16 8"/></svg>
         </button>
       </div>
@@ -156,13 +158,8 @@
           </div>
         {/if}
 
-        {#if store.toast}
-          <div class="alert {store.toast.isErr ? 'alert-destructive' : ''}" role="status">
-            <div class="cluster" style="justify-content: space-between; align-items: center">
-              <span>{store.toast.msg}</span>
-              <button class="button button-ghost button-sm" type="button" onclick={clearToast}>✕</button>
-            </div>
-          </div>
+        {#if store.loading}
+          <div class="skeleton" style="height: 0.25rem; width: 100%; border-radius: var(--radius)" aria-label="Loading"></div>
         {/if}
 
         {@render content?.()}
@@ -171,19 +168,22 @@
   </div>
 </div>
 
-{#if store.confirm}
-  <div class="as-modal-backdrop" role="dialog" aria-modal="true" aria-label={store.confirm.title}>
-    <div class="card as-modal-card">
-      <div class="card-header">
-        <div class="card-title">{store.confirm.title}</div>
-        <div class="card-description">{store.confirm.desc}</div>
-      </div>
-      <div class="card-content">
-        <div class="cluster" style="--cluster-gap: 0.5rem; justify-content: flex-end">
-          <button class="button button-outline" type="button" onclick={closeConfirm}>Cancel</button>
-          <button class="button button-destructive" type="button" onclick={runConfirm}>{store.confirm.confirmLabel || 'Confirm'}</button>
-        </div>
-      </div>
-    </div>
+{#if store.toast}
+  <div class="toast" role="status" style={store.toast.isErr ? 'border: 1px solid var(--destructive); color: var(--destructive)' : ''}>
+    <span>{store.toast.msg}</span>
+    <button class="button button-ghost button-sm" type="button" onclick={clearToast} aria-label="Dismiss">✕</button>
   </div>
 {/if}
+
+<Dialog
+  open={Boolean(store.confirm)}
+  title={store.confirm?.title || ''}
+  description={store.confirm?.desc || ''}
+  maxWidth="28rem"
+  onclose={closeConfirm}
+>
+  <div class="dialog-footer">
+    <button class="button button-outline" type="button" onclick={closeConfirm}>Cancel</button>
+    <button class="button button-destructive" type="button" onclick={runConfirm}>{store.confirm?.confirmLabel || 'Confirm'}</button>
+  </div>
+</Dialog>

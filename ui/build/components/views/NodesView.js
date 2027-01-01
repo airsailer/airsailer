@@ -13,6 +13,7 @@ import {
 } from "/components/store.js";
 
 import { on_menu_toggle, menu_keydown } from "/components/ui/Place.js";
+import Dialog from "/components/ui/Dialog.js";
 
 var root = $.from_html(`<option> </option>`);
 var root_1 = $.from_html(`<div class="alert alert-destructive" role="alert"><div class="alert-title"> </div> <div class="alert-description"> </div></div>`);
@@ -23,11 +24,10 @@ var root_5 = $.from_html(`<tr><td><div class="cluster" style="--cluster-gap: 0.5
 var root_6 = $.from_html(`<tr><td colspan="6" class="as-muted">No compute nodes registered yet. Click "+ Join Node" to add one.</td></tr>`);
 var root_7 = $.from_html(`<tr><td> </td><td class="as-mono"> </td><td><span class="badge badge-outline"> </span></td><td class="as-mono"> </td><td><button class="button button-destructive button-sm" type="button">Revoke</button></td></tr>`);
 var root_8 = $.from_html(`<div class="card"><div class="card-header"><div class="card-title">Pending Join Tickets</div> <div class="card-description">Temporary IP-whitelisted enrollment tickets</div></div> <div class="card-content"><div class="table-wrap"><table class="table"><thead><tr><th>Node</th><th>Expected IP</th><th>Mode</th><th>Subnet</th><th>Action</th></tr></thead><tbody></tbody></table></div></div></div>`);
-var root_9 = $.from_html(`<div class="stack" style="--stack-gap: 0.75rem"><div class="alert"><div class="alert-title">Run on the new server:</div></div> <pre class="as-pre"> </pre> <div class="cluster" style="justify-content: flex-end"><button class="button" type="button">Done</button></div></div>`);
-var root_10 = $.from_html(`<form><div class="field-group"><div class="field"><label class="label" for="jn_name">Node Name</label><input class="input" id="jn_name" placeholder="wing5" required=""/></div> <div class="field"><label class="label" for="jn_ip">Expected Source IP</label><input class="input as-mono" id="jn_ip" placeholder="203.0.113.50" required=""/></div> <div class="section" style="--gap: 0.75rem"><div class="col col-1-2"><div class="field"><label class="label" for="jn_mode">Network Mode</label> <select class="select" id="jn_mode"><option>WireGuard Mesh</option><option>Dedicated Private LAN</option></select></div></div> <div class="col col-1-2"><div class="field"><label class="label" for="jn_ttl">TTL (seconds, 60–900)</label><input class="input" id="jn_ttl" type="number" min="60" max="900"/></div></div></div> <div class="cluster" style="--cluster-gap: 0.5rem; justify-content: flex-end"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit">Issue Join Ticket</button></div></div></form>`);
-var root_11 = $.from_html(`<div class="as-modal-backdrop" role="dialog" aria-modal="true" aria-label="Join Compute Node"><div class="card as-modal-card"><div class="card-header"><div class="card-title">Join Compute Node</div> <div class="card-description">Issues an ephemeral single-use IP-whitelisted join ticket on port 9444.</div></div> <div class="card-content"><!></div></div></div>`);
-var root_12 = $.from_html(`<div class="as-modal-backdrop" role="dialog" aria-modal="true" aria-label="New Region"><div class="card as-modal-card"><div class="card-header"><div class="card-title">New Region / Cluster</div> <div class="card-description">Create a named region such as hil2, iad1, or fra1.</div></div> <div class="card-content"><form><div class="field-group"><div class="field"><label class="label" for="cl_code">Region Code</label><input class="input as-mono" id="cl_code" placeholder="iad1" required=""/></div> <div class="field"><label class="label" for="cl_name">Display Name</label><input class="input" id="cl_name" placeholder="US East — Ashburn 1" required=""/></div> <div class="section" style="--gap: 0.75rem"><div class="col col-1-2"><div class="field"><label class="label" for="cl_co">Country</label><input class="input" id="cl_co" placeholder="US"/></div></div> <div class="col col-1-2"><div class="field"><label class="label" for="cl_ci">City</label><input class="input" id="cl_ci" placeholder="Ashburn"/></div></div></div> <div class="cluster" style="--cluster-gap: 0.5rem; justify-content: flex-end"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit">Create Region</button></div></div></form></div></div></div>`);
-var root_13 = $.from_html(`<div class="stack" style="--stack-gap: 1rem"><div class="cluster" style="justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem"><div class="cluster" style="--cluster-gap: 0.5rem; align-items: center"><label class="label" for="cls_filter" style="margin: 0">Region:</label> <select class="select" id="cls_filter" style="width: auto; min-width: 12rem"><option> </option><!></select></div> <div class="cluster" style="--cluster-gap: 0.5rem"><button class="button button-outline button-sm" type="button">+ New Region</button> <button class="button button-sm" type="button">+ Join Node</button></div></div> <!> <div class="section" style="--gap: 1rem"><div class="col col-1-4"><div class="card"><div class="card-header"><div class="card-description">Cluster CPU</div> <div class="card-title as-mono"> </div> <div class="card-action"><span> </span></div></div> <div class="card-content"><progress class="progress" max="100"></progress></div></div></div> <div class="col col-1-4"><div class="card"><div class="card-header"><div class="card-description">Cluster Memory</div> <div class="card-title as-mono"> </div> <div class="card-action"><span> </span></div></div> <div class="card-content"><progress class="progress" max="100"></progress></div></div></div> <div class="col col-1-4"><div class="card"><div class="card-header"><div class="card-description">Thin-Pool Storage</div> <div class="card-title as-mono"> </div> <div class="card-action"><span> </span></div></div> <div class="card-content"><progress class="progress" max="100"></progress></div></div></div> <div class="col col-1-4"><div class="card"><div class="card-header"><div class="card-description">Nodes Online</div> <div class="card-title as-mono"> </div> <div class="card-action"><span class="badge badge-secondary"> </span></div></div> <div class="card-content"><progress class="progress" max="100"></progress></div></div></div></div> <div class="card"><div class="card-header"><div class="card-title">Cluster Nodes</div> <div class="card-description">Real-time hardware telemetry, thin-pool health, and maintenance controls</div></div> <div class="card-content"><div class="table-wrap"><table class="table"><thead><tr><th>Node</th><th>Subnet</th><th>CPU</th><th>Memory</th><th>Storage</th><th>Details</th></tr></thead><tbody></tbody></table></div></div></div> <!></div> <!> <!>`, 1);
+var root_9 = $.from_html(`<div class="stack" style="--stack-gap: 0.75rem"><div class="alert"><div class="alert-title">Run on the new server:</div></div> <pre class="as-pre"> </pre> <div class="dialog-footer"><button class="button" type="button">Done</button></div></div>`);
+var root_10 = $.from_html(`<form><div class="field-group"><div class="field"><label class="label" for="jn_name">Node Name</label><input class="input" id="jn_name" placeholder="wing5" required=""/></div> <div class="field"><label class="label" for="jn_ip">Expected Source IP</label><input class="input as-mono" id="jn_ip" placeholder="203.0.113.50" required=""/></div> <div class="section" style="--gap: 0.75rem"><div class="col col-1-2"><div class="field"><label class="label" for="jn_mode">Network Mode</label> <select class="select" id="jn_mode"><option>WireGuard Mesh</option><option>Dedicated Private LAN</option></select></div></div> <div class="col col-1-2"><div class="field"><label class="label" for="jn_ttl">TTL (seconds, 60–900)</label><input class="input" id="jn_ttl" type="number" min="60" max="900"/></div></div></div> <div class="dialog-footer"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit">Issue Join Ticket</button></div></div></form>`);
+var root_11 = $.from_html(`<form><div class="field-group"><div class="field"><label class="label" for="cl_code">Region Code</label><input class="input as-mono" id="cl_code" placeholder="iad1" required=""/></div> <div class="field"><label class="label" for="cl_name">Display Name</label><input class="input" id="cl_name" placeholder="US East — Ashburn 1" required=""/></div> <div class="section" style="--gap: 0.75rem"><div class="col col-1-2"><div class="field"><label class="label" for="cl_co">Country</label><input class="input" id="cl_co" placeholder="US"/></div></div> <div class="col col-1-2"><div class="field"><label class="label" for="cl_ci">City</label><input class="input" id="cl_ci" placeholder="Ashburn"/></div></div></div> <div class="dialog-footer"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit">Create Region</button></div></div></form>`);
+var root_12 = $.from_html(`<div class="stack" style="--stack-gap: 1rem"><div class="cluster" style="justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem"><div class="cluster" style="--cluster-gap: 0.5rem; align-items: center"><label class="label" for="cls_filter" style="margin: 0">Region:</label> <select class="select" id="cls_filter" style="width: auto; min-width: 12rem"><option> </option><!></select></div> <div class="cluster" style="--cluster-gap: 0.5rem"><button class="button button-outline button-sm" type="button">+ New Region</button> <button class="button button-sm" type="button">+ Join Node</button></div></div> <!> <div class="section" style="--gap: 1rem"><div class="col col-1-4"><div class="card"><div class="card-header"><div class="card-description">Cluster CPU</div> <div class="card-title as-mono"> </div> <div class="card-action"><span> </span></div></div> <div class="card-content"><progress class="progress" max="100"></progress></div></div></div> <div class="col col-1-4"><div class="card"><div class="card-header"><div class="card-description">Cluster Memory</div> <div class="card-title as-mono"> </div> <div class="card-action"><span> </span></div></div> <div class="card-content"><progress class="progress" max="100"></progress></div></div></div> <div class="col col-1-4"><div class="card"><div class="card-header"><div class="card-description">Thin-Pool Storage</div> <div class="card-title as-mono"> </div> <div class="card-action"><span> </span></div></div> <div class="card-content"><progress class="progress" max="100"></progress></div></div></div> <div class="col col-1-4"><div class="card"><div class="card-header"><div class="card-description">Nodes Online</div> <div class="card-title as-mono"> </div> <div class="card-action"><span class="badge badge-secondary"> </span></div></div> <div class="card-content"><progress class="progress" max="100"></progress></div></div></div></div> <div class="card"><div class="card-header"><div class="card-title">Cluster Nodes</div> <div class="card-description">Real-time hardware telemetry, thin-pool health, and maintenance controls</div></div> <div class="card-content"><div class="table-wrap"><table class="table"><thead><tr><th>Node</th><th>Subnet</th><th>CPU</th><th>Memory</th><th>Storage</th><th>Details</th></tr></thead><tbody></tbody></table></div></div></div> <!></div> <!> <!>`, 1);
 
 export default function NodesView($$anchor, $$props) {
 	$.push($$props, true);
@@ -150,7 +150,7 @@ export default function NodesView($$anchor, $$props) {
 		});
 	}
 
-	var fragment = root_13();
+	var fragment = root_12();
 	var div = $.first_child(fragment);
 	var div_1 = $.child(div);
 	var div_2 = $.child(div_1);
@@ -572,54 +572,61 @@ export default function NodesView($$anchor, $$props) {
 
 	var node_6 = $.sibling(div, 2);
 
-	{
-		var consequent_6 = ($$anchor) => {
-			var div_46 = root_11();
-			var div_47 = $.child(div_46);
-			var div_48 = $.sibling($.child(div_47), 2);
-			var node_7 = $.child(div_48);
+	Dialog(node_6, {
+		get open() {
+			return $.get(showJoinModal);
+		},
+		title: 'Join Compute Node',
+		description: 'Issues an ephemeral single-use IP-whitelisted join ticket on port 9444.',
+		onclose: () => {
+			$.set(showJoinModal, false);
+		},
+
+		children: ($$anchor, $$slotProps) => {
+			var fragment_1 = $.comment();
+			var node_7 = $.first_child(fragment_1);
 
 			{
 				var consequent_5 = ($$anchor) => {
-					var div_49 = root_9();
-					var pre = $.sibling($.child(div_49), 2);
+					var div_46 = root_9();
+					var pre = $.sibling($.child(div_46), 2);
 					var text_27 = $.child(pre, true);
 
 					$.reset(pre);
 
-					var div_50 = $.sibling(pre, 2);
-					var button_6 = $.child(div_50);
+					var div_47 = $.sibling(pre, 2);
+					var button_6 = $.child(div_47);
 
-					$.reset(div_50);
-					$.reset(div_49);
+					$.reset(div_47);
+					$.reset(div_46);
 					$.template_effect(() => $.set_text(text_27, $.get(joinResult).join_command));
 
 					$.delegated('click', button_6, () => {
 						$.set(showJoinModal, false);
 					});
 
-					$.append($$anchor, div_49);
+					$.append($$anchor, div_46);
 				};
 
 				var alternate = ($$anchor) => {
 					var form = root_10();
-					var div_51 = $.child(form);
-					var div_52 = $.child(div_51);
-					var input = $.sibling($.child(div_52));
+					var div_48 = $.child(form);
+					var div_49 = $.child(div_48);
+					var input = $.sibling($.child(div_49));
 
 					$.remove_input_defaults(input);
-					$.reset(div_52);
+					$.reset(div_49);
 
-					var div_53 = $.sibling(div_52, 2);
-					var input_1 = $.sibling($.child(div_53));
+					var div_50 = $.sibling(div_49, 2);
+					var input_1 = $.sibling($.child(div_50));
 
 					$.remove_input_defaults(input_1);
-					$.reset(div_53);
+					$.reset(div_50);
 
-					var div_54 = $.sibling(div_53, 2);
-					var div_55 = $.child(div_54);
-					var div_56 = $.child(div_55);
-					var select_1 = $.sibling($.child(div_56), 2);
+					var div_51 = $.sibling(div_50, 2);
+					var div_52 = $.child(div_51);
+					var div_53 = $.child(div_52);
+					var select_1 = $.sibling($.child(div_53), 2);
 					var option_2 = $.child(select_1);
 
 					option_2.value = option_2.__value = 'wireguard';
@@ -628,24 +635,24 @@ export default function NodesView($$anchor, $$props) {
 
 					option_3.value = option_3.__value = 'lan';
 					$.reset(select_1);
-					$.reset(div_56);
-					$.reset(div_55);
+					$.reset(div_53);
+					$.reset(div_52);
 
-					var div_57 = $.sibling(div_55, 2);
-					var div_58 = $.child(div_57);
-					var input_2 = $.sibling($.child(div_58));
+					var div_54 = $.sibling(div_52, 2);
+					var div_55 = $.child(div_54);
+					var input_2 = $.sibling($.child(div_55));
 
 					$.remove_input_defaults(input_2);
-					$.reset(div_58);
-					$.reset(div_57);
+					$.reset(div_55);
 					$.reset(div_54);
+					$.reset(div_51);
 
-					var div_59 = $.sibling(div_54, 2);
-					var button_7 = $.child(div_59);
+					var div_56 = $.sibling(div_51, 2);
+					var button_7 = $.child(div_56);
 
 					$.next(2);
-					$.reset(div_59);
-					$.reset(div_51);
+					$.reset(div_56);
+					$.reset(div_48);
 					$.reset(form);
 					$.event('submit', form, submitJoinTicket);
 					$.bind_value(input, () => $.get(joinName), ($$value) => $.set(joinName, $$value));
@@ -665,66 +672,63 @@ export default function NodesView($$anchor, $$props) {
 				});
 			}
 
-			$.reset(div_48);
-			$.reset(div_47);
-			$.reset(div_46);
-			$.append($$anchor, div_46);
-		};
-
-		$.if(node_6, ($$render) => {
-			if ($.get(showJoinModal)) $$render(consequent_6);
-		});
-	}
+			$.append($$anchor, fragment_1);
+		},
+		$$slots: { default: true }
+	});
 
 	var node_8 = $.sibling(node_6, 2);
 
-	{
-		var consequent_7 = ($$anchor) => {
-			var div_60 = root_12();
-			var div_61 = $.child(div_60);
-			var div_62 = $.sibling($.child(div_61), 2);
-			var form_1 = $.child(div_62);
-			var div_63 = $.child(form_1);
-			var div_64 = $.child(div_63);
-			var input_3 = $.sibling($.child(div_64));
+	Dialog(node_8, {
+		get open() {
+			return $.get(showClusterModal);
+		},
+		title: 'New Region / Cluster',
+		description: 'Create a named region such as hil2, iad1, or fra1.',
+		onclose: () => {
+			$.set(showClusterModal, false);
+		},
+
+		children: ($$anchor, $$slotProps) => {
+			var form_1 = root_11();
+			var div_57 = $.child(form_1);
+			var div_58 = $.child(div_57);
+			var input_3 = $.sibling($.child(div_58));
 
 			$.remove_input_defaults(input_3);
-			$.reset(div_64);
+			$.reset(div_58);
 
-			var div_65 = $.sibling(div_64, 2);
-			var input_4 = $.sibling($.child(div_65));
+			var div_59 = $.sibling(div_58, 2);
+			var input_4 = $.sibling($.child(div_59));
 
 			$.remove_input_defaults(input_4);
-			$.reset(div_65);
+			$.reset(div_59);
 
-			var div_66 = $.sibling(div_65, 2);
-			var div_67 = $.child(div_66);
-			var div_68 = $.child(div_67);
-			var input_5 = $.sibling($.child(div_68));
+			var div_60 = $.sibling(div_59, 2);
+			var div_61 = $.child(div_60);
+			var div_62 = $.child(div_61);
+			var input_5 = $.sibling($.child(div_62));
 
 			$.remove_input_defaults(input_5);
-			$.reset(div_68);
-			$.reset(div_67);
-
-			var div_69 = $.sibling(div_67, 2);
-			var div_70 = $.child(div_69);
-			var input_6 = $.sibling($.child(div_70));
-
-			$.remove_input_defaults(input_6);
-			$.reset(div_70);
-			$.reset(div_69);
-			$.reset(div_66);
-
-			var div_71 = $.sibling(div_66, 2);
-			var button_8 = $.child(div_71);
-
-			$.next(2);
-			$.reset(div_71);
-			$.reset(div_63);
-			$.reset(form_1);
 			$.reset(div_62);
 			$.reset(div_61);
+
+			var div_63 = $.sibling(div_61, 2);
+			var div_64 = $.child(div_63);
+			var input_6 = $.sibling($.child(div_64));
+
+			$.remove_input_defaults(input_6);
+			$.reset(div_64);
+			$.reset(div_63);
 			$.reset(div_60);
+
+			var div_65 = $.sibling(div_60, 2);
+			var button_8 = $.child(div_65);
+
+			$.next(2);
+			$.reset(div_65);
+			$.reset(div_57);
+			$.reset(form_1);
 			$.event('submit', form_1, submitCluster);
 			$.bind_value(input_3, () => $.get(clsCode), ($$value) => $.set(clsCode, $$value));
 			$.bind_value(input_4, () => $.get(clsName), ($$value) => $.set(clsName, $$value));
@@ -735,13 +739,10 @@ export default function NodesView($$anchor, $$props) {
 				$.set(showClusterModal, false);
 			});
 
-			$.append($$anchor, div_60);
-		};
-
-		$.if(node_8, ($$render) => {
-			if ($.get(showClusterModal)) $$render(consequent_7);
-		});
-	}
+			$.append($$anchor, form_1);
+		},
+		$$slots: { default: true }
+	});
 
 	$.template_effect(
 		($0, $1, $2, $3, $4, $5, $6) => {

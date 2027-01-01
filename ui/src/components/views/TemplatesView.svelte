@@ -1,7 +1,10 @@
 <script>
   import { store, api, notify, openConfirm, loadTab } from '../store.svelte';
+  import Dialog from '../ui/Dialog.svelte';
 
   let showCreate = $state(false);
+  let editTarget = $state(null);
+  let editPrefixVal = $state('');
   let distro = $state('debian');
   let rel = $state('');
   let verPrefix = $state('');
@@ -23,13 +26,19 @@
     }
   }
 
-  async function updatePrefix(t) {
-    const next = window.prompt(`Version prefix for ${t.distro}/${t.release} (blank for none):`, t.version_prefix || '');
-    if (next === null) return;
+  function updatePrefix(t) {
+    editTarget = t;
+    editPrefixVal = t.version_prefix || '';
+  }
+
+  async function submitPrefix(e) {
+    e.preventDefault();
+    if (!editTarget) return;
     try {
-      await api('PATCH', `/api/v1/templates/${encodeURIComponent(t.id)}`, { version_prefix: next.trim() });
+      await api('PATCH', `/api/v1/templates/${encodeURIComponent(editTarget.id)}`, { version_prefix: editPrefixVal.trim() });
+      editTarget = null;
       notify('Template updated');
-      await loadTab('templates');
+      await loadTab('templates', true);
     } catch (err) {
       notify(err.message, true);
     }
@@ -90,23 +99,34 @@
   </div>
 </div>
 
-{#if showCreate}
-  <div class="as-modal-backdrop" role="dialog" aria-modal="true" aria-label="Add OS Template">
-    <div class="card as-modal-card">
-      <div class="card-header"><div class="card-title">Add OS Template</div></div>
-      <div class="card-content">
-        <form onsubmit={addTemplate}>
-          <div class="field-group">
-            <div class="field"><label class="label" for="tpl_d">Distribution</label><input class="input" id="tpl_d" bind:value={distro} placeholder="debian" required /></div>
-            <div class="field"><label class="label" for="tpl_r">Release</label><input class="input" id="tpl_r" bind:value={rel} placeholder="trixie" required /></div>
-            <div class="field"><label class="label" for="tpl_v">Optional Version Prefix</label><input class="input" id="tpl_v" bind:value={verPrefix} placeholder="13" /></div>
-            <div class="cluster" style="--cluster-gap: 0.5rem; justify-content: flex-end">
-              <button class="button button-outline" type="button" onclick={() => { showCreate = false; }}>Cancel</button>
-              <button class="button" type="submit">Add Template</button>
-            </div>
-          </div>
-        </form>
+<Dialog open={showCreate} title="Add OS Template" onclose={() => { showCreate = false; }}>
+  <form onsubmit={addTemplate}>
+    <div class="field-group">
+      <div class="field"><label class="label" for="tpl_d">Distribution</label><input class="input" id="tpl_d" bind:value={distro} placeholder="debian" required /></div>
+      <div class="field"><label class="label" for="tpl_r">Release</label><input class="input" id="tpl_r" bind:value={rel} placeholder="trixie" required /></div>
+      <div class="field"><label class="label" for="tpl_v">Optional Version Prefix</label><input class="input" id="tpl_v" bind:value={verPrefix} placeholder="13" /></div>
+      <div class="dialog-footer">
+        <button class="button button-outline" type="button" onclick={() => { showCreate = false; }}>Cancel</button>
+        <button class="button" type="submit">Add Template</button>
       </div>
     </div>
-  </div>
-{/if}
+  </form>
+</Dialog>
+
+<Dialog
+  open={Boolean(editTarget)}
+  title={editTarget ? `Edit Version Prefix — ${editTarget.distro}/${editTarget.release}` : 'Edit Version Prefix'}
+  description="Leave blank to display only the release name."
+  maxWidth="28rem"
+  onclose={() => { editTarget = null; }}
+>
+  <form onsubmit={submitPrefix}>
+    <div class="field-group">
+      <div class="field"><label class="label" for="tpl_ep">Version Prefix</label><input class="input" id="tpl_ep" bind:value={editPrefixVal} placeholder="13" /></div>
+      <div class="dialog-footer">
+        <button class="button button-outline" type="button" onclick={() => { editTarget = null; }}>Cancel</button>
+        <button class="button" type="submit">Save Prefix</button>
+      </div>
+    </div>
+  </form>
+</Dialog>

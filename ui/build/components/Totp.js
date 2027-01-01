@@ -23,7 +23,7 @@ export default function Totp($$anchor, $$props) {
 
 			setTotpPending(false);
 			$.set(totpInput, '');
-			await boot();
+			await boot(true);
 
 			const role = store.me?.role || '';
 

@@ -1,13 +1,13 @@
 import * as $ from 'svelte/internal/client';
 import { store, api, notify, openConfirm, loadTab } from "/components/store.js";
+import Dialog from "/components/ui/Dialog.js";
 
 var root = $.from_html(`<button class="button button-destructive button-sm" type="button">Revoke</button>`);
 var root_1 = $.from_html(`<tr><td style="font-weight: 500"> </td><td class="as-mono"> </td><td><span> </span></td><td class="as-mono"> </td><td><!></td></tr>`);
 var root_2 = $.from_html(`<tr><td colspan="5" class="as-muted">No Tether devices enrolled yet.</td></tr>`);
-var root_3 = $.from_html(`<div class="stack" style="--stack-gap: 0.75rem"><div class="alert"><div class="alert-title">Run on your workstation:</div></div> <pre class="as-pre"> </pre> <div class="cluster" style="justify-content: flex-end"><button class="button" type="button">Done</button></div></div>`);
-var root_4 = $.from_html(`<form><div class="field-group"><div class="field"><label class="label" for="tt_n">Device Name</label><input class="input" id="tt_n" placeholder="laptop-main" required=""/></div> <div class="field"><label class="label" for="tt_ip">Workstation Public IP</label><input class="input as-mono" id="tt_ip" placeholder="203.0.113.10" required=""/></div> <div class="field"><label class="label" for="tt_ttl">TTL (seconds, 60–900)</label><input class="input" id="tt_ttl" type="number" min="60" max="900"/></div> <div class="cluster" style="--cluster-gap: 0.5rem; justify-content: flex-end"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit">Issue Enrollment Ticket</button></div></div></form>`);
-var root_5 = $.from_html(`<div class="as-modal-backdrop" role="dialog" aria-modal="true" aria-label="Enroll Tether Device"><div class="card as-modal-card"><div class="card-header"><div class="card-title">Enroll Tether Workstation</div></div> <div class="card-content"><!></div></div></div>`);
-var root_6 = $.from_html(`<div class="card"><div class="card-header"><div class="card-title">Airsailer Tether Devices</div> <div class="card-description">Zero-trust mTLS workstation access. Once at least one device is enrolled, admin and staff logins are locked exclusively to Tether.</div> <div class="card-action"><button class="button button-sm" type="button">+ Enroll Tether Device</button></div></div> <div class="card-content"><div class="table-wrap"><table class="table"><thead><tr><th>Device</th><th>Serial</th><th>Status</th><th>Expires</th><th>Action</th></tr></thead><tbody></tbody></table></div></div></div> <!>`, 1);
+var root_3 = $.from_html(`<div class="stack" style="--stack-gap: 0.75rem"><div class="alert"><div class="alert-title">Run on your workstation:</div></div> <pre class="as-pre"> </pre> <div class="dialog-footer"><button class="button" type="button">Done</button></div></div>`);
+var root_4 = $.from_html(`<form><div class="field-group"><div class="field"><label class="label" for="tt_n">Device Name</label><input class="input" id="tt_n" placeholder="laptop-main" required=""/></div> <div class="field"><label class="label" for="tt_ip">Workstation Public IP</label><input class="input as-mono" id="tt_ip" placeholder="203.0.113.10" required=""/></div> <div class="field"><label class="label" for="tt_ttl">TTL (seconds, 60–900)</label><input class="input" id="tt_ttl" type="number" min="60" max="900"/></div> <div class="dialog-footer"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit">Issue Enrollment Ticket</button></div></div></form>`);
+var root_5 = $.from_html(`<div class="card"><div class="card-header"><div class="card-title">Airsailer Tether Devices</div> <div class="card-description">Zero-trust mTLS workstation access. Once at least one device is enrolled, admin and staff logins are locked exclusively to Tether.</div> <div class="card-action"><button class="button button-sm" type="button">+ Enroll Tether Device</button></div></div> <div class="card-content"><div class="table-wrap"><table class="table"><thead><tr><th>Device</th><th>Serial</th><th>Status</th><th>Expires</th><th>Action</th></tr></thead><tbody></tbody></table></div></div></div> <!>`, 1);
 
 export default function TetherView($$anchor, $$props) {
 	$.push($$props, true);
@@ -51,7 +51,7 @@ export default function TetherView($$anchor, $$props) {
 		});
 	}
 
-	var fragment = root_6();
+	var fragment = root_5();
 	var div = $.first_child(fragment);
 	var div_1 = $.child(div);
 	var div_2 = $.sibling($.child(div_1), 4);
@@ -145,62 +145,68 @@ export default function TetherView($$anchor, $$props) {
 
 	var node_1 = $.sibling(div, 2);
 
-	{
-		var consequent_2 = ($$anchor) => {
-			var div_5 = root_5();
-			var div_6 = $.child(div_5);
-			var div_7 = $.sibling($.child(div_6), 2);
-			var node_2 = $.child(div_7);
+	Dialog(node_1, {
+		get open() {
+			return $.get(showEnroll);
+		},
+		title: 'Enroll Tether Workstation',
+		onclose: () => {
+			$.set(showEnroll, false);
+		},
+
+		children: ($$anchor, $$slotProps) => {
+			var fragment_1 = $.comment();
+			var node_2 = $.first_child(fragment_1);
 
 			{
 				var consequent_1 = ($$anchor) => {
-					var div_8 = root_3();
-					var pre = $.sibling($.child(div_8), 2);
+					var div_5 = root_3();
+					var pre = $.sibling($.child(div_5), 2);
 					var text_4 = $.child(pre, true);
 
 					$.reset(pre);
 
-					var div_9 = $.sibling(pre, 2);
-					var button_2 = $.child(div_9);
+					var div_6 = $.sibling(pre, 2);
+					var button_2 = $.child(div_6);
 
-					$.reset(div_9);
-					$.reset(div_8);
+					$.reset(div_6);
+					$.reset(div_5);
 					$.template_effect(() => $.set_text(text_4, $.get(enrollResult).enroll_command));
 
 					$.delegated('click', button_2, () => {
 						$.set(showEnroll, false);
 					});
 
-					$.append($$anchor, div_8);
+					$.append($$anchor, div_5);
 				};
 
 				var alternate = ($$anchor) => {
 					var form = root_4();
-					var div_10 = $.child(form);
-					var div_11 = $.child(div_10);
-					var input = $.sibling($.child(div_11));
+					var div_7 = $.child(form);
+					var div_8 = $.child(div_7);
+					var input = $.sibling($.child(div_8));
 
 					$.remove_input_defaults(input);
-					$.reset(div_11);
+					$.reset(div_8);
 
-					var div_12 = $.sibling(div_11, 2);
-					var input_1 = $.sibling($.child(div_12));
+					var div_9 = $.sibling(div_8, 2);
+					var input_1 = $.sibling($.child(div_9));
 
 					$.remove_input_defaults(input_1);
-					$.reset(div_12);
+					$.reset(div_9);
 
-					var div_13 = $.sibling(div_12, 2);
-					var input_2 = $.sibling($.child(div_13));
+					var div_10 = $.sibling(div_9, 2);
+					var input_2 = $.sibling($.child(div_10));
 
 					$.remove_input_defaults(input_2);
-					$.reset(div_13);
+					$.reset(div_10);
 
-					var div_14 = $.sibling(div_13, 2);
-					var button_3 = $.child(div_14);
+					var div_11 = $.sibling(div_10, 2);
+					var button_3 = $.child(div_11);
 
 					$.next(2);
-					$.reset(div_14);
-					$.reset(div_10);
+					$.reset(div_11);
+					$.reset(div_7);
 					$.reset(form);
 					$.event('submit', form, issueTicket);
 					$.bind_value(input, () => $.get(devName), ($$value) => $.set(devName, $$value));
@@ -219,16 +225,10 @@ export default function TetherView($$anchor, $$props) {
 				});
 			}
 
-			$.reset(div_7);
-			$.reset(div_6);
-			$.reset(div_5);
-			$.append($$anchor, div_5);
-		};
-
-		$.if(node_1, ($$render) => {
-			if ($.get(showEnroll)) $$render(consequent_2);
-		});
-	}
+			$.append($$anchor, fragment_1);
+		},
+		$$slots: { default: true }
+	});
 
 	$.delegated('click', button, () => {
 		$.set(enrollResult, null);

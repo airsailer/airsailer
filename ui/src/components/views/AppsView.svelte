@@ -1,5 +1,6 @@
 <script>
   import { store, api, notify, openConfirm, loadTab } from '../store.svelte';
+  import Dialog from '../ui/Dialog.svelte';
 
   let showCreate = $state(false);
   let pName = $state('');
@@ -100,48 +101,41 @@
   </div>
 </div>
 
-{#if showCreate}
-  <div class="as-modal-backdrop" role="dialog" aria-modal="true" aria-label="New Proxy">
-    <div class="card as-modal-card">
-      <div class="card-header"><div class="card-title">Create HA Proxy</div></div>
-      <div class="card-content">
-        <form onsubmit={createProxy}>
-          <div class="field-group">
-            <div class="field"><label class="label" for="px_n">Proxy Name</label><input class="input" id="px_n" bind:value={pName} placeholder="web-edge" required /></div>
-            <div class="section" style="--gap: 0.75rem">
-              <div class="col col-1-3">
-                <div class="field"><label class="label" for="px_k">Kind</label><select class="select" id="px_k" bind:value={pKind}><option value="http">HTTP(S)</option><option value="tcp">TCP</option></select></div>
-              </div>
-              <div class="col col-1-3">
-                <div class="field"><label class="label" for="px_v">Visibility</label><select class="select" id="px_v" bind:value={pVis}><option value="public">Public</option><option value="private">Private</option></select></div>
-              </div>
-              <div class="col col-1-3">
-                <div class="field"><label class="label" for="px_lp">Listen Port</label><input class="input" id="px_lp" type="number" min="1" max="65535" bind:value={pListenPort} required /></div>
-              </div>
-            </div>
-            {#if pKind === 'http'}
-              <div class="field"><label class="label" for="px_dom">Domains (comma-separated)</label><input class="input as-mono" id="px_dom" bind:value={pDomains} placeholder="app.example.com" required /></div>
-              <div class="field">
-                <label class="label" for="px_cert">TLS Certificate (optional)</label>
-                <select class="select" id="px_cert" bind:value={pCertId}>
-                  <option value="">None (HTTP)</option>
-                  {#each store.data.certificates as ct (ct.id)}
-                    <option value={ct.id}>{fmtCertLabel(ct)} ({ct.mode})</option>
-                  {/each}
-                </select>
-              </div>
-            {/if}
-            <div class="section" style="--gap: 0.75rem">
-              <div class="col col-1-2"><div class="field"><label class="label" for="px_bip">Backend IP</label><input class="input as-mono" id="px_bip" bind:value={pBackendIp} placeholder="10.100.1.2" required /></div></div>
-              <div class="col col-1-2"><div class="field"><label class="label" for="px_bp">Backend Port</label><input class="input" id="px_bp" type="number" min="1" max="65535" bind:value={pBackendPort} required /></div></div>
-            </div>
-            <div class="cluster" style="--cluster-gap: 0.5rem; justify-content: flex-end">
-              <button class="button button-outline" type="button" onclick={() => { showCreate = false; }}>Cancel</button>
-              <button class="button" type="submit">Create Proxy</button>
-            </div>
-          </div>
-        </form>
+<Dialog open={showCreate} title="Create HA Proxy" onclose={() => { showCreate = false; }}>
+  <form onsubmit={createProxy}>
+    <div class="field-group">
+      <div class="field"><label class="label" for="px_n">Proxy Name</label><input class="input" id="px_n" bind:value={pName} placeholder="web-edge" required /></div>
+      <div class="section" style="--gap: 0.75rem">
+        <div class="col col-1-3">
+          <div class="field"><label class="label" for="px_k">Kind</label><select class="select" id="px_k" bind:value={pKind}><option value="http">HTTP(S)</option><option value="tcp">TCP</option></select></div>
+        </div>
+        <div class="col col-1-3">
+          <div class="field"><label class="label" for="px_v">Visibility</label><select class="select" id="px_v" bind:value={pVis}><option value="public">Public</option><option value="private">Private</option></select></div>
+        </div>
+        <div class="col col-1-3">
+          <div class="field"><label class="label" for="px_lp">Listen Port</label><input class="input" id="px_lp" type="number" min="1" max="65535" bind:value={pListenPort} required /></div>
+        </div>
+      </div>
+      {#if pKind === 'http'}
+        <div class="field"><label class="label" for="px_dom">Domains (comma-separated)</label><input class="input as-mono" id="px_dom" bind:value={pDomains} placeholder="app.example.com" required /></div>
+        <div class="field">
+          <label class="label" for="px_cert">TLS Certificate (optional)</label>
+          <select class="select" id="px_cert" bind:value={pCertId}>
+            <option value="">None (HTTP)</option>
+            {#each store.data.certificates as ct (ct.id)}
+              <option value={ct.id}>{fmtCertLabel(ct)} ({ct.mode})</option>
+            {/each}
+          </select>
+        </div>
+      {/if}
+      <div class="section" style="--gap: 0.75rem">
+        <div class="col col-1-2"><div class="field"><label class="label" for="px_bip">Backend IP</label><input class="input as-mono" id="px_bip" bind:value={pBackendIp} placeholder="10.100.1.2" required /></div></div>
+        <div class="col col-1-2"><div class="field"><label class="label" for="px_bp">Backend Port</label><input class="input" id="px_bp" type="number" min="1" max="65535" bind:value={pBackendPort} required /></div></div>
+      </div>
+      <div class="dialog-footer">
+        <button class="button button-outline" type="button" onclick={() => { showCreate = false; }}>Cancel</button>
+        <button class="button" type="submit">Create Proxy</button>
       </div>
     </div>
-  </div>
-{/if}
+  </form>
+</Dialog>

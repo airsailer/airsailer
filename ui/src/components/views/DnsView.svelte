@@ -1,5 +1,7 @@
 <script>
+  import { goto } from 'alumna';
   import { store, api, notify, openConfirm, loadTab } from '../store.svelte';
+  import Dialog from '../ui/Dialog.svelte';
 
   let showZoneModal = $state(false);
   let showRecModal = $state(false);
@@ -24,13 +26,9 @@
 
   let activeZone = $derived(store.data.dns.find(z => z.id === store.data.activeZoneId) || null);
 
-  async function selectZone(id) {
+  function selectZone(id) {
     store.data.activeZoneId = id;
-    try {
-      store.data.dnsRecords = await api('GET', `/api/v1/dns/zones/${encodeURIComponent(id)}/records`);
-    } catch (err) {
-      notify(err.message, true);
-    }
+    goto('/dns/' + encodeURIComponent(id));
   }
 
   async function createZone(e) {
@@ -93,7 +91,7 @@
       showRecModal = false;
       rName = '@'; rValue = '';
       notify('DNS record added');
-      await selectZone(activeZone.id);
+      await loadTab('dns', true, activeZone.id);
     } catch (err) {
       notify(err.message, true);
     }
@@ -109,7 +107,7 @@
       showBindModal = false;
       bindText = '';
       notify(`Imported ${r.imported} DNS records from BIND zonefile`);
-      await selectZone(activeZone.id);
+      await loadTab('dns', true, activeZone.id);
     } catch (err) {
       notify(err.message, true);
     }
@@ -124,7 +122,7 @@
         try {
           await api('DELETE', `/api/v1/dns/zones/${encodeURIComponent(activeZone.id)}/records/${encodeURIComponent(rec.id)}`);
           notify('Record deleted');
-          await selectZone(activeZone.id);
+          await loadTab('dns', true, activeZone.id);
         } catch (err) {
           notify(err.message, true);
         }
@@ -209,78 +207,57 @@
   {/if}
 </div>
 
-{#if showZoneModal}
-  <div class="as-modal-backdrop" role="dialog" aria-modal="true" aria-label="Add DNS Zone">
-    <div class="card as-modal-card">
-      <div class="card-header"><div class="card-title">Add Domain</div></div>
-      <div class="card-content">
-        <form onsubmit={createZone}>
-          <div class="field-group">
-            <div class="field"><label class="label" for="zn_d">Domain Name</label><input class="input as-mono" id="zn_d" bind:value={zDomain} placeholder="example.com" required /></div>
-            <div class="cluster" style="--cluster-gap: 0.5rem; justify-content: flex-end">
-              <button class="button button-outline" type="button" onclick={() => { showZoneModal = false; }}>Cancel</button>
-              <button class="button" type="submit">Create Zone</button>
-            </div>
-          </div>
-        </form>
+<Dialog open={showZoneModal} title="Add Domain" onclose={() => { showZoneModal = false; }}>
+  <form onsubmit={createZone}>
+    <div class="field-group">
+      <div class="field"><label class="label" for="zn_d">Domain Name</label><input class="input as-mono" id="zn_d" bind:value={zDomain} placeholder="example.com" required /></div>
+      <div class="dialog-footer">
+        <button class="button button-outline" type="button" onclick={() => { showZoneModal = false; }}>Cancel</button>
+        <button class="button" type="submit">Create Zone</button>
       </div>
     </div>
-  </div>
-{/if}
+  </form>
+</Dialog>
 
-{#if showRecModal}
-  <div class="as-modal-backdrop" role="dialog" aria-modal="true" aria-label="Add DNS Record">
-    <div class="card as-modal-card">
-      <div class="card-header"><div class="card-title">Add DNS Record — {activeZone?.domain}</div></div>
-      <div class="card-content">
-        <form onsubmit={createRecord}>
-          <div class="field-group">
-            <div class="section" style="--gap: 0.75rem">
-              <div class="col col-1-2"><div class="field"><label class="label" for="dr_n">Name</label><input class="input as-mono" id="dr_n" bind:value={rName} required /></div></div>
-              <div class="col col-1-2">
-                <div class="field">
-                  <label class="label" for="dr_t">Type</label>
-                  <select class="select" id="dr_t" bind:value={rType}>
-                    <option value="A">A</option><option value="AAAA">AAAA</option><option value="CNAME">CNAME</option>
-                    <option value="TXT">TXT</option><option value="MX">MX</option><option value="SRV">SRV</option><option value="CAA">CAA</option>
-                  </select>
-                </div>
-              </div>
-            </div>
-            <div class="field"><label class="label" for="dr_v">Value</label><input class="input as-mono" id="dr_v" bind:value={rValue} placeholder="147.135.39.208" required /></div>
-            <div class="section" style="--gap: 0.75rem">
-              <div class="col col-1-2"><div class="field"><label class="label" for="dr_ttl">TTL</label><input class="input" id="dr_ttl" type="number" min="60" bind:value={rTtl} /></div></div>
-              <div class="col col-1-2"><div class="field"><label class="label" for="dr_pr">Priority (MX/SRV)</label><input class="input" id="dr_pr" type="number" min="0" bind:value={rPrio} /></div></div>
-            </div>
-            <div class="cluster" style="--cluster-gap: 0.5rem; justify-content: flex-end">
-              <button class="button button-outline" type="button" onclick={() => { showRecModal = false; }}>Cancel</button>
-              <button class="button" type="submit">Add Record</button>
-            </div>
+<Dialog open={showRecModal} title={`Add DNS Record — ${activeZone?.domain || ''}`} onclose={() => { showRecModal = false; }}>
+  <form onsubmit={createRecord}>
+    <div class="field-group">
+      <div class="section" style="--gap: 0.75rem">
+        <div class="col col-1-2"><div class="field"><label class="label" for="dr_n">Name</label><input class="input as-mono" id="dr_n" bind:value={rName} required /></div></div>
+        <div class="col col-1-2">
+          <div class="field">
+            <label class="label" for="dr_t">Type</label>
+            <select class="select" id="dr_t" bind:value={rType}>
+              <option value="A">A</option><option value="AAAA">AAAA</option><option value="CNAME">CNAME</option>
+              <option value="TXT">TXT</option><option value="MX">MX</option><option value="SRV">SRV</option><option value="CAA">CAA</option>
+            </select>
           </div>
-        </form>
+        </div>
+      </div>
+      <div class="field"><label class="label" for="dr_v">Value</label><input class="input as-mono" id="dr_v" bind:value={rValue} placeholder="147.135.39.208" required /></div>
+      <div class="section" style="--gap: 0.75rem">
+        <div class="col col-1-2"><div class="field"><label class="label" for="dr_ttl">TTL</label><input class="input" id="dr_ttl" type="number" min="60" bind:value={rTtl} /></div></div>
+        <div class="col col-1-2"><div class="field"><label class="label" for="dr_pr">Priority (MX/SRV)</label><input class="input" id="dr_pr" type="number" min="0" bind:value={rPrio} /></div></div>
+      </div>
+      <div class="dialog-footer">
+        <button class="button button-outline" type="button" onclick={() => { showRecModal = false; }}>Cancel</button>
+        <button class="button" type="submit">Add Record</button>
       </div>
     </div>
-  </div>
-{/if}
+  </form>
+</Dialog>
 
-{#if showBindModal}
-  <div class="as-modal-backdrop" role="dialog" aria-modal="true" aria-label="Import BIND Zonefile">
-    <div class="card as-modal-card">
-      <div class="card-header"><div class="card-title">Import BIND Zonefile — {activeZone?.domain}</div></div>
-      <div class="card-content">
-        <form onsubmit={importBind}>
-          <div class="field-group">
-            <div class="field">
-              <label class="label" for="bind_txt">BIND Text Zonefile</label>
-              <textarea class="textarea as-mono" id="bind_txt" rows="8" bind:value={bindText} placeholder="$TTL 300&#10;@ IN A 203.0.113.10" required></textarea>
-            </div>
-            <div class="cluster" style="--cluster-gap: 0.5rem; justify-content: flex-end">
-              <button class="button button-outline" type="button" onclick={() => { showBindModal = false; }}>Cancel</button>
-              <button class="button" type="submit">Import Records</button>
-            </div>
-          </div>
-        </form>
+<Dialog open={showBindModal} title={`Import BIND Zonefile — ${activeZone?.domain || ''}`} onclose={() => { showBindModal = false; }}>
+  <form onsubmit={importBind}>
+    <div class="field-group">
+      <div class="field">
+        <label class="label" for="bind_txt">BIND Text Zonefile</label>
+        <textarea class="textarea as-mono" id="bind_txt" rows="8" bind:value={bindText} placeholder="$TTL 300&#10;@ IN A 203.0.113.10" required></textarea>
+      </div>
+      <div class="dialog-footer">
+        <button class="button button-outline" type="button" onclick={() => { showBindModal = false; }}>Cancel</button>
+        <button class="button" type="submit">Import Records</button>
       </div>
     </div>
-  </div>
-{/if}
+  </form>
+</Dialog>

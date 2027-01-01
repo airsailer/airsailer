@@ -1,7 +1,11 @@
 <script>
+  import { goto } from 'alumna';
   import { store, api, notify, loadTab, isStaff } from '../store.svelte';
+  import Dialog from '../ui/Dialog.svelte';
 
   let showNew = $state(false);
+  let showTransfer = $state(false);
+  let transferUid = $state('');
   let subj = $state('');
   let firstMsg = $state('');
   let replyBody = $state('');
@@ -20,11 +24,7 @@
 
   async function selectTicket(id) {
     store.data.activeTicketId = id;
-    try {
-      store.data.supportMessages = await api('GET', `/api/v1/support/tickets/${encodeURIComponent(id)}/messages`);
-    } catch (err) {
-      notify(err.message, true);
-    }
+    goto('/support/' + encodeURIComponent(id));
   }
 
   async function createTicket(e) {
@@ -52,7 +52,7 @@
         message: replyBody.trim()
       });
       replyBody = '';
-      await selectTicket(activeTicket.id);
+      await loadTab('support', true, activeTicket.id);
     } catch (err) {
       notify(err.message, true);
     }
@@ -60,16 +60,32 @@
 
   async function ticketAction(action) {
     if (!activeTicket) return;
-    let payload = { action };
     if (action === 'transfer') {
-      const toUid = window.prompt('Target Staff User ID to transfer ticket to:');
-      if (!toUid) return;
-      payload.to_user_id = toUid.trim();
+      transferUid = '';
+      showTransfer = true;
+      return;
     }
     try {
-      await api('POST', `/api/v1/support/tickets/${encodeURIComponent(activeTicket.id)}/action`, payload);
+      await api('POST', `/api/v1/support/tickets/${encodeURIComponent(activeTicket.id)}/action`, { action });
       notify(`Ticket ${action} completed`);
-      await loadTab('support');
+      await loadTab('support', true, activeTicket.id);
+    } catch (err) {
+      notify(err.message, true);
+    }
+  }
+
+  async function submitTransfer(e) {
+    e.preventDefault();
+    if (!activeTicket || !transferUid.trim()) return;
+    try {
+      await api('POST', `/api/v1/support/tickets/${encodeURIComponent(activeTicket.id)}/action`, {
+        action: 'transfer',
+        to_user_id: transferUid.trim()
+      });
+      showTransfer = false;
+      transferUid = '';
+      notify('Ticket transferred');
+      await loadTab('support', true, activeTicket.id);
     } catch (err) {
       notify(err.message, true);
     }
@@ -161,22 +177,27 @@
   </div>
 </div>
 
-{#if showNew}
-  <div class="as-modal-backdrop" role="dialog" aria-modal="true" aria-label="New Support Ticket">
-    <div class="card as-modal-card">
-      <div class="card-header"><div class="card-title">Open Support Ticket</div></div>
-      <div class="card-content">
-        <form onsubmit={createTicket}>
-          <div class="field-group">
-            <div class="field"><label class="label" for="st_sub">Subject</label><input class="input" id="st_sub" bind:value={subj} required /></div>
-            <div class="field"><label class="label" for="st_msg">Message</label><textarea class="textarea" id="st_msg" rows="4" bind:value={firstMsg} required></textarea></div>
-            <div class="cluster" style="--cluster-gap: 0.5rem; justify-content: flex-end">
-              <button class="button button-outline" type="button" onclick={() => { showNew = false; }}>Cancel</button>
-              <button class="button" type="submit">Submit Ticket</button>
-            </div>
-          </div>
-        </form>
+<Dialog open={showNew} title="Open Support Ticket" onclose={() => { showNew = false; }}>
+  <form onsubmit={createTicket}>
+    <div class="field-group">
+      <div class="field"><label class="label" for="st_sub">Subject</label><input class="input" id="st_sub" bind:value={subj} required /></div>
+      <div class="field"><label class="label" for="st_msg">Message</label><textarea class="textarea" id="st_msg" rows="4" bind:value={firstMsg} required></textarea></div>
+      <div class="dialog-footer">
+        <button class="button button-outline" type="button" onclick={() => { showNew = false; }}>Cancel</button>
+        <button class="button" type="submit">Submit Ticket</button>
       </div>
     </div>
-  </div>
-{/if}
+  </form>
+</Dialog>
+
+<Dialog open={showTransfer} title="Transfer Support Ticket" description="Enter the target staff user ID to transfer this ticket." maxWidth="28rem" onclose={() => { showTransfer = false; }}>
+  <form onsubmit={submitTransfer}>
+    <div class="field-group">
+      <div class="field"><label class="label" for="st_to">Staff User ID</label><input class="input as-mono" id="st_to" bind:value={transferUid} required /></div>
+      <div class="dialog-footer">
+        <button class="button button-outline" type="button" onclick={() => { showTransfer = false; }}>Cancel</button>
+        <button class="button" type="submit">Transfer</button>
+      </div>
+    </div>
+  </form>
+</Dialog>

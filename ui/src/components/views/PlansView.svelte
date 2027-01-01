@@ -1,5 +1,6 @@
 <script>
   import { store, api, notify, openConfirm, loadTab, fmtRam, fmtUsd } from '../store.svelte';
+  import Dialog from '../ui/Dialog.svelte';
 
   let showCreate = $state(false);
   let editingId = $state('');
@@ -238,15 +239,13 @@
   </div>
 </div>
 
-{#if showCreate}
-  <div class="as-modal-backdrop" role="dialog" aria-modal="true" aria-label={editingId ? 'Edit Server Plan' : 'New Server Plan'}>
-    <div class="card as-modal-card">
-      <div class="card-header">
-        <div class="card-title">{editingId ? 'Edit Server Plan' : 'New Server Plan'}</div>
-        <div class="card-description">Set price to 0.00 if pricing is optional for this plan.</div>
-      </div>
-      <div class="card-content">
-        <form onsubmit={savePlan}>
+<Dialog
+  open={showCreate}
+  title={editingId ? 'Edit Server Plan' : 'New Server Plan'}
+  description="Set price to 0.00 if pricing is optional for this plan."
+  onclose={() => { showCreate = false; }}
+>
+  <form onsubmit={savePlan}>
           <div class="field-group">
             <div class="field">
               <label class="label" for="pl_name">Plan Name</label>
@@ -307,13 +306,10 @@
                 </label>
               </div>
             </div>
-            <div class="cluster" style="--cluster-gap: 0.5rem; justify-content: flex-end">
+            <div class="dialog-footer">
               <button class="button button-outline" type="button" onclick={() => { showCreate = false; }}>Cancel</button>
               <button class="button" type="submit">{editingId ? 'Save Changes' : 'Create Plan'}</button>
             </div>
           </div>
         </form>
-      </div>
-    </div>
-  </div>
-{/if}
+</Dialog>

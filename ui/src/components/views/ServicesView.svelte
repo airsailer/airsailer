@@ -1,6 +1,7 @@
 <script>
   import { route } from 'alumna';
   import { store, api, notify, openConfirm, loadTab } from '../store.svelte';
+  import Dialog from '../ui/Dialog.svelte';
 
   let kind = $derived(route.path === '/cache' ? 'cache' : route.path === '/storage' ? 'storage' : 'databases');
 
@@ -131,97 +132,87 @@
   </div>
 </div>
 
-{#if showCreate}
-  <div class="as-modal-backdrop" role="dialog" aria-modal="true" aria-label={`Deploy ${title}`}>
-    <div class="card as-modal-card">
-      <div class="card-header"><div class="card-title">Deploy {title}</div></div>
-      <div class="card-content">
-        <form onsubmit={createService}>
-          <div class="field-group">
-            <div class="field"><label class="label" for="sv_n">Service Name</label><input class="input" id="sv_n" bind:value={sName} placeholder="main-db" required /></div>
+<Dialog open={showCreate} title={`Deploy ${title}`} onclose={() => { showCreate = false; }}>
+  <form onsubmit={createService}>
+    <div class="field-group">
+      <div class="field"><label class="label" for="sv_n">Service Name</label><input class="input" id="sv_n" bind:value={sName} placeholder="main-db" required /></div>
+      <div class="field">
+        <label class="label" for="sv_r">Recipe</label>
+        <select class="select" id="sv_r" bind:value={sRecipe}>
+          {#each matchingRecipes as r (r.id)}
+            <option value={r.id}>{r.name || r.id}</option>
+          {/each}
+        </select>
+      </div>
+      <div class="section" style="--gap: 0.75rem">
+        <div class="col col-1-2">
+          <div class="field">
+            <label class="label" for="sv_t">Topology</label>
+            <select class="select" id="sv_t" bind:value={sTopo}>
+              <option value="single">Single Node</option>
+              {#if (selectedRecipe?.topologies || []).includes('cluster')}
+                <option value="cluster">Cluster (HA)</option>
+              {/if}
+            </select>
+          </div>
+        </div>
+        {#if sTopo === 'cluster'}
+          <div class="col col-1-2">
             <div class="field">
-              <label class="label" for="sv_r">Recipe</label>
-              <select class="select" id="sv_r" bind:value={sRecipe}>
-                {#each matchingRecipes as r (r.id)}
-                  <option value={r.id}>{r.name || r.id}</option>
+              <label class="label" for="sv_c">Cluster Nodes</label>
+              <select class="select" id="sv_c" bind:value={sNodes}>
+                {#each nodeCountOptions() as n}
+                  <option value={n}>{n} Nodes</option>
                 {/each}
               </select>
             </div>
-            <div class="section" style="--gap: 0.75rem">
-              <div class="col col-1-2">
-                <div class="field">
-                  <label class="label" for="sv_t">Topology</label>
-                  <select class="select" id="sv_t" bind:value={sTopo}>
-                    <option value="single">Single Node</option>
-                    {#if (selectedRecipe?.topologies || []).includes('cluster')}
-                      <option value="cluster">Cluster (HA)</option>
-                    {/if}
-                  </select>
-                </div>
-              </div>
-              {#if sTopo === 'cluster'}
-                <div class="col col-1-2">
-                  <div class="field">
-                    <label class="label" for="sv_c">Cluster Nodes</label>
-                    <select class="select" id="sv_c" bind:value={sNodes}>
-                      {#each nodeCountOptions() as n}
-                        <option value={n}>{n} Nodes</option>
-                      {/each}
-                    </select>
-                  </div>
-                </div>
-              {/if}
-            </div>
-            <div class="cluster" style="--cluster-gap: 0.5rem; justify-content: flex-end">
-              <button class="button button-outline" type="button" onclick={() => { showCreate = false; }} disabled={deploying}>Cancel</button>
-              <button class="button" type="submit" disabled={deploying}>{deploying ? 'Provisioning…' : 'Deploy Service'}</button>
-            </div>
           </div>
-        </form>
+        {/if}
+      </div>
+      <div class="dialog-footer">
+        <button class="button button-outline" type="button" onclick={() => { showCreate = false; }} disabled={deploying}>Cancel</button>
+        <button class="button" type="submit" disabled={deploying}>{deploying ? 'Provisioning…' : 'Deploy Service'}</button>
       </div>
     </div>
-  </div>
-{/if}
+  </form>
+</Dialog>
 
-{#if detailSvc}
-  {@const cfg = parseSvcCfg(detailSvc)}
-  <div class="as-modal-backdrop" role="dialog" aria-modal="true" aria-label={`Connection Details — ${detailSvc.name}`}>
-    <div class="card as-modal-card">
-      <div class="card-header">
-        <div class="card-title">{detailSvc.name} ({detailSvc.recipe} · {detailSvc.topology})</div>
-        <div class="card-description">Live private cluster connection details</div>
-      </div>
-      <div class="card-content">
-        <div class="stack" style="--stack-gap: 0.75rem">
-          {#if cfg.connection_summary}
-            <div class="stack" style="--stack-gap: 0.25rem">
-              <span class="as-muted" style="font-size: var(--text-xs)">Connection String</span>
-              <pre class="as-pre">{cfg.connection_summary}</pre>
-              <div><button class="button button-outline button-sm" type="button" onclick={() => copyConn(cfg.connection_summary)}>Copy Connection String</button></div>
-            </div>
-          {/if}
-          {#if (cfg.endpoints || []).length > 0}
-            <div class="table-wrap">
-              <table class="table">
-                <thead><tr><th>Container</th><th>Role</th><th>Node</th><th>IP:Port</th></tr></thead>
-                <tbody>
-                  {#each cfg.endpoints as ep}
-                    <tr>
-                      <td class="as-mono">{ep.name}</td>
-                      <td><span class="badge badge-outline">{ep.role}</span></td>
-                      <td>{ep.node}</td>
-                      <td class="as-mono">{ep.ip}:{ep.port}</td>
-                    </tr>
-                  {/each}
-                </tbody>
-              </table>
-            </div>
-          {/if}
-          <div class="cluster" style="justify-content: flex-end">
-            <button class="button" type="button" onclick={() => { detailSvc = null; }}>Close</button>
-          </div>
+<Dialog
+  open={Boolean(detailSvc)}
+  title={detailSvc ? `${detailSvc.name} (${detailSvc.recipe} · ${detailSvc.topology})` : ''}
+  description="Live private cluster connection details"
+  onclose={() => { detailSvc = null; }}
+>
+  {#if detailSvc}
+    {@const cfg = parseSvcCfg(detailSvc)}
+    <div class="stack" style="--stack-gap: 0.75rem">
+      {#if cfg.connection_summary}
+        <div class="stack" style="--stack-gap: 0.25rem">
+          <span class="as-muted" style="font-size: var(--text-xs)">Connection String</span>
+          <pre class="as-pre">{cfg.connection_summary}</pre>
+          <div><button class="button button-outline button-sm" type="button" onclick={() => copyConn(cfg.connection_summary)}>Copy Connection String</button></div>
         </div>
+      {/if}
+      {#if (cfg.endpoints || []).length > 0}
+        <div class="table-wrap">
+          <table class="table">
+            <thead><tr><th>Container</th><th>Role</th><th>Node</th><th>IP:Port</th></tr></thead>
+            <tbody>
+              {#each cfg.endpoints as ep}
+                <tr>
+                  <td class="as-mono">{ep.name}</td>
+                  <td><span class="badge badge-outline">{ep.role}</span></td>
+                  <td>{ep.node}</td>
+                  <td class="as-mono">{ep.ip}:{ep.port}</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      {/if}
+      <div class="dialog-footer">
+        <button class="button" type="button" onclick={() => { detailSvc = null; }}>Close</button>
       </div>
     </div>
-  </div>
-{/if}
+  {/if}
+</Dialog>

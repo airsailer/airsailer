@@ -1,5 +1,7 @@
 <script>
+  import { goto } from 'alumna';
   import { store, api, notify, openConfirm, loadTab } from '../store.svelte';
+  import Dialog from '../ui/Dialog.svelte';
 
   let showCreate = $state(false);
   let orgName = $state('');
@@ -8,13 +10,9 @@
 
   let activeOrg = $derived(store.orgs.find(o => o.id === store.data.activeOrgId) || null);
 
-  async function selectOrg(id) {
+  function selectOrg(id) {
     store.data.activeOrgId = id;
-    try {
-      store.data.orgMembers = await api('GET', `/api/v1/orgs/${encodeURIComponent(id)}/members`);
-    } catch (err) {
-      notify(err.message, true);
-    }
+    goto('/orgs/' + encodeURIComponent(id));
   }
 
   async function createOrg(e) {
@@ -41,7 +39,7 @@
       });
       invEmail = '';
       notify('Organization member added');
-      await selectOrg(activeOrg.id);
+      await loadTab('orgs', true, activeOrg.id);
     } catch (err) {
       notify(err.message, true);
     }
@@ -56,7 +54,7 @@
         try {
           await api('DELETE', `/api/v1/orgs/${encodeURIComponent(activeOrg.id)}/members/${encodeURIComponent(m.user_id)}`);
           notify('Member removed');
-          await selectOrg(activeOrg.id);
+          await loadTab('orgs', true, activeOrg.id);
         } catch (err) {
           notify(err.message, true);
         }
@@ -135,21 +133,14 @@
   </div>
 </div>
 
-{#if showCreate}
-  <div class="as-modal-backdrop" role="dialog" aria-modal="true" aria-label="New Organization">
-    <div class="card as-modal-card">
-      <div class="card-header"><div class="card-title">Create Organization</div></div>
-      <div class="card-content">
-        <form onsubmit={createOrg}>
-          <div class="field-group">
-            <div class="field"><label class="label" for="og_n">Organization Name</label><input class="input" id="og_n" bind:value={orgName} placeholder="Acme Cloud" required /></div>
-            <div class="cluster" style="--cluster-gap: 0.5rem; justify-content: flex-end">
-              <button class="button button-outline" type="button" onclick={() => { showCreate = false; }}>Cancel</button>
-              <button class="button" type="submit">Create</button>
-            </div>
-          </div>
-        </form>
+<Dialog open={showCreate} title="Create Organization" onclose={() => { showCreate = false; }}>
+  <form onsubmit={createOrg}>
+    <div class="field-group">
+      <div class="field"><label class="label" for="og_n">Organization Name</label><input class="input" id="og_n" bind:value={orgName} placeholder="Acme Cloud" required /></div>
+      <div class="dialog-footer">
+        <button class="button button-outline" type="button" onclick={() => { showCreate = false; }}>Cancel</button>
+        <button class="button" type="submit">Create</button>
       </div>
     </div>
-  </div>
-{/if}
+  </form>
+</Dialog>

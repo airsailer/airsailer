@@ -36,7 +36,7 @@ export default function Login($$anchor, $$props) {
 			}
 
 			setTotpPending(false);
-			await boot();
+			await boot(true);
 
 			const role = store.me?.role || '';
 

@@ -1,5 +1,7 @@
 import * as $ from 'svelte/internal/client';
+import { goto } from "/_alumna/runtime.js";
 import { store, api, notify, loadTab, isStaff } from "/components/store.js";
+import Dialog from "/components/ui/Dialog.js";
 
 var root = $.from_html(`<button type="button"> </button>`);
 var root_1 = $.from_html(`<div class="cluster" style="--cluster-gap: 0.375rem; margin-bottom: 0.75rem; flex-wrap: wrap"></div>`);
@@ -10,13 +12,16 @@ var root_5 = $.from_html(`<div style="padding: 0.625rem; border-radius: var(--ra
 var root_6 = $.from_html(`<form><div class="field-group"><div class="field"><label class="label" for="sp_rep">Reply</label> <textarea class="textarea" id="sp_rep" rows="3" required=""></textarea></div> <div><button class="button button-sm" type="submit">Send Reply</button></div></div></form>`);
 var root_7 = $.from_html(`<div class="card"><div class="card-header"><div class="card-title"> </div> <div class="card-description"> </div> <!></div> <div class="card-content"><div class="stack" style="--stack-gap: 0.5rem; margin-bottom: 1rem"></div> <!></div></div>`);
 var root_8 = $.from_html(`<div class="card"><div class="card-content as-muted">Select a support ticket to view messages.</div></div>`);
-var root_9 = $.from_html(`<div class="as-modal-backdrop" role="dialog" aria-modal="true" aria-label="New Support Ticket"><div class="card as-modal-card"><div class="card-header"><div class="card-title">Open Support Ticket</div></div> <div class="card-content"><form><div class="field-group"><div class="field"><label class="label" for="st_sub">Subject</label><input class="input" id="st_sub" required=""/></div> <div class="field"><label class="label" for="st_msg">Message</label><textarea class="textarea" id="st_msg" rows="4" required=""></textarea></div> <div class="cluster" style="--cluster-gap: 0.5rem; justify-content: flex-end"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit">Submit Ticket</button></div></div></form></div></div></div>`);
-var root_10 = $.from_html(`<div class="section" style="--gap: 1rem"><div class="col col-1-2"><div class="card"><div class="card-header"><div class="card-title">Support Tickets</div> <div class="card-action"><button class="button button-sm" type="button">+ New Ticket</button></div></div> <div class="card-content"><!> <div class="stack" style="--stack-gap: 0.5rem"></div></div></div></div> <div class="col col-1-2"><!></div></div> <!>`, 1);
+var root_9 = $.from_html(`<form><div class="field-group"><div class="field"><label class="label" for="st_sub">Subject</label><input class="input" id="st_sub" required=""/></div> <div class="field"><label class="label" for="st_msg">Message</label><textarea class="textarea" id="st_msg" rows="4" required=""></textarea></div> <div class="dialog-footer"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit">Submit Ticket</button></div></div></form>`);
+var root_10 = $.from_html(`<form><div class="field-group"><div class="field"><label class="label" for="st_to">Staff User ID</label><input class="input as-mono" id="st_to" required=""/></div> <div class="dialog-footer"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit">Transfer</button></div></div></form>`);
+var root_11 = $.from_html(`<div class="section" style="--gap: 1rem"><div class="col col-1-2"><div class="card"><div class="card-header"><div class="card-title">Support Tickets</div> <div class="card-action"><button class="button button-sm" type="button">+ New Ticket</button></div></div> <div class="card-content"><!> <div class="stack" style="--stack-gap: 0.5rem"></div></div></div></div> <div class="col col-1-2"><!></div></div> <!> <!>`, 1);
 
 export default function SupportView($$anchor, $$props) {
 	$.push($$props, true);
 
 	let showNew = $.state(false);
+	let showTransfer = $.state(false);
+	let transferUid = $.state('');
 	let subj = $.state('');
 	let firstMsg = $.state('');
 	let replyBody = $.state('');
@@ -33,12 +38,7 @@ export default function SupportView($$anchor, $$props) {
 
 	async function selectTicket(id) {
 		store.data.activeTicketId = id;
-
-		try {
-			store.data.supportMessages = await api('GET', `/api/v1/support/tickets/${encodeURIComponent(id)}/messages`);
-		} catch(err) {
-			notify(err.message, true);
-		}
+		goto('/support/' + encodeURIComponent(id));
 	}
 
 	async function createTicket(e) {
@@ -66,7 +66,7 @@ export default function SupportView($$anchor, $$props) {
 		try {
 			await api('POST', `/api/v1/support/tickets/${encodeURIComponent($.get(activeTicket).id)}/messages`, { message: $.get(replyBody).trim() });
 			$.set(replyBody, '');
-			await selectTicket($.get(activeTicket).id);
+			await loadTab('support', true, $.get(activeTicket).id);
 		} catch(err) {
 			notify(err.message, true);
 		}
@@ -75,26 +75,39 @@ export default function SupportView($$anchor, $$props) {
 	async function ticketAction(action) {
 		if (!$.get(activeTicket)) return;
 
-		let payload = { action };
-
 		if (action === 'transfer') {
-			const toUid = window.prompt('Target Staff User ID to transfer ticket to:');
+			$.set(transferUid, '');
+			$.set(showTransfer, true);
 
-			if (!toUid) return;
-
-			payload.to_user_id = toUid.trim();
+			return;
 		}
 
 		try {
-			await api('POST', `/api/v1/support/tickets/${encodeURIComponent($.get(activeTicket).id)}/action`, payload);
+			await api('POST', `/api/v1/support/tickets/${encodeURIComponent($.get(activeTicket).id)}/action`, { action });
 			notify(`Ticket ${action} completed`);
-			await loadTab('support');
+			await loadTab('support', true, $.get(activeTicket).id);
 		} catch(err) {
 			notify(err.message, true);
 		}
 	}
 
-	var fragment = root_10();
+	async function submitTransfer(e) {
+		e.preventDefault();
+
+		if (!$.get(activeTicket) || !$.get(transferUid).trim()) return;
+
+		try {
+			await api('POST', `/api/v1/support/tickets/${encodeURIComponent($.get(activeTicket).id)}/action`, { action: 'transfer', to_user_id: $.get(transferUid).trim() });
+			$.set(showTransfer, false);
+			$.set(transferUid, '');
+			notify('Ticket transferred');
+			await loadTab('support', true, $.get(activeTicket).id);
+		} catch(err) {
+			notify(err.message, true);
+		}
+	}
+
+	var fragment = root_11();
 	var div = $.first_child(fragment);
 	var div_1 = $.child(div);
 	var div_2 = $.child(div_1);
@@ -329,35 +342,37 @@ export default function SupportView($$anchor, $$props) {
 
 	var node_4 = $.sibling(div, 2);
 
-	{
-		var consequent_4 = ($$anchor) => {
-			var div_25 = root_9();
+	Dialog(node_4, {
+		get open() {
+			return $.get(showNew);
+		},
+		title: 'Open Support Ticket',
+		onclose: () => {
+			$.set(showNew, false);
+		},
+
+		children: ($$anchor, $$slotProps) => {
+			var form_1 = root_9();
+			var div_25 = $.child(form_1);
 			var div_26 = $.child(div_25);
-			var div_27 = $.sibling($.child(div_26), 2);
-			var form_1 = $.child(div_27);
-			var div_28 = $.child(form_1);
-			var div_29 = $.child(div_28);
-			var input = $.sibling($.child(div_29));
+			var input = $.sibling($.child(div_26));
 
 			$.remove_input_defaults(input);
-			$.reset(div_29);
+			$.reset(div_26);
 
-			var div_30 = $.sibling(div_29, 2);
-			var textarea_1 = $.sibling($.child(div_30));
+			var div_27 = $.sibling(div_26, 2);
+			var textarea_1 = $.sibling($.child(div_27));
 
 			$.remove_textarea_child(textarea_1);
-			$.reset(div_30);
+			$.reset(div_27);
 
-			var div_31 = $.sibling(div_30, 2);
-			var button_6 = $.child(div_31);
+			var div_28 = $.sibling(div_27, 2);
+			var button_6 = $.child(div_28);
 
 			$.next(2);
-			$.reset(div_31);
 			$.reset(div_28);
-			$.reset(form_1);
-			$.reset(div_27);
-			$.reset(div_26);
 			$.reset(div_25);
+			$.reset(form_1);
 			$.event('submit', form_1, createTicket);
 			$.bind_value(input, () => $.get(subj), ($$value) => $.set(subj, $$value));
 			$.bind_value(textarea_1, () => $.get(firstMsg), ($$value) => $.set(firstMsg, $$value));
@@ -366,13 +381,51 @@ export default function SupportView($$anchor, $$props) {
 				$.set(showNew, false);
 			});
 
-			$.append($$anchor, div_25);
-		};
+			$.append($$anchor, form_1);
+		},
+		$$slots: { default: true }
+	});
 
-		$.if(node_4, ($$render) => {
-			if ($.get(showNew)) $$render(consequent_4);
-		});
-	}
+	var node_5 = $.sibling(node_4, 2);
+
+	Dialog(node_5, {
+		get open() {
+			return $.get(showTransfer);
+		},
+		title: 'Transfer Support Ticket',
+		description: 'Enter the target staff user ID to transfer this ticket.',
+		maxWidth: '28rem',
+		onclose: () => {
+			$.set(showTransfer, false);
+		},
+
+		children: ($$anchor, $$slotProps) => {
+			var form_2 = root_10();
+			var div_29 = $.child(form_2);
+			var div_30 = $.child(div_29);
+			var input_1 = $.sibling($.child(div_30));
+
+			$.remove_input_defaults(input_1);
+			$.reset(div_30);
+
+			var div_31 = $.sibling(div_30, 2);
+			var button_7 = $.child(div_31);
+
+			$.next(2);
+			$.reset(div_31);
+			$.reset(div_29);
+			$.reset(form_2);
+			$.event('submit', form_2, submitTransfer);
+			$.bind_value(input_1, () => $.get(transferUid), ($$value) => $.set(transferUid, $$value));
+
+			$.delegated('click', button_7, () => {
+				$.set(showTransfer, false);
+			});
+
+			$.append($$anchor, form_2);
+		},
+		$$slots: { default: true }
+	});
 
 	$.delegated('click', button, () => {
 		$.set(showNew, true);

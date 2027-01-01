@@ -43,25 +43,6 @@
   padding: 0.25rem 0;
 }
 
-.as-modal-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 60;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 1rem;
-  background: oklch(0 0 0 / 55%);
-  backdrop-filter: blur(2px);
-}
-
-.as-modal-card {
-  width: 100%;
-  max-width: 34rem;
-  max-height: 90vh;
-  overflow-y: auto;
-}
-
 .as-code-block {
   display: block;
   padding: 0.625rem 0.75rem;

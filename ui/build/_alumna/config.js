@@ -24,13 +24,26 @@ export default {
 			},
 			"redirect": null,
 			"layout": null,
-			"middleware": []
+			"middleware": [],
+			"ssg": false
 		},
 		"/": {
 			"areas": {},
 			"redirect": "/servers",
 			"layout": null,
 			"middleware": []
+		},
+		"/nodes": {
+			"areas": {
+				"sidebar": "Sidebar",
+				"content": "views/NodesView"
+			},
+			"redirect": null,
+			"layout": "dash",
+			"middleware": [
+				"auth",
+				"admin"
+			]
 		},
 		"/*": {
 			"areas": {},
@@ -50,6 +63,17 @@ export default {
 			]
 		},
 		"/dns": {
+			"areas": {
+				"sidebar": "Sidebar",
+				"content": "views/DnsView"
+			},
+			"redirect": null,
+			"layout": "dash",
+			"middleware": [
+				"auth"
+			]
+		},
+		"/dns/:id": {
 			"areas": {
 				"sidebar": "Sidebar",
 				"content": "views/DnsView"
@@ -126,7 +150,29 @@ export default {
 				"auth"
 			]
 		},
+		"/support/:id": {
+			"areas": {
+				"sidebar": "Sidebar",
+				"content": "views/SupportView"
+			},
+			"redirect": null,
+			"layout": "dash",
+			"middleware": [
+				"auth"
+			]
+		},
 		"/orgs": {
+			"areas": {
+				"sidebar": "Sidebar",
+				"content": "views/OrgsView"
+			},
+			"redirect": null,
+			"layout": "dash",
+			"middleware": [
+				"auth"
+			]
+		},
+		"/orgs/:id": {
 			"areas": {
 				"sidebar": "Sidebar",
 				"content": "views/OrgsView"
@@ -146,18 +192,6 @@ export default {
 			"layout": "dash",
 			"middleware": [
 				"auth"
-			]
-		},
-		"/nodes": {
-			"areas": {
-				"sidebar": "Sidebar",
-				"content": "views/NodesView"
-			},
-			"redirect": null,
-			"layout": "dash",
-			"middleware": [
-				"auth",
-				"admin"
 			]
 		},
 		"/admin/templates": {
@@ -265,10 +299,19 @@ export default {
 			"Totp"
 		],
 		"/": [],
+		"/nodes": [
+			"store",
+			"ui/Place",
+			"ui/Dialog",
+			"layouts/Dash",
+			"Sidebar",
+			"views/NodesView"
+		],
 		"/*": [],
 		"/servers": [
 			"store",
 			"ui/Place",
+			"ui/Dialog",
 			"layouts/Dash",
 			"Sidebar",
 			"views/ServersView"
@@ -276,6 +319,15 @@ export default {
 		"/dns": [
 			"store",
 			"ui/Place",
+			"ui/Dialog",
+			"layouts/Dash",
+			"Sidebar",
+			"views/DnsView"
+		],
+		"/dns/:id": [
+			"store",
+			"ui/Place",
+			"ui/Dialog",
 			"layouts/Dash",
 			"Sidebar",
 			"views/DnsView"
@@ -283,6 +335,7 @@ export default {
 		"/apps": [
 			"store",
 			"ui/Place",
+			"ui/Dialog",
 			"layouts/Dash",
 			"Sidebar",
 			"views/AppsView"
@@ -290,6 +343,7 @@ export default {
 		"/databases": [
 			"store",
 			"ui/Place",
+			"ui/Dialog",
 			"layouts/Dash",
 			"Sidebar",
 			"views/ServicesView"
@@ -297,6 +351,7 @@ export default {
 		"/cache": [
 			"store",
 			"ui/Place",
+			"ui/Dialog",
 			"layouts/Dash",
 			"Sidebar",
 			"views/ServicesView"
@@ -304,6 +359,7 @@ export default {
 		"/storage": [
 			"store",
 			"ui/Place",
+			"ui/Dialog",
 			"layouts/Dash",
 			"Sidebar",
 			"views/ServicesView"
@@ -311,6 +367,7 @@ export default {
 		"/certificates": [
 			"store",
 			"ui/Place",
+			"ui/Dialog",
 			"layouts/Dash",
 			"Sidebar",
 			"views/CertsView"
@@ -318,6 +375,15 @@ export default {
 		"/support": [
 			"store",
 			"ui/Place",
+			"ui/Dialog",
+			"layouts/Dash",
+			"Sidebar",
+			"views/SupportView"
+		],
+		"/support/:id": [
+			"store",
+			"ui/Place",
+			"ui/Dialog",
 			"layouts/Dash",
 			"Sidebar",
 			"views/SupportView"
@@ -325,6 +391,15 @@ export default {
 		"/orgs": [
 			"store",
 			"ui/Place",
+			"ui/Dialog",
+			"layouts/Dash",
+			"Sidebar",
+			"views/OrgsView"
+		],
+		"/orgs/:id": [
+			"store",
+			"ui/Place",
+			"ui/Dialog",
 			"layouts/Dash",
 			"Sidebar",
 			"views/OrgsView"
@@ -332,21 +407,16 @@ export default {
 		"/profile": [
 			"store",
 			"ui/Place",
+			"ui/Dialog",
 			"layouts/Dash",
 			"Sidebar",
 			"qr",
 			"views/ProfileView"
 		],
-		"/nodes": [
-			"store",
-			"ui/Place",
-			"layouts/Dash",
-			"Sidebar",
-			"views/NodesView"
-		],
 		"/admin/templates": [
 			"store",
 			"ui/Place",
+			"ui/Dialog",
 			"layouts/Dash",
 			"Sidebar",
 			"views/TemplatesView"
@@ -354,6 +424,7 @@ export default {
 		"/admin/plans": [
 			"store",
 			"ui/Place",
+			"ui/Dialog",
 			"layouts/Dash",
 			"Sidebar",
 			"views/PlansView"
@@ -361,6 +432,7 @@ export default {
 		"/admin/dns": [
 			"store",
 			"ui/Place",
+			"ui/Dialog",
 			"layouts/Dash",
 			"Sidebar",
 			"views/AdminDnsView"
@@ -368,6 +440,7 @@ export default {
 		"/admin/ops": [
 			"store",
 			"ui/Place",
+			"ui/Dialog",
 			"layouts/Dash",
 			"Sidebar",
 			"views/AdminOpsView"
@@ -375,6 +448,7 @@ export default {
 		"/admin/tether": [
 			"store",
 			"ui/Place",
+			"ui/Dialog",
 			"layouts/Dash",
 			"Sidebar",
 			"views/TetherView"
@@ -382,6 +456,7 @@ export default {
 		"/admin/users": [
 			"store",
 			"ui/Place",
+			"ui/Dialog",
 			"layouts/Dash",
 			"Sidebar",
 			"views/UsersView"
@@ -389,9 +464,11 @@ export default {
 		"/admin/audit": [
 			"store",
 			"ui/Place",
+			"ui/Dialog",
 			"layouts/Dash",
 			"Sidebar",
 			"views/AuditView"
 		]
-	}
+	},
+	"css": []
 };
