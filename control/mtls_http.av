@@ -10,6 +10,15 @@ pub struct MtlsHttpReply {
   pub status: Int
   pub body: String
   pub content_type: String = "application/json"
+  pub content_encoding: String = ""
+  pub raw_body: Bytes = "".bytes
+}
+
+pub struct TetherWireReply {
+  pub status: Int
+  pub content_type: String
+  pub content_encoding: String = ""
+  pub body: Bytes
 }
 
 struct MtlsUrl {
@@ -338,6 +347,7 @@ pub class MtlsKeepAliveClient {
     req.push_str("${method} ${path} HTTP/1.1\r\n")
     req.push_str("Host: ${host_hdr}\r\n")
     req.push_str("Content-Type: application/json\r\n")
+    req.push_str("Accept-Encoding: gzip\r\n")
     if bearer_token.size > 0 {
       req.push_str("Authorization: Bearer ${bearer_token}\r\n")
     }
@@ -397,6 +407,7 @@ pub class MtlsKeepAliveClient {
         wire.push_str("GET ${paths[i]} HTTP/1.1\r\n")
         wire.push_str("Host: ${host_hdr}\r\n")
         wire.push_str("Content-Type: application/json\r\n")
+        wire.push_str("Accept-Encoding: gzip\r\n")
         if bearers[i].size > 0 {
           wire.push_str("Authorization: Bearer ${bearers[i]}\r\n")
         }
@@ -514,6 +525,7 @@ pub class MtlsKeepAliveClient {
     seen_cl = false
     content_len = 0
     resp_ct = "application/json"
+    resp_ce = ""
     srv_close = false
     for i in 1..lines.size {
       if colon = lines[i].index_of(":") {
@@ -521,6 +533,8 @@ pub class MtlsKeepAliveClient {
         hv = lines[i].slice(colon + 1, lines[i].size).strip()
         if hn.eq_ignore_ascii_case("content-type") {
           resp_ct = hv
+        } else if hn.eq_ignore_ascii_case("content-encoding") {
+          resp_ce = to_lower_ascii(hv)
         } else if hn.eq_ignore_ascii_case("transfer-encoding") {
           self.close()
           return ControlError.new_err("unsupported Transfer-Encoding on keep-alive response")
@@ -582,7 +596,10 @@ pub class MtlsKeepAliveClient {
     }
     if srv_close { self.close() }
     self.last_used_ms = time.now().unix_ms()
-    MtlsHttpReply { status: status, body: String.from_utf8(final_body) ?? "", content_type: resp_ct }
+    if resp_ce == "gzip" {
+      return MtlsHttpReply { status: status, body: "", content_type: resp_ct, content_encoding: "gzip", raw_body: final_body }
+    }
+    MtlsHttpReply { status: status, body: String.from_utf8(final_body) ?? "", content_type: resp_ct, content_encoding: "", raw_body: final_body }
   }
 
   pub fn request(
@@ -628,7 +645,7 @@ pub class MtlsKeepAliveClient {
 // when idle so other admin workstations are never starved on a single-threaded accept loop.
 pub fn serve_tether_keepalive_conn(
   conn: tls.Conn,
-  handler: fn(tls.HttpsRequest): tls.HttpsReply,
+  handler: fn(tls.HttpsRequest): TetherWireReply,
   max_body: Int = 262144,
   idle_timeout_ms: Int = 60000,
   req_timeout_ms: Int = 30000,
@@ -748,6 +765,10 @@ pub fn serve_tether_keepalive_conn(
     out = Buf.new()
     out.push_str("HTTP/1.1 ${reply.status} ${http_status_reason(reply.status)}\r\n")
     out.push_str("Content-Type: ${reply.content_type}\r\n")
+    if reply.content_encoding.size > 0 {
+      out.push_str("Content-Encoding: ${reply.content_encoding}\r\n")
+      out.push_str("Vary: Accept-Encoding\r\n")
+    }
     out.push_str("Content-Length: ${reply.body.size}\r\n")
     out.push_str("Connection: ${conn_hdr}\r\n\r\n")
     out.push_bytes(reply.body)

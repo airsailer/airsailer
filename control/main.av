@@ -6,7 +6,8 @@ import std.sync { Channel, Mutex }
 import std.time
 import std.tls
 import control.agent_client { AgentClient, is_valid_agent_segment, is_valid_canonical_ip }
-import control.api { ControlApi, dispatch_tether_tls_request, handle_public_static_or_health }
+import control.api { ControlApi, dispatch_tether_tls_request_with_db, handle_public_static_or_health }
+import control.mtls_http { TetherWireReply, serve_tether_keepalive_conn }
 import control.crypto { ControlError, derive_master_key }
 import control.db { ClusterCaRow, ControlDb, TetherTicketIssued, UserRow }
 import control.join_firewall { JoinFirewall }
@@ -20,7 +21,6 @@ import control.join_service {
   resolve_effective_mtls_dir,
   validate_control_serve_flags
 }
-import control.mtls_http { serve_tether_keepalive_conn }
 import control.telemetry { poll_all_nodes_once }
 
 struct ControlHttpJob {
@@ -344,19 +344,26 @@ fn main {
             t_client = AgentClient.mtls_client(t_ca, t_chain, t_key)
             t_jsvc = JoinService.create(t_key32, JoinFirewall.system(), t_jport, t_jpub, t_jfw, t_gate, t_host, t_port)
             t_api = ControlApi.new(t_db_path, t_key32, t_tok, t_client, t_jsvc)
-            // Keep-Alive + HTTP/1.1 pipelining mTLS loop: airsailer-tether pipelines
-            // parallel browser requests over one persistent TLS 1.3 socket (1 WAN RTT
-            // per batch, zero multi-socket accept contention). Bounded idle (2s) and
-            // connection (60s) windows prevent one workstation from starving another.
-            while true {
-              conn = switch t_listener.accept() {
-                case c: tls.Conn { c }
-                case tls.TlsError { continue }
+            switch ControlDb.open(t_db_path, false) {
+              case t_cdb: ControlDb {
+                defer t_cdb.close()
+                // Keep-Alive + HTTP/1.1 pipelining mTLS loop with persistent SQLite handle:
+                // airsailer-tether pipelines parallel browser requests over one persistent TLS 1.3
+                // socket (1 WAN RTT per batch, zero per-request SQLite open/close overhead).
+                while true {
+                  conn = switch t_listener.accept() {
+                    case c: tls.Conn { c }
+                    case tls.TlsError { continue }
+                  }
+                  serve_tether_keepalive_conn(conn, (req: tls.HttpsRequest): TetherWireReply {
+                    dispatch_tether_tls_request_with_db(t_api, t_cdb, req)
+                  }, 262144, 2000, 30000, 1000, 60000)
+                  conn.close()
+                }
               }
-              serve_tether_keepalive_conn(conn, (req: tls.HttpsRequest): tls.HttpsReply {
-                dispatch_tether_tls_request(t_api, req)
-              }, 262144, 2000, 30000, 1000, 60000)
-              conn.close()
+              case err: ControlError {
+                puts("failed to open persistent tether DB: ${err.message()}")
+              }
             }
           }
           case err: tls.TlsError {
@@ -453,9 +460,17 @@ fn main {
         }
         w_jsvc = JoinService.create(w_key32, JoinFirewall.system(), w_jport, w_jpub, w_jfw, w_gate, w_thost, w_tport)
         w_api = ControlApi.new(w_db, w_key32, w_tok, w_client, w_jsvc)
-        while job = api_ch.recv() {
-          built = http.Request.build(job.method, job.target, job.headers, job.body)
-          _ = job.reply.send(w_api.handle(built, false))
+        switch ControlDb.open(w_db, false) {
+          case w_cdb: ControlDb {
+            defer w_cdb.close()
+            while job = api_ch.recv() {
+              built = http.Request.build(job.method, job.target, job.headers, job.body)
+              _ = job.reply.send(w_api.handle_with_db(w_cdb, built, false))
+            }
+          }
+          case err: ControlError {
+            puts("worker failed to open persistent SQLite handle: ${err.message()}")
+          }
         }
       }
     }

@@ -10,7 +10,8 @@ import {
 	notify,
 	clearToast,
 	closeConfirm,
-	tabForPath
+	tabForPath,
+	toggleSidebarCollapsed
 } from "/components/store.js";
 
 import { on_menu_toggle, menu_keydown } from "/components/ui/Place.js";
@@ -21,10 +22,9 @@ var root_1 = $.from_html(`<button class="button button-ghost button-sm" type="bu
 var root_2 = $.from_html(`<div><div style="font-size: var(--text-xs); font-weight: 600"> </div> <div class="as-muted" style="font-size: var(--text-xs)"> </div></div>`);
 var root_3 = $.from_html(`<div class="as-muted" style="padding: 0.5rem; font-size: var(--text-xs)">No notifications.</div>`);
 var root_4 = $.from_html(`<div class="alert" role="alert"><div class="alert-title">Bootstrap Mode — No Tether Device Enrolled</div> <div class="alert-description">Direct Web UI login is temporarily allowed for super_admin only. Enroll your workstation under <a class="button button-link button-sm" href="/admin/tether">Access &amp; System → Tether</a> to automatically lock all admin and staff logins to airsailer-tether mTLS.</div></div>`);
-var root_5 = $.from_html(`<div class="skeleton" style="height: 0.25rem; width: 100%; border-radius: var(--radius)" aria-label="Loading"></div>`);
-var root_6 = $.from_html(`<div class="toast" role="status"><span> </span> <button class="button button-ghost button-sm" type="button" aria-label="Dismiss">✕</button></div>`);
-var root_7 = $.from_html(`<div class="dialog-footer"><button class="button button-outline" type="button">Cancel</button> <button class="button button-destructive" type="button"> </button></div>`);
-var root_8 = $.from_html(`<div class="shell"><button class="shell-backdrop" type="button" tabindex="-1" aria-label="Close menu"></button> <!> <div class="shell-main"><header class="topbar"><button class="button button-ghost button-icon shell-fold" type="button" aria-controls="as-sidebar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"></rect><path d="M9 3v18"></path></svg> <span class="sr-only"> </span></button> <button class="button button-ghost button-icon shell-menu" type="button" aria-controls="as-sidebar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"></path></svg> <span class="sr-only">Open menu</span></button> <hr class="separator separator-vertical" style="height: 1rem"/> <nav aria-label="breadcrumb" style="flex: 1"><ol class="breadcrumb"><li> </li> <li class="breadcrumb-sep" aria-hidden="true">/</li> <li aria-current="page"> </li></ol></nav> <div class="cluster" style="--cluster-gap: 0.375rem; align-items: center"><button class="button button-ghost button-icon" type="button" popovertarget="as-notif-pop" aria-label="Notifications" style="position: relative"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.73 21a2 2 0 0 1-3.46 0"></path></svg> <!></button> <div id="as-notif-pop" popover="" class="menu" role="menu" tabindex="-1" data-side="bottom" data-align="end" style="min-width: 19rem; max-height: 22rem; overflow-y: auto; padding: 0.5rem"><div class="cluster" style="justify-content: space-between; padding: 0.25rem 0.375rem"><strong style="font-size: var(--text-sm)">Notifications</strong> <!></div> <hr class="menu-sep"/> <!></div> <button class="button button-ghost button-icon" type="button" aria-label="Refresh"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"></path><polyline points="21 3 21 8 16 8"></polyline></svg></button></div></header> <div class="shell-body"><div class="stack" style="--stack-gap: 1rem"><!> <!> <!></div></div></div></div> <!> <!>`, 1);
+var root_5 = $.from_html(`<div class="toast"><span> </span> <button class="button button-ghost button-sm" type="button" aria-label="Dismiss">✕</button></div>`);
+var root_6 = $.from_html(`<div class="dialog-footer"><button class="button button-outline" type="button">Cancel</button> <button class="button button-destructive" type="button"> </button></div>`);
+var root_7 = $.from_html(`<div class="shell"><button class="shell-backdrop" type="button" tabindex="-1" aria-label="Close menu"></button> <!> <div class="shell-main"><header class="topbar"><button class="button button-ghost button-icon shell-fold" type="button" aria-controls="as-sidebar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"></rect><path d="M9 3v18"></path></svg> <span class="sr-only"> </span></button> <button class="button button-ghost button-icon shell-menu" type="button" aria-controls="as-sidebar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"></path></svg> <span class="sr-only">Open menu</span></button> <hr class="separator separator-vertical" style="height: 1rem"/> <nav aria-label="breadcrumb" style="flex: 1"><ol class="breadcrumb"><li> </li> <li class="breadcrumb-sep" aria-hidden="true">/</li> <li aria-current="page"> </li></ol></nav> <div class="cluster" style="--cluster-gap: 0.375rem; align-items: center"><button class="button button-ghost button-icon" type="button" popovertarget="as-notif-pop" aria-label="Notifications" style="position: relative"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.73 21a2 2 0 0 1-3.46 0"></path></svg> <!></button> <div id="as-notif-pop" popover="" class="menu" role="menu" tabindex="-1" data-side="bottom" data-align="end" style="min-width: 19rem; max-height: 22rem; overflow-y: auto; padding: 0.5rem"><div class="cluster" style="justify-content: space-between; padding: 0.25rem 0.375rem"><strong style="font-size: var(--text-sm)">Notifications</strong> <!></div> <hr class="menu-sep"/> <!></div> <button class="button button-ghost button-icon" type="button" aria-label="Refresh"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"></path><polyline points="21 3 21 8 16 8"></polyline></svg></button></div></header> <div class="shell-body"><div class="stack" style="--stack-gap: 1rem"><!> <!></div></div></div></div> <!> <!>`, 1);
 
 export default function Dash($$anchor, $$props) {
 	$.push($$props, true);
@@ -62,6 +62,10 @@ export default function Dash($$anchor, $$props) {
 		const t = tabForPath(route.path);
 		const paramId = route.params?.id || '';
 
+		if (typeof document !== 'undefined') {
+			document.title = `${TAB_TITLES[t] || t} — Airsailer`;
+		}
+
 		untrack(() => {
 			store.tab = t;
 			loadTab(t, false, paramId);
@@ -85,7 +89,7 @@ export default function Dash($$anchor, $$props) {
 		if (typeof fn === 'function') await fn();
 	}
 
-	var fragment = root_8();
+	var fragment = root_7();
 	var div = $.first_child(fragment);
 	var button = $.child(div);
 	var node = $.sibling(button, 2);
@@ -216,42 +220,30 @@ export default function Dash($$anchor, $$props) {
 
 	var node_5 = $.sibling(node_4, 2);
 
-	{
-		var consequent_3 = ($$anchor) => {
-			var div_12 = root_5();
-
-			$.append($$anchor, div_12);
-		};
-
-		$.if(node_5, ($$render) => {
-			if (store.loading) $$render(consequent_3);
-		});
-	}
-
-	var node_6 = $.sibling(node_5, 2);
-
-	$.snippet(node_6, () => $$props.content ?? $.noop);
+	$.snippet(node_5, () => $$props.content ?? $.noop);
 	$.reset(div_10);
 	$.reset(div_9);
 	$.reset(div_1);
 	$.reset(div);
 
-	var node_7 = $.sibling(div, 2);
+	var node_6 = $.sibling(div, 2);
 
 	{
-		var consequent_4 = ($$anchor) => {
-			var div_13 = root_6();
-			var span_2 = $.child(div_13);
+		var consequent_3 = ($$anchor) => {
+			var div_12 = root_5();
+			var span_2 = $.child(div_12);
 			var text_6 = $.child(span_2, true);
 
 			$.reset(span_2);
 
 			var button_6 = $.sibling(span_2, 2);
 
-			$.reset(div_13);
+			$.reset(div_12);
 
 			$.template_effect(() => {
-				$.set_style(div_13, store.toast.isErr
+				$.set_attribute(div_12, 'role', store.toast.isErr ? 'alert' : 'status');
+
+				$.set_style(div_12, store.toast.isErr
 					? 'border: 1px solid var(--destructive); color: var(--destructive)'
 					: '');
 
@@ -262,22 +254,22 @@ export default function Dash($$anchor, $$props) {
 				clearToast?.apply(this, $$args);
 			});
 
-			$.append($$anchor, div_13);
+			$.append($$anchor, div_12);
 		};
 
-		$.if(node_7, ($$render) => {
-			if (store.toast) $$render(consequent_4);
+		$.if(node_6, ($$render) => {
+			if (store.toast) $$render(consequent_3);
 		});
 	}
 
-	var node_8 = $.sibling(node_7, 2);
+	var node_7 = $.sibling(node_6, 2);
 
 	{
 		let $0 = $.derived(() => Boolean(store.confirm));
 		let $1 = $.derived(() => store.confirm?.title || '');
 		let $2 = $.derived(() => store.confirm?.desc || '');
 
-		Dialog(node_8, {
+		Dialog(node_7, {
 			get open() {
 				return $.get($0);
 			},
@@ -295,13 +287,13 @@ export default function Dash($$anchor, $$props) {
 			},
 
 			children: ($$anchor, $$slotProps) => {
-				var div_14 = root_7();
-				var button_7 = $.child(div_14);
+				var div_13 = root_6();
+				var button_7 = $.child(div_13);
 				var button_8 = $.sibling(button_7, 2);
 				var text_7 = $.child(button_8, true);
 
 				$.reset(button_8);
-				$.reset(div_14);
+				$.reset(div_13);
 				$.template_effect(() => $.set_text(text_7, store.confirm?.confirmLabel || 'Confirm'));
 
 				$.delegated('click', button_7, function (...$$args) {
@@ -309,7 +301,7 @@ export default function Dash($$anchor, $$props) {
 				});
 
 				$.delegated('click', button_8, runConfirm);
-				$.append($$anchor, div_14);
+				$.append($$anchor, div_13);
 			},
 			$$slots: { default: true }
 		});
@@ -329,8 +321,8 @@ export default function Dash($$anchor, $$props) {
 		store.sidebarOpen = false;
 	});
 
-	$.delegated('click', button_1, () => {
-		store.sidebarCollapsed = !store.sidebarCollapsed;
+	$.delegated('click', button_1, function (...$$args) {
+		toggleSidebarCollapsed?.apply(this, $$args);
 	});
 
 	$.delegated('click', button_2, () => {

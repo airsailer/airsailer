@@ -27,6 +27,7 @@ struct TetherWireReq {
   path: String
   body: String
   bearer: String
+  accept_gzip: Bool
   reply: http.HttpReply
 }
 
@@ -205,7 +206,7 @@ fn main {
               for m in batch {
                 if is_cacheable_tether_asset(m.method, m.path) {
                   if rep = lookup_cached_asset(shared_cache, m.path, now) {
-                    _ = m.reply.send(build_tether_http_response(m.method, m.raw_path, rep))
+                    _ = m.reply.send(build_tether_http_response(m.method, m.raw_path, rep, m.accept_gzip))
                     continue
                   }
                 }
@@ -226,7 +227,7 @@ fn main {
                           }
                         })
                       }
-                      _ = m.reply.send(build_tether_http_response(m.method, m.raw_path, rep))
+                      _ = m.reply.send(build_tether_http_response(m.method, m.raw_path, rep, m.accept_gzip))
                     }
                   }
                   case err: ControlError {
@@ -245,7 +246,7 @@ fn main {
             msg = batch[0]
             if is_cacheable_tether_asset(msg.method, msg.path) {
               if rep = lookup_cached_asset(shared_cache, msg.path, now) {
-                _ = msg.reply.send(build_tether_http_response(msg.method, msg.raw_path, rep))
+                _ = msg.reply.send(build_tether_http_response(msg.method, msg.raw_path, rep, msg.accept_gzip))
                 continue
               }
             }
@@ -259,7 +260,7 @@ fn main {
                     }
                   })
                 }
-                _ = msg.reply.send(build_tether_http_response(msg.method, msg.raw_path, rep))
+                _ = msg.reply.send(build_tether_http_response(msg.method, msg.raw_path, rep, msg.accept_gzip))
               }
               case err: ControlError {
                 b = json.Json.object()
@@ -278,11 +279,13 @@ fn main {
       q = req.query() ?? ""
       path = if q.size > 0 { "${raw_path}?${q}" } else { raw_path }
 
+      accept_gzip = (req.header("accept-encoding") ?? "").to_lower().contains("gzip")
+
       // Fast-path: serve cached static UI assets straight from loopback RAM without
       // touching the worker channel or mTLS socket.
       if is_cacheable_tether_asset(req.method, path) {
         if rep = lookup_cached_asset(shared_cache, path, time.now().unix_ms()) {
-          return build_tether_http_response(req.method, raw_path, rep)
+          return build_tether_http_response(req.method, raw_path, rep, accept_gzip)
         }
       }
 
@@ -300,6 +303,7 @@ fn main {
         path: path,
         body: body,
         bearer: bearer,
+        accept_gzip: accept_gzip,
         reply: reply
       }) {
         return http.Response.json("{\"error\":\"tether queue full\"}", 503).header("Cache-Control", "no-store")

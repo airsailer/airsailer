@@ -20,7 +20,7 @@ import control.crypto { ControlError, derive_master_key, random_token_hex }
 import control.db { ClusterCaRow, ControlDb, UserRow }
 import control.join_firewall { JoinFirewall, NftExecResult }
 import control.join_service { JoinService, dispatch_join_tls_request, ensure_cluster_ca }
-import control.mtls_http { MtlsHttpReply, MtlsKeepAliveClient, mtls_http_request, serve_tether_keepalive_conn }
+import control.mtls_http { MtlsHttpReply, MtlsKeepAliveClient, TetherWireReply, mtls_http_request, serve_tether_keepalive_conn }
 import tether.client {
   TetherCliArgs,
   TetherConfig,
@@ -314,7 +314,7 @@ fn test_tether_enrollment_and_live_mtls_ui {
         for _i in 0..5 {
           switch lst.accept() {
             case conn: tls.Conn {
-              serve_tether_keepalive_conn(conn, (req: tls.HttpsRequest): tls.HttpsReply {
+              serve_tether_keepalive_conn(conn, (req: tls.HttpsRequest): TetherWireReply {
                 dispatch_tether_tls_request(t_api, req)
               }, 262144, 1500, 5000, 16)
               conn.close()
@@ -363,8 +363,10 @@ fn test_tether_enrollment_and_live_mtls_ui {
   ui_csp = r_ui.headers().get("content-security-policy") ?? ""
   assert_true((r_ui.headers().get("x-frame-options") ?? "") == "DENY" && (r_ui.headers().get("x-content-type-options") ?? "") == "nosniff" && ui_csp.contains("script-src 'self' 'sha256-"), "tether preserves CSP with importmap SHA-256 hash, X-Frame-Options, and nosniff headers on HTML")
 
-  r_css = fwd(http.Request.build("GET", "/css/alumna-shadcn.css"))
-  assert_true(r_css.status == 200 && (r_css.headers().get("content-type") ?? "").contains("text/css") && (r_css.headers().get("cache-control") ?? "").contains("max-age=3600"), "tether forwards Alumna ShadCN CSS with text/css and browser cache header")
+  r_css = fwd(http.Request.build("GET", "/css/alumna-shadcn.css", [
+    http.Header { name: "Accept-Encoding", value: "gzip, deflate" }
+  ]))
+  assert_true(r_css.status == 200 && (r_css.headers().get("content-type") ?? "").contains("text/css") && (r_css.headers().get("content-encoding") ?? "") == "gzip" && (r_css.headers().get("cache-control") ?? "").contains("max-age=3600"), "tether forwards pre-gzipped Alumna ShadCN CSS end-to-end with Content-Encoding: gzip")
   assert_true(ui_csp.split("'sha256-").size == 3, "tether CSP hashes both inline theme-sync script and importmap")
 
   r_hlth = fwd(http.Request.build("GET", "/api/v1/health"))

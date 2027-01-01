@@ -467,5 +467,19 @@
 			"Sidebar",
 			"views/AuditView"
 		]
+	},
+	"csp": {
+		"index.html": [
+			"'sha256-sGnmi3CqntPtrNhSYKDg2Fj1WY2+yji2l3U+WQHsnd0='",
+			"'sha256-DlPvjexaBOYnz7VUeAMNf+lzbL00yvht6IJHQvfkCkg='"
+		],
+		"_alumna/spa.html": [
+			"'sha256-sGnmi3CqntPtrNhSYKDg2Fj1WY2+yji2l3U+WQHsnd0='",
+			"'sha256-DlPvjexaBOYnz7VUeAMNf+lzbL00yvht6IJHQvfkCkg='"
+		],
+		"login/index.html": [
+			"'sha256-sGnmi3CqntPtrNhSYKDg2Fj1WY2+yji2l3U+WQHsnd0='",
+			"'sha256-DlPvjexaBOYnz7VUeAMNf+lzbL00yvht6IJHQvfkCkg='"
+		]
 	}
 }

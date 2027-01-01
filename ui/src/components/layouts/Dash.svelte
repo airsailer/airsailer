@@ -2,7 +2,7 @@
   import { onMount, untrack } from 'svelte';
   import { route } from 'alumna';
   import {
-    store, api, ensureBoot, loadTab, notify, clearToast, closeConfirm, tabForPath
+    store, api, ensureBoot, loadTab, notify, clearToast, closeConfirm, tabForPath, toggleSidebarCollapsed
   } from '../store.svelte';
   import { on_menu_toggle, menu_keydown } from '../ui/Place.svelte';
   import Dialog from '../ui/Dialog.svelte';
@@ -41,6 +41,9 @@
   $effect(() => {
     const t = tabForPath(route.path);
     const paramId = route.params?.id || '';
+    if (typeof document !== 'undefined') {
+      document.title = `${TAB_TITLES[t] || t} — Airsailer`;
+    }
     untrack(() => {
       store.tab = t;
       loadTab(t, false, paramId);
@@ -75,7 +78,7 @@
         type="button"
         aria-pressed={store.sidebarCollapsed}
         aria-controls="as-sidebar"
-        onclick={() => { store.sidebarCollapsed = !store.sidebarCollapsed; }}
+        onclick={toggleSidebarCollapsed}
       >
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg>
         <span class="sr-only">{store.sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}</span>
@@ -160,10 +163,6 @@
           </div>
         {/if}
 
-        {#if store.loading}
-          <div class="skeleton" style="height: 0.25rem; width: 100%; border-radius: var(--radius)" aria-label="Loading"></div>
-        {/if}
-
         {@render content?.()}
       </div>
     </div>
@@ -171,7 +170,7 @@
 </div>
 
 {#if store.toast}
-  <div class="toast" role="status" style={store.toast.isErr ? 'border: 1px solid var(--destructive); color: var(--destructive)' : ''}>
+  <div class="toast" role={store.toast.isErr ? 'alert' : 'status'} style={store.toast.isErr ? 'border: 1px solid var(--destructive); color: var(--destructive)' : ''}>
     <span>{store.toast.msg}</span>
     <button class="button button-ghost button-sm" type="button" onclick={clearToast} aria-label="Dismiss">✕</button>
   </div>

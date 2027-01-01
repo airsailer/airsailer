@@ -3,3 +3,4 @@ out: build
 title: Airsailer — Cloud Control Plane
 sourcemap: false
 ssg: true
+compress: true

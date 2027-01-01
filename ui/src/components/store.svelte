@@ -76,16 +76,47 @@ export const store = $state({
   activeProject: _cached?.activeProject || '',
   tab: 'computing',
   sidebarOpen: false,
-  sidebarCollapsed: false,
+  sidebarCollapsed: HAS_DOM ? localStorage.getItem('as_sidebar_collapsed') === '1' : false,
   toast: null,
   confirm: null, // { title, desc, confirmLabel, onConfirm }
   data: emptyData()
 });
 
-// Per-endpoint Stale-While-Revalidate (SWR) cache keyed by URL + activeProject.
+// Per-endpoint Stale-While-Revalidate (SWR) cache + in-flight deduplication.
 const _swr = new Map();
+const _inflight = new Map();
 let _cacheGen = 0;
 let _tabSeq = 0;
+
+const CATALOG_PREFIXES = [
+  '/api/v1/features',
+  '/api/v1/recipes',
+  '/api/v1/templates',
+  '/api/v1/plans',
+  '/api/v1/pricing/flexible',
+  '/api/v1/clusters'
+];
+
+function isCatalogPath(path) {
+  return CATALOG_PREFIXES.some(p => path.startsWith(p));
+}
+
+function invalidateAfterMutation(mutatedPath) {
+  _cacheGen++;
+  const touchesCatalog =
+    mutatedPath.startsWith('/api/v1/templates') ||
+    mutatedPath.startsWith('/api/v1/plans') ||
+    mutatedPath.startsWith('/api/v1/pricing') ||
+    mutatedPath.startsWith('/api/v1/clusters') ||
+    mutatedPath.startsWith('/api/v1/admin/');
+  if (touchesCatalog) {
+    _swr.clear();
+    return;
+  }
+  for (const key of Array.from(_swr.keys())) {
+    if (!isCatalogPath(key)) _swr.delete(key);
+  }
+}
 
 function ttlFor(path) {
   if (path.startsWith('/api/v1/features') || path.startsWith('/api/v1/recipes')) return 300_000;
@@ -138,6 +169,11 @@ export function toggleTheme() {
   applyTheme();
 }
 
+export function toggleSidebarCollapsed() {
+  store.sidebarCollapsed = !store.sidebarCollapsed;
+  if (HAS_DOM) localStorage.setItem('as_sidebar_collapsed', store.sidebarCollapsed ? '1' : '0');
+}
+
 export function setTotpPending(pending) {
   if (!HAS_DOM) return;
   if (pending) sessionStorage.setItem('as_totp_pending', '1');
@@ -150,6 +186,7 @@ export function setToken(token, remember = false) {
   _cacheGen++;
   _tabSeq++;
   _swr.clear();
+  _inflight.clear();
   _bootedToken = '';
   _bootedAt = 0;
   store.data = emptyData();
@@ -271,10 +308,7 @@ export async function api(method, path, body) {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
-  if (method !== 'GET') {
-    _cacheGen++;
-    _swr.clear();
-  }
+  if (method !== 'GET') invalidateAfterMutation(path);
   return data;
 }
 
@@ -303,11 +337,33 @@ export async function apiGet(path, opts = {}) {
       return hit.data;
     }
   }
-  const fresh = await api('GET', path);
-  if (tok === store.token && gen === _cacheGen) {
-    _swr.set(key, { data: fresh, ts: Date.now(), revalidating: false });
+  const inflightKey = tok + '::' + key;
+  if (!opts.force && _inflight.has(inflightKey)) {
+    return _inflight.get(inflightKey);
   }
-  return fresh;
+  const p = api('GET', path)
+    .then(fresh => {
+      if (tok === store.token && gen === _cacheGen) {
+        _swr.set(key, { data: fresh, ts: Date.now(), revalidating: false });
+      }
+      return fresh;
+    })
+    .finally(() => {
+      if (_inflight.get(inflightKey) === p) _inflight.delete(inflightKey);
+    });
+  _inflight.set(inflightKey, p);
+  return p;
+}
+
+export async function ensureServerCatalogs() {
+  const [tpls, plans, fp] = await Promise.all([
+    apiGet('/api/v1/templates').catch(() => store.data.templates),
+    apiGet('/api/v1/plans').catch(() => store.data.plans),
+    apiGet('/api/v1/pricing/flexible').catch(() => store.data.flexPricing)
+  ]);
+  store.data.templates = tpls || [];
+  store.data.plans = plans || [];
+  store.data.flexPricing = fp || store.data.flexPricing;
 }
 
 let _bootPromise = null;
@@ -425,20 +481,14 @@ export async function loadTab(tab, force = false, paramId = '') {
       store.data.smtp = smtp;
       store.data.users = users || [];
     } else if (tab === 'computing') {
-      const [cts, nodes, tpls, plans, fp, clusters] = await Promise.all([
+      const [cts, nodes, clusters] = await Promise.all([
         g('/api/v1/containers', d => { store.data.computing = d || []; }),
         g('/api/v1/nodes', d => { store.data.nodes = d || []; }),
-        g('/api/v1/templates', d => { store.data.templates = d || []; }).catch(() => []),
-        g('/api/v1/plans', d => { store.data.plans = d || []; }).catch(() => []),
-        g('/api/v1/pricing/flexible', d => { if (d) store.data.flexPricing = d; }).catch(() => store.data.flexPricing),
         g('/api/v1/clusters', d => { store.data.clusters = d || []; }).catch(() => [])
       ]);
       if (seq !== _tabSeq) return;
       store.data.computing = cts || [];
       store.data.nodes = nodes || [];
-      store.data.templates = tpls || [];
-      store.data.plans = plans || [];
-      store.data.flexPricing = fp || store.data.flexPricing;
       store.data.clusters = clusters || [];
     } else if (tab === 'dns') {
       const zones = await g('/api/v1/dns/zones' + pid, d => { store.data.dns = d || []; });

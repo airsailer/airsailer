@@ -1,5 +1,5 @@
 <script>
-  import { store, api, notify, openConfirm, loadTab, isAdmin, fmtRam, fmtUsd } from '../store.svelte';
+  import { store, api, notify, openConfirm, loadTab, isAdmin, fmtRam, fmtUsd, ensureServerCatalogs } from '../store.svelte';
   import Dialog from '../ui/Dialog.svelte';
 
   let showCreate = $state(false);
@@ -63,16 +63,17 @@
       : store.data.computing
   );
 
-  function openCreateModal() {
+  async function openCreateModal() {
     cName = '';
     cCluster = store.data.clusters[0]?.id || 'cls_hil1';
     cTier = 'ssd';
-    cDistro = distros[0] || 'debian';
     cCustomNode = '';
     cCustomIp = '';
     showAdvanced = false;
-    createMode = store.data.plans.length ? 'plan' : 'flexible';
     showCreate = true;
+    await ensureServerCatalogs();
+    cDistro = distros[0] || 'debian';
+    createMode = store.data.plans.length ? 'plan' : 'flexible';
   }
 
   async function submitCreate(e) {

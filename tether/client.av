@@ -8,6 +8,7 @@ import std.digest
 import std.fs
 import std.http
 import std.json
+import std.zlib
 import agent.config { is_loopback_host }
 import agent.join_client { JoinControlTarget, fetch_presented_certs_pem, parse_join_control_url }
 import control.cluster_ca {
@@ -306,8 +307,15 @@ pub fn build_tether_html_csp(html: String): String {
 
 // Formats an upstream MtlsHttpReply into a browser-facing http.Response with strict
 // security headers (CSP with SHA-256 inline script hashes on HTML, X-Frame-Options,
-// X-Content-Type-Options) and appropriate Cache-Control headers.
-pub fn build_tether_http_response(method: String, raw_path: String, rep: MtlsHttpReply): http.Response {
+// X-Content-Type-Options) and appropriate Cache-Control headers. Passes pre-gzipped
+// responses straight through when the local client advertises gzip, or decompresses
+// transparently for non-gzip clients.
+pub fn build_tether_http_response(
+  method: String,
+  raw_path: String,
+  rep: MtlsHttpReply,
+  accept_gzip: Bool = true
+): http.Response {
   cc = if rep.status == 200 && is_cacheable_tether_asset(method, raw_path) {
     if raw_path.starts_with("/_alumna/vendor/") {
       "private, max-age=31536000, immutable"
@@ -316,6 +324,24 @@ pub fn build_tether_http_response(method: String, raw_path: String, rep: MtlsHtt
     }
   } else {
     "no-store"
+  }
+  if rep.content_encoding == "gzip" && rep.raw_body.size > 0 {
+    if accept_gzip {
+      return http.Response.bytes(rep.raw_body, rep.status)
+        .header("Content-Type", rep.content_type)
+        .header("Content-Encoding", "gzip")
+        .header("Vary", "Accept-Encoding")
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Cache-Control", cc)
+    }
+    plain = switch rep.raw_body.gzip_uncompress() {
+      case bs: Bytes { bs }
+      case zlib.ZlibError { rep.raw_body }
+    }
+    return http.Response.bytes(plain, rep.status)
+      .header("Content-Type", rep.content_type)
+      .header("X-Content-Type-Options", "nosniff")
+      .header("Cache-Control", cc)
   }
   r = http.Response.text(rep.body, rep.status)
     .header("Content-Type", rep.content_type)
@@ -351,8 +377,9 @@ pub fn forward_tether_ui_request(
   q = req.query() ?? ""
   path = if q.size > 0 { "${raw_path}?${q}" } else { raw_path }
   target_url = "${base}${path}"
+  accept_gzip = (req.header("accept-encoding") ?? "").to_lower().contains("gzip")
   switch call_fn(req.method, target_url, body, bearer, cfg.ca_file, cfg.cert_file, cfg.key_file, cfg.device_secret) {
-    case rep: MtlsHttpReply { build_tether_http_response(req.method, raw_path, rep) }
+    case rep: MtlsHttpReply { build_tether_http_response(req.method, raw_path, rep, accept_gzip) }
     case err: ControlError {
       b = json.Json.object()
       b.set("error", "tether upstream failed: ${err.message()}")

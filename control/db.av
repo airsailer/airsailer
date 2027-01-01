@@ -26,6 +26,7 @@ pub struct SessionRow {
   pub totp_enabled: Bool
   pub totp_verified: Bool
   pub expires_at: Int
+  pub staff_permissions: String = ""
 }
 
 pub struct NodeRow {
@@ -446,6 +447,7 @@ pub class ControlDb {
       cdb.exec_sql("PRAGMA synchronous=NORMAL;")?
       cdb.exec_sql("PRAGMA temp_store=MEMORY;")?
       cdb.exec_sql("PRAGMA cache_size=-16000;")?
+      cdb.exec_sql("PRAGMA mmap_size=268435456;")?
     }
     cdb
   }
@@ -478,6 +480,7 @@ pub class ControlDb {
     self.exec_sql("PRAGMA synchronous=NORMAL;")?
     self.exec_sql("PRAGMA temp_store=MEMORY;")?
     self.exec_sql("PRAGMA cache_size=-16000;")?
+    self.exec_sql("PRAGMA mmap_size=268435456;")?
 
     self.exec_sql("CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('super_admin', 'admin', 'user')), totp_secret_enc TEXT NOT NULL DEFAULT '', totp_enabled INTEGER NOT NULL DEFAULT 0, totp_last_step INTEGER NOT NULL DEFAULT 0, totp_failed_attempts INTEGER NOT NULL DEFAULT 0, totp_locked_until INTEGER NOT NULL DEFAULT 0, login_failed_attempts INTEGER NOT NULL DEFAULT 0, login_locked_until INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);")?
     // Safe additive migrations for pre-existing databases.
@@ -1140,7 +1143,7 @@ pub class ControlDb {
       return nil
     }
     thash = hash_session_token(raw_token)
-    st = self.prep("SELECT s.user_id, u.email, u.role, u.totp_enabled, s.totp_verified, s.expires_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?1")?
+    st = self.prep("SELECT s.user_id, u.email, u.role, u.totp_enabled, s.totp_verified, s.expires_at, COALESCE(sp.permissions_csv, '') FROM sessions s JOIN users u ON u.id = s.user_id LEFT JOIN staff_permissions sp ON sp.user_id = u.id WHERE s.token_hash = ?1")?
     defer { _ = st.close() }
     bind_t(st, 1, thash)?
     if !step_checked(st)? {
@@ -1157,7 +1160,8 @@ pub class ControlDb {
       role: st.col_text(2),
       totp_enabled: st.col_int(3) == 1,
       totp_verified: st.col_int(4) == 1,
-      expires_at: exp
+      expires_at: exp,
+      staff_permissions: st.col_text(6)
     }
   }
 
@@ -2988,10 +2992,18 @@ pub class ControlDb {
     if s.size == 0 { return false }
     h = hash_session_token(s)
     ts = time.now().unix_ms()
-    st = self.prep("SELECT 1 FROM tether_devices WHERE secret_hash = ?1 AND revoked = 0 AND expires_at > ?2")?
+    st = self.prep("SELECT 1 FROM tether_devices WHERE secret_hash = ?1 AND revoked = 0 AND expires_at > ?2 LIMIT 1")?
     defer { _ = st.close() }
     bind_t(st, 1, h)?
     bind_i(st, 2, ts)?
+    step_checked(st)
+  }
+
+  pub fn has_active_tether_devices: Bool | ControlError {
+    ts = time.now().unix_ms()
+    st = self.prep("SELECT 1 FROM tether_devices WHERE revoked = 0 AND expires_at > ?1 LIMIT 1")?
+    defer { _ = st.close() }
+    bind_i(st, 1, ts)?
     step_checked(st)
   }
 

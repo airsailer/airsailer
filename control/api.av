@@ -8,6 +8,8 @@ import std.json
 import std.random
 import std.time
 import std.tls
+import std.zlib
+import control.mtls_http { TetherWireReply }
 import control.acme { cert_needs_renewal }
 import control.agent_client {
   AgentClient,
@@ -151,11 +153,11 @@ pub class ControlApi {
   }
 
   pub fn handle(req: http.Request, via_tether: Bool = false): http.Response {
-    self.handle_inner(req, via_tether, nil)
+    maybe_compress_json(req, self.handle_inner(req, via_tether, nil))
   }
 
   pub fn handle_with_db(cdb: ControlDb, req: http.Request, via_tether: Bool = false): http.Response {
-    self.handle_inner(req, via_tether, cdb)
+    maybe_compress_json(req, self.handle_inner(req, via_tether, cdb))
   }
 
   fn handle_inner(req: http.Request, via_tether: Bool, existing_db: ControlDb?): http.Response {
@@ -257,7 +259,7 @@ pub class ControlApi {
     // Enforce Tether-only privileged access on EVERY authenticated request (not only login)
     // so pre-existing bootstrap sessions, newly-promoted staff sessions, or replayed Tether
     // bearer tokens cannot bypass Tether enrollment or device revocation on the public HTTP listener.
-    switch check_tether_transport_policy(cdb, sess.user_id, sess.role, via_tether) {
+    switch check_tether_transport_policy(cdb, sess.user_id, sess.role, via_tether, sess.staff_permissions) {
       case Bool { }
       case err: ControlError {
         msg = err.message()
@@ -4078,17 +4080,48 @@ fn is_disallowed_tenant_backend_ip(ip: String): Bool {
 // Fail-closed Tether transport policy shared by login and every authenticated request.
 // Returns `true` when super_admin is operating in zero-Tether bootstrap mode on !via_tether,
 // `false` when permitted normally, or a `forbidden:` / internal ControlError.
-fn check_tether_transport_policy(cdb: ControlDb, user_id: String, role: String, via_tether: Bool): Bool | ControlError {
+fn check_tether_transport_policy(
+  cdb: ControlDb,
+  user_id: String,
+  role: String,
+  via_tether: Bool,
+  cached_staff_perms: String? = nil
+): Bool | ControlError {
   if via_tether { return false }
-  raw_staff = cdb.get_staff_permissions(user_id)?
-  staff_csv = raw_staff.strip()
-  is_priv = role == "super_admin" || role == "admin" || staff_csv.size > 0
+  is_priv = if role == "super_admin" || role == "admin" {
+    true
+  } else if sp = cached_staff_perms {
+    sp.strip().size > 0
+  } else {
+    raw_staff = cdb.get_staff_permissions(user_id)?
+    raw_staff.strip().size > 0
+  }
   if !is_priv { return false }
-  active_tethers = cdb.count_active_tether_devices()?
-  if active_tethers == 0 && role == "super_admin" {
+  has_tether = cdb.has_active_tether_devices()?
+  if !has_tether && role == "super_admin" {
     return true
   }
   ControlError.new_err("forbidden: privileged access requires airsailer-tether")
+}
+
+fn maybe_compress_json(req: http.Request, resp: http.Response): http.Response {
+  if resp.status != 200 || resp.body.size < 1024 { return resp }
+  hdrs = resp.headers()
+  if _ = hdrs.get("content-encoding") { return resp }
+  ct = hdrs.get("content-type") ?? ""
+  if !ct.starts_with("application/json") { return resp }
+  ae = (req.header("accept-encoding") ?? "").to_lower()
+  if !ae.contains("gzip") { return resp }
+  gz = switch resp.body.gzip_compress_fast() {
+    case b: Bytes { b }
+    case zlib.ZlibError { return resp }
+  }
+  if gz.size >= resp.body.size { return resp }
+  http.Response.bytes(gz, resp.status)
+    .header("Content-Type", ct)
+    .header("Content-Encoding", "gzip")
+    .header("Vary", "Accept-Encoding")
+    .header("Cache-Control", hdrs.get("cache-control") ?? "no-store")
 }
 
 fn query_param_value(query: String, key: String): String {
@@ -4173,7 +4206,7 @@ pub fn handle_public_static_or_health(req: http.Request): http.Response? {
 // Bridges an incoming native mTLS request on the tether listener directly into ControlApi.
 // Enforces immediate per-device revocation and isolates tether devices from compute node
 // certs by verifying X-Airsailer-Tether-Token against non-revoked rows in tether_devices.
-pub fn dispatch_tether_tls_request(api: ControlApi, req: tls.HttpsRequest): tls.HttpsReply {
+pub fn dispatch_tether_tls_request_with_db(api: ControlApi, cdb: ControlDb, req: tls.HttpsRequest): TetherWireReply {
   tether_tok = ""
   hdrs: Array(http.Header) = []
   for k, v in req.headers {
@@ -4183,23 +4216,12 @@ pub fn dispatch_tether_tls_request(api: ControlApi, req: tls.HttpsRequest): tls.
       hdrs.push(http.Header { name: k, value: v })
     }
   }
-  cdb = switch ControlDb.open(api.db_path, false) {
-    case d: ControlDb { d }
-    case ControlError {
-      return tls.HttpsReply {
-        status: 500,
-        content_type: "application/json",
-        body: "{\"error\":\"db open failed\"}".bytes
-      }
-    }
-  }
-  defer cdb.close()
   valid = switch cdb.is_valid_tether_secret(tether_tok) {
     case ok: Bool { ok }
     case ControlError { false }
   }
   if !valid {
-    return tls.HttpsReply {
+    return TetherWireReply {
       status: 401,
       content_type: "application/json",
       body: "{\"error\":\"tether device unauthorized or revoked\"}".bytes
@@ -4207,10 +4229,28 @@ pub fn dispatch_tether_tls_request(api: ControlApi, req: tls.HttpsRequest): tls.
   }
   http_req = http.Request.build(req.method, req.path, hdrs, req.body)
   resp = api.handle_with_db(cdb, http_req, true)
-  ct = resp.headers().get("content-type") ?? "application/json"
-  tls.HttpsReply {
+  rh = resp.headers()
+  ct = rh.get("content-type") ?? "application/json"
+  ce = rh.get("content-encoding") ?? ""
+  TetherWireReply {
     status: resp.status,
     content_type: ct,
+    content_encoding: ce,
     body: resp.body
   }
+}
+
+pub fn dispatch_tether_tls_request(api: ControlApi, req: tls.HttpsRequest): TetherWireReply {
+  cdb = switch ControlDb.open(api.db_path, false) {
+    case d: ControlDb { d }
+    case ControlError {
+      return TetherWireReply {
+        status: 500,
+        content_type: "application/json",
+        body: "{\"error\":\"db open failed\"}".bytes
+      }
+    }
+  }
+  defer cdb.close()
+  dispatch_tether_tls_request_with_db(api, cdb, req)
 }
