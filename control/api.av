@@ -2358,9 +2358,16 @@ pub class ControlApi {
     }
     metas = switch cdb.list_all_node_cluster_meta() {
       case m: Hash(String, Array(String)) { m }
-      case ControlError {
-        em: Hash(String, Array(String)) = [:]
-        em
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    can_staff_region = is_admin(sess) || sess.staff_permissions.size > 0
+    allowed_clusters = Hash(String, Bool).new()
+    if !can_staff_region {
+      switch cdb.list_clusters(false, false) {
+        case cs: Array(ClusterRow) {
+          for c in cs { allowed_clusters[c.id] = true }
+        }
+        case err: ControlError { return err_resp(500, err.message()) }
       }
     }
     ipv4s: Array(String) = []
@@ -2383,6 +2390,10 @@ pub class ControlApi {
     }
     if ipv4s.size == 0 && ipv6s.size == 0 {
       for n in nodes {
+        if !can_staff_region {
+          n_cid = if meta = metas.get(n.id) { meta[0] } else { "" }
+          if !allowed_clusters.has(n_cid) { continue }
+        }
         if n.public_ip.size > 0 && !seen4.has(n.public_ip) {
           seen4[n.public_ip] = true
           ipv4s.push(n.public_ip)
