@@ -788,6 +788,21 @@ fn test_isolation_sync_monitor_loop_and_fw_cache {
   assert_true(api.handle(http.Request.build("PATCH", "/api/v1/admin/ips/${det_ip_id}", [
     http.Header { name: "Authorization", value: "Bearer ${tok}" }
   ], "{\"managed\":false}".bytes), true).status == 200, "toggle managed=false succeeds after unassign")
+  // Security audit regressions: nonexistent node_id rejected (404), non-admin cannot unassign unassigned IP (403)
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/admin/ips", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"node_id\":\"nd_does_not_exist\",\"ip_address\":\"203.0.113.99\",\"kind\":\"dedicated\"}".bytes), true).status == 404, "POST /api/v1/admin/ips rejects nonexistent node_id (404)")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/ips/${det_ip_id}/unassign", [
+    http.Header { name: "Authorization", value: "Bearer ${norm_tok}" }
+  ]), true).status == 403, "non-admin cannot unassign an unassigned public IP (403)")
+  // Non-support staff role (role_infra_ops) is excluded from GET /api/v1/support/staff
+  assert_true(api.handle(http.Request.build("PUT", "/api/v1/admin/users/${norm_u.id}/staff-role", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"staff_role_id\":\"role_infra_ops\"}".bytes), true).status == 200, "assign role_infra_ops to norm_u")
+  r_st_filtered = api.handle(http.Request.build("GET", "/api/v1/support/staff", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ]), true)
+  assert_true(r_st_filtered.status == 200 && !(r_st_filtered.body_text() ?? "").contains(norm_u.id), "GET /api/v1/support/staff excludes staff roles without support.read")
   // Clean up custom role assignment on norm_u
   _ = api.handle(http.Request.build("PUT", "/api/v1/admin/users/${norm_u.id}/staff-role", [
     http.Header { name: "Authorization", value: "Bearer ${tok}" }

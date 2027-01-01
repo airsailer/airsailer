@@ -222,7 +222,7 @@
           {:else if totpData}
             <div class="stack" style="--stack-gap: 0.75rem">
               {#if qr}
-                <div style="display: flex; justify-content: center; padding: 0.75rem; background: #ffffff; border-radius: var(--radius-md); width: fit-content; margin: 0 auto">
+                <div style="display: flex; justify-content: center; padding: 0.75rem; background: #ffffff; border: 1px solid var(--border); border-radius: var(--radius-md); width: fit-content; margin: 0 auto">
                   <svg
                     viewBox={`-4 -4 ${qr.size + 8} ${qr.size + 8}`}
                     width="184"

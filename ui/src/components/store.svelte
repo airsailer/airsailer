@@ -523,14 +523,12 @@ export async function loadTab(tab, force = false, paramId = '') {
       if (seq !== _tabSeq) return;
       store.data.dnsRecords = recs || [];
     } else if (tab === 'applications') {
-      const [proxies, svcs, certs] = await Promise.all([
+      const [proxies, certs] = await Promise.all([
         g('/api/v1/proxies', d => { store.data.applications = d || []; }),
-        g('/api/v1/services' + pid, d => { store.data.databases = (d || []).filter(s => s.category === 'application'); }).catch(() => []),
         g('/api/v1/certificates', d => { store.data.certificates = d || []; }).catch(() => [])
       ]);
       if (seq !== _tabSeq) return;
       store.data.applications = proxies || [];
-      store.data.databases = (svcs || []).filter(s => s.category === 'application');
       store.data.certificates = certs || [];
     } else if (tab === 'databases' || tab === 'cache' || tab === 'storage') {
       const cat = tab === 'databases' ? 'database' : (tab === 'cache' ? 'cache_events' : 'object_storage');

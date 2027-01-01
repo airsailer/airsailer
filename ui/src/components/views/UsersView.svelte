@@ -90,12 +90,20 @@
   <div class="card-content">
     <div class="table-wrap">
       <table class="table">
-        <thead><tr><th>Email</th><th>Role</th><th>2FA</th><th>Actions</th></tr></thead>
+        <thead><tr><th>Email</th><th>Name</th><th>Role</th><th>2FA</th><th>Actions</th></tr></thead>
         <tbody>
           {#each filteredUsers as u (u.id)}
             <tr>
               <td style="font-weight: 500">{u.email}</td>
-              <td><span class="badge badge-secondary">{u.role}</span></td>
+              <td class="as-muted">{[u.first_name, u.last_name].filter(Boolean).join(' ') || '—'}</td>
+              <td>
+                <div class="cluster" style="--cluster-gap: 0.25rem; flex-wrap: wrap">
+                  <span class="badge badge-secondary">{u.role}</span>
+                  {#if u.staff_role_id}
+                    <span class="badge badge-outline">{u.staff_role_id}</span>
+                  {/if}
+                </div>
+              </td>
               <td><span class="badge {u.totp_enabled ? 'badge-secondary' : 'badge-outline'}">{u.totp_enabled ? 'Enabled' : 'Off'}</span></td>
               <td>
                 <div class="cluster" style="--cluster-gap: 0.375rem">
@@ -107,7 +115,7 @@
               </td>
             </tr>
           {:else}
-            <tr><td colspan="4" class="as-muted">No users found.</td></tr>
+            <tr><td colspan="5" class="as-muted">No users found.</td></tr>
           {/each}
         </tbody>
       </table>

@@ -72,6 +72,15 @@
     }
   }
 
+  async function ensureServersLoaded() {
+    if (store.data.computing.length) return;
+    try {
+      const pid = store.activeProject ? '?project_id=' + encodeURIComponent(store.activeProject) : '';
+      const rows = await api('GET', '/api/v1/containers' + pid);
+      store.data.computing = rows || [];
+    } catch {}
+  }
+
   function openCreate() {
     pName = '';
     pProtocol = 'https';
@@ -85,9 +94,7 @@
     pCertPem = '';
     pKeyPem = '';
     showCreate = true;
-    if (!store.data.computing.length) {
-      loadTab('computing');
-    }
+    ensureServersLoaded();
   }
 
   async function openDnsRecommendations(proxyId) {
@@ -229,7 +236,7 @@
     <p class="as-page-desc">Transparent HTTP, HTTPS (Let's Encrypt / Self-Signed), and TCP ingress wired directly to your Cloud Servers.</p>
   </div>
   <div class="cluster" style="--cluster-gap: 0.5rem">
-    <button class="button button-outline button-sm" type="button" onclick={() => { migrateJob = null; mServerId = projectServers[0]?.id || ''; mFilesUrl = ''; mDbUrl = ''; showMigrate = true; }}>Migrate Backup</button>
+    <button class="button button-outline button-sm" type="button" onclick={async () => { await ensureServersLoaded(); migrateJob = null; mServerId = projectServers[0]?.id || ''; mFilesUrl = ''; mDbUrl = ''; showMigrate = true; }}>Migrate Backup</button>
     <button class="button button-outline button-sm" type="button" onclick={openGitWizard}>Deploy Git App</button>
     <button class="button button-sm" type="button" onclick={openCreate}>+ New Application</button>
   </div>
@@ -278,7 +285,7 @@
                       Recommended DNS Records
                     </button>
                   {/if}
-                  <button class="menu-item menu-item-destructive" type="button" role="menuitem" onclick={(e) => { choose_item(e); deleteProxy(p); }}>
+                  <button class="menu-item" data-variant="destructive" type="button" role="menuitem" onclick={(e) => { choose_item(e); deleteProxy(p); }}>
                     Delete Application
                   </button>
                 </div>

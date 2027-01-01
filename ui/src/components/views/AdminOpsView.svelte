@@ -1,6 +1,6 @@
 <script>
   import { route } from 'alumna';
-  import { store, api, notify, loadTab, fmtUsd } from '../store.svelte';
+  import { store, api, notify, loadTab, fmtUsd, openConfirm } from '../store.svelte';
 
   let section = $derived(
     route.path === '/admin/email' ? 'email'
@@ -73,7 +73,9 @@
       ipPools = ips || [];
       staffRoles = roles || [];
       bkpLoaded = true;
-    } catch {}
+    } catch (err) {
+      notify(err.message || 'Failed to load platform service settings', true);
+    }
   }
 
   function toggleRolePerm(p) {
@@ -116,14 +118,21 @@
     }
   }
 
-  async function deleteStaffRole(r) {
-    try {
-      await api('DELETE', `/api/v1/admin/staff-roles/${encodeURIComponent(r.id)}`);
-      notify('Staff role deleted');
-      await loadExtras();
-    } catch (err) {
-      notify(err.message, true);
-    }
+  function deleteStaffRole(r) {
+    openConfirm(
+      `Delete staff role "${r.name}"?`,
+      'Users currently assigned this role will lose its inherited permissions.',
+      'Delete Role',
+      async () => {
+        try {
+          await api('DELETE', `/api/v1/admin/staff-roles/${encodeURIComponent(r.id)}`);
+          notify('Staff role deleted');
+          await loadExtras();
+        } catch (err) {
+          notify(err.message, true);
+        }
+      }
+    );
   }
 
   async function assignUserStaffRole(e) {
@@ -199,14 +208,21 @@
     }
   }
 
-  async function removeIpPool(ip) {
-    try {
-      await api('DELETE', `/api/v1/admin/ips/${encodeURIComponent(ip.id)}`);
-      notify('Public IP removed');
-      await loadExtras();
-    } catch (err) {
-      notify(err.message, true);
-    }
+  function removeIpPool(ip) {
+    openConfirm(
+      `Remove public IP ${ip.ip_address}?`,
+      'This removes the IP from Airsailer management. Assigned IPs must be unassigned first.',
+      'Remove IP',
+      async () => {
+        try {
+          await api('DELETE', `/api/v1/admin/ips/${encodeURIComponent(ip.id)}`);
+          notify('Public IP removed');
+          await loadExtras();
+        } catch (err) {
+          notify(err.message, true);
+        }
+      }
+    );
   }
 
   let smtpHost = $state('');
@@ -263,8 +279,13 @@
   }
 
   $effect(() => {
-    if (!staffUserId) return;
+    if (!staffUserId) {
+      staffRoleAssignId = '';
+      return;
+    }
     const uid = staffUserId;
+    const uobj = store.data.users.find(u => u.id === uid);
+    staffRoleAssignId = uobj?.staff_role_id || '';
     api('GET', `/api/v1/admin/staff/${encodeURIComponent(uid)}/permissions`)
       .then(r => {
         if (staffUserId === uid) staffPerms = r.permissions || '';
@@ -478,7 +499,7 @@
           <form onsubmit={saveBackupService}>
             <div class="field-group">
               <label class="cluster" style="--cluster-gap: 0.5rem; align-items: center; cursor: pointer">
-                <input type="checkbox" bind:checked={bkpEnabled} />
+                <input type="checkbox" class="checkbox" bind:checked={bkpEnabled} />
                 <span style="font-weight: 500">Enable Full-Backup Service for customers</span>
               </label>
               <div class="field"><label class="label" for="bk_ep">S3 / Garage Endpoint URL</label><input class="input as-mono" id="bk_ep" bind:value={bkpEndpoint} placeholder="https://s3.hil1.airsailer.io" /></div>
@@ -508,23 +529,39 @@
         </div>
         <div class="card-content">
           <form onsubmit={addIpPool} style="margin-bottom: 0.75rem">
-            <div class="section" style="--gap: 0.5rem">
+            <div class="section" style="--gap: 0.5rem; align-items: end">
               <div class="col col-1-4">
-                <select class="select" bind:value={newIpNodeId} required>
-                  <option value="">Select node…</option>
-                  {#each store.data.nodes as nd (nd.id)}
-                    <option value={nd.id}>{nd.name} ({nd.public_ip || 'no IP'})</option>
-                  {/each}
-                </select>
+                <div class="field">
+                  <label class="label" for="ip_nd">Node</label>
+                  <select class="select" id="ip_nd" bind:value={newIpNodeId} required>
+                    <option value="">Select node…</option>
+                    {#each store.data.nodes as nd (nd.id)}
+                      <option value={nd.id}>{nd.name} ({nd.public_ip || 'no IP'})</option>
+                    {/each}
+                  </select>
+                </div>
               </div>
-              <div class="col col-1-4"><input class="input as-mono" bind:value={newIpAddr} placeholder="203.0.113.50" required /></div>
               <div class="col col-1-4">
-                <select class="select" bind:value={newIpKind}>
-                  <option value="dedicated">Dedicated</option>
-                  <option value="floating">Floating</option>
-                </select>
+                <div class="field">
+                  <label class="label" for="ip_addr">Public IPv4</label>
+                  <input class="input as-mono" id="ip_addr" bind:value={newIpAddr} placeholder="203.0.113.50" required />
+                </div>
               </div>
-              <div class="col col-1-4"><input class="input" type="number" min="0" bind:value={newIpPrice} placeholder="cents/mo" /></div>
+              <div class="col col-1-4">
+                <div class="field">
+                  <label class="label" for="ip_kind">Kind</label>
+                  <select class="select" id="ip_kind" bind:value={newIpKind}>
+                    <option value="dedicated">Dedicated</option>
+                    <option value="floating">Floating</option>
+                  </select>
+                </div>
+              </div>
+              <div class="col col-1-4">
+                <div class="field">
+                  <label class="label" for="ip_pr">Price (cents/mo)</label>
+                  <input class="input" id="ip_pr" type="number" min="0" bind:value={newIpPrice} />
+                </div>
+              </div>
             </div>
             <div style="margin-top: 0.5rem"><button class="button button-sm" type="submit">+ Add Public IP</button></div>
           </form>
@@ -547,7 +584,7 @@
                         onclick={() => toggleIpManaged(ip)}
                       >{ip.managed ? 'On' : 'Off'}</button>
                     </td>
-                    <td class="as-mono" style="font-size: var(--text-xs)">{ip.assigned_container_id || 'Available'}</td>
+                    <td style="font-size: var(--text-xs)">{ip.assigned_container_name || (ip.assigned_container_id ? 'Assigned' : 'Available')}</td>
                     <td><button class="button button-destructive button-sm" type="button" disabled={Boolean(ip.assigned_container_id)} onclick={() => removeIpPool(ip)}>Remove</button></td>
                   </tr>
                 {:else}

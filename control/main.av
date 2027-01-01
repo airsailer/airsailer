@@ -285,6 +285,7 @@ fn main {
       }
     }
     init_db.close()
+    shared_typing = Mutex.new(Hash(String, String).new())
 
     // Launch dedicated ephemeral join TLS listener on port 9444 when --join-host is configured.
     if join_host.size > 0 && ctrl_chain_file.size > 0 && ctrl_key_file.size > 0 {
@@ -341,13 +342,14 @@ fn main {
       t_jfw = join_firewall
       t_gate = fw_gate
       t_cache = fw_cache
+      t_typing = shared_typing
       _ = spawn {
         switch tls.listen(t_port, t_chain, t_key, t_host, t_ca) {
           case t_listener: tls.Listener {
             defer t_listener.close()
             t_client = AgentClient.mtls_client(t_ca, t_chain, t_key)
             t_jsvc = JoinService.create(t_key32, JoinFirewall.system(), t_jport, t_jpub, t_jfw, t_gate, t_host, t_port, t_cache)
-            t_api = ControlApi.new(t_db_path, t_key32, t_tok, t_client, t_jsvc)
+            t_api = ControlApi.new(t_db_path, t_key32, t_tok, t_client, t_jsvc, t_typing)
             switch ControlDb.open(t_db_path, false) {
               case t_cdb: ControlDb {
                 defer t_cdb.close()
@@ -474,6 +476,7 @@ fn main {
       w_cache = fw_cache
       w_thost = tether_host
       w_tport = tether_port
+      w_typing = shared_typing
       _ = spawn {
         w_client = if w_ca.size > 0 && w_crt.size > 0 && w_key.size > 0 {
           AgentClient.mtls_client(w_ca, w_crt, w_key)
@@ -481,7 +484,7 @@ fn main {
           AgentClient.http_client()
         }
         w_jsvc = JoinService.create(w_key32, JoinFirewall.system(), w_jport, w_jpub, w_jfw, w_gate, w_thost, w_tport, w_cache)
-        w_api = ControlApi.new(w_db, w_key32, w_tok, w_client, w_jsvc)
+        w_api = ControlApi.new(w_db, w_key32, w_tok, w_client, w_jsvc, w_typing)
         switch ControlDb.open(w_db, false) {
           case w_cdb: ControlDb {
             defer w_cdb.close()

@@ -302,7 +302,7 @@
       </div>
       <div class="dialog-footer">
         <button class="button button-outline" type="button" onclick={() => { showRecModal = false; }}>Cancel</button>
-        <button class="button" type="submit">Add Record</button>
+        <button class="button" type="submit">{editingRecId ? 'Save Record' : 'Add Record'}</button>
       </div>
     </div>
   </form>

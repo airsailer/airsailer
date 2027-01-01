@@ -17,6 +17,9 @@ pub struct UserRow {
   pub email: String
   pub role: String
   pub totp_enabled: Bool
+  pub first_name: String = ""
+  pub last_name: String = ""
+  pub staff_role_id: String = ""
 }
 
 pub struct SessionRow {
@@ -668,6 +671,17 @@ pub class ControlDb {
     self.exec_sql("CREATE INDEX IF NOT EXISTS idx_containers_node_state ON containers(node_id, state, shared_cpu);")?
     self.exec_sql("CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);")?
     self.exec_sql("CREATE INDEX IF NOT EXISTS idx_services_project ON services(project_id);")?
+    self.exec_sql("CREATE INDEX IF NOT EXISTS idx_support_messages_ticket ON support_messages(ticket_id, created_at);")?
+    self.exec_sql("CREATE INDEX IF NOT EXISTS idx_support_tickets_user ON support_tickets(user_id, updated_at DESC);")?
+    self.exec_sql("CREATE INDEX IF NOT EXISTS idx_support_tickets_queue ON support_tickets(status, holder_user_id, updated_at DESC);")?
+    self.exec_sql("CREATE INDEX IF NOT EXISTS idx_dns_records_zone ON dns_records(zone_id, name, rtype);")?
+    self.exec_sql("CREATE INDEX IF NOT EXISTS idx_proxies_project ON proxies(project_id);")?
+    self.exec_sql("CREATE INDEX IF NOT EXISTS idx_certificates_project ON certificates(project_id);")?
+    self.exec_sql("CREATE INDEX IF NOT EXISTS idx_ip_pools_ctr ON ip_pools(assigned_container_id);")?
+    self.exec_sql("CREATE INDEX IF NOT EXISTS idx_ip_pools_managed_proj ON ip_pools(managed, assigned_project_id);")?
+    self.exec_sql("CREATE INDEX IF NOT EXISTS idx_operation_jobs_user ON operation_jobs(user_id, created_at DESC);")?
+    self.exec_sql("CREATE INDEX IF NOT EXISTS idx_audit_log_action ON audit_log(action, id DESC);")?
+    self.exec_sql("CREATE INDEX IF NOT EXISTS idx_backup_policies_project ON backup_policies(project_id);")?
   }
 
   // Rebuilds legacy dns_zones tables that still carry a column-level UNIQUE(domain)
@@ -1257,7 +1271,7 @@ pub class ControlDb {
   }
 
   pub fn list_users: Array(UserRow) | ControlError {
-    st = self.prep("SELECT id, email, role, totp_enabled FROM users ORDER BY created_at ASC")?
+    st = self.prep("SELECT id, email, role, totp_enabled, COALESCE(first_name, ''), COALESCE(last_name, ''), COALESCE(staff_role_id, '') FROM users ORDER BY created_at ASC")?
     defer { _ = st.close() }
     out: Array(UserRow) = []
     while step_checked(st)? {
@@ -1265,7 +1279,10 @@ pub class ControlDb {
         id: st.col_text(0),
         email: st.col_text(1),
         role: st.col_text(2),
-        totp_enabled: st.col_int(3) == 1
+        totp_enabled: st.col_int(3) == 1,
+        first_name: st.col_text(4),
+        last_name: st.col_text(5),
+        staff_role_id: st.col_text(6)
       })
     }
     out
@@ -4892,14 +4909,26 @@ pub class ControlDb {
     true
   }
 
-  pub fn list_staff_users: Array(Array(String)) | ControlError {
+  pub fn list_staff_users(required_perm: String = ""): Array(Array(String)) | ControlError {
     st = self.prep("SELECT u.id, u.email, u.role, COALESCE(u.first_name, ''), COALESCE(u.last_name, ''), COALESCE(sr.name, ''), COALESCE(sp.permissions_csv, ''), COALESCE(sr.permissions_csv, '') FROM users u LEFT JOIN staff_roles sr ON sr.id = u.staff_role_id LEFT JOIN staff_permissions sp ON sp.user_id = u.id ORDER BY u.email ASC")?
     defer { _ = st.close() }
     out: Array(Array(String)) = []
     while step_checked(st)? {
       role = st.col_text(2)
       eff = merge_perm_csvs(st.col_text(6), st.col_text(7))
-      if role == "super_admin" || role == "admin" || eff.size > 0 {
+      is_adm = role == "super_admin" || role == "admin"
+      perm_ok = if required_perm.size == 0 {
+        is_adm || eff.size > 0
+      } else if is_adm {
+        true
+      } else {
+        found = false
+        for p in eff.split(",") {
+          if p.strip() == required_perm { found = true }
+        }
+        found
+      }
+      if perm_ok {
         dname = format_display_name(st.col_text(3), st.col_text(4), "Staff")
         rlabel = if st.col_text(5).size > 0 { st.col_text(5) } else { role }
         out.push([st.col_text(0), st.col_text(1), dname, rlabel, role])
@@ -5056,9 +5085,9 @@ pub class ControlDb {
   pub fn mark_support_ticket_read(ticket_id: String, is_staff_viewer: Bool): Void | ControlError {
     ts = time.now().unix_ms()
     sql = if is_staff_viewer {
-      "UPDATE support_tickets SET staff_last_read_at = ?1 WHERE id = ?2"
+      "UPDATE support_tickets SET staff_last_read_at = ?1 WHERE id = ?2 AND updated_at > COALESCE(staff_last_read_at, 0)"
     } else {
-      "UPDATE support_tickets SET customer_last_read_at = ?1 WHERE id = ?2"
+      "UPDATE support_tickets SET customer_last_read_at = ?1 WHERE id = ?2 AND updated_at > COALESCE(customer_last_read_at, 0)"
     }
     st = self.prep(sql)?
     defer { _ = st.close() }
@@ -5567,9 +5596,9 @@ pub class ControlDb {
 
   pub fn list_ip_pool_entries(project_id: String = "", include_all: Bool = false): Array(Array(String)) | ControlError {
     st = if include_all {
-      self.prep("SELECT id, cluster_id, ip_address, kind, price_cents_mo, assigned_container_id, assigned_project_id, created_at, COALESCE(node_id, ''), COALESCE(managed, 1) FROM ip_pools ORDER BY node_id, kind, ip_address")?
+      self.prep("SELECT ip.id, ip.cluster_id, ip.ip_address, ip.kind, ip.price_cents_mo, ip.assigned_container_id, ip.assigned_project_id, ip.created_at, COALESCE(ip.node_id, ''), COALESCE(ip.managed, 1), COALESCE(c.name, '') FROM ip_pools ip LEFT JOIN containers c ON c.id = ip.assigned_container_id ORDER BY ip.node_id, ip.kind, ip.ip_address")?
     } else {
-      self.prep("SELECT id, cluster_id, ip_address, kind, price_cents_mo, assigned_container_id, assigned_project_id, created_at, COALESCE(node_id, ''), COALESCE(managed, 1) FROM ip_pools WHERE COALESCE(managed, 1) = 1 AND (assigned_project_id = '' OR assigned_project_id = ?1) ORDER BY node_id, kind, ip_address")?
+      self.prep("SELECT ip.id, ip.cluster_id, ip.ip_address, ip.kind, ip.price_cents_mo, ip.assigned_container_id, ip.assigned_project_id, ip.created_at, COALESCE(ip.node_id, ''), COALESCE(ip.managed, 1), COALESCE(c.name, '') FROM ip_pools ip LEFT JOIN containers c ON c.id = ip.assigned_container_id WHERE COALESCE(ip.managed, 1) = 1 AND (ip.assigned_project_id = '' OR ip.assigned_project_id = ?1) ORDER BY ip.node_id, ip.kind, ip.ip_address")?
     }
     defer { _ = st.close() }
     if !include_all { bind_t(st, 1, project_id)? }
@@ -5585,7 +5614,8 @@ pub class ControlDb {
         st.col_text(6),
         st.col_int(7).to_s(),
         st.col_text(8),
-        st.col_int(9).to_s()
+        st.col_int(9).to_s(),
+        st.col_text(10)
       ])
     }
     out

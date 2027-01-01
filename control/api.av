@@ -119,10 +119,11 @@ pub class ControlApi {
     self.enc_key32,
     self.agent_auth_token,
     self.agent,
-    join_svc: JoinService? = nil
+    join_svc: JoinService? = nil,
+    typing_state: Mutex(Hash(String, String))? = nil
   ) {
     self.join_svc = join_svc ?? JoinService.create(self.enc_key32, JoinFirewall.system(), 9444, "127.0.0.1", false)
-    self.typing_state = Mutex.new(Hash(String, String).new())
+    self.typing_state = typing_state ?? Mutex.new(Hash(String, String).new())
   }
 
   fn can_access_project(cdb: ControlDb, sess: SessionRow, project_id: String): Bool {
@@ -494,11 +495,7 @@ pub class ControlApi {
     }
 
     // Optional Support System (gated by support_enabled)
-    if path == "/api/v1/support/staff" && method == "GET" {
-      if !self.can_staff_support(cdb, sess, "support.read") { return err_resp(403, "staff support access required") }
-      return self.handle_list_support_staff(cdb)
-    }
-    if path == "/api/v1/support/tickets" || path.starts_with("/api/v1/support/tickets/") {
+    if path == "/api/v1/support/staff" || path == "/api/v1/support/tickets" || path.starts_with("/api/v1/support/tickets/") {
       sup_on = (switch cdb.get_setting("support_enabled", "0") {
         case s: String { s }
         case ControlError { "0" }
@@ -506,6 +503,10 @@ pub class ControlApi {
       if !sup_on && !is_admin(sess) {
         return err_resp(403, "support service is disabled on this platform")
       }
+    }
+    if path == "/api/v1/support/staff" && method == "GET" {
+      if !self.can_staff_support(cdb, sess, "support.read") { return err_resp(403, "staff support access required") }
+      return self.handle_list_support_staff(cdb)
     }
     if path == "/api/v1/support/tickets" {
       if method == "GET" { return self.handle_list_support_tickets(cdb, sess, req.query()) }
@@ -1120,16 +1121,12 @@ pub class ControlApi {
     }
     parts: Array(String) = []
     for u in users {
-      meta = switch cdb.get_user_profile_meta(u.id) {
-        case xs: Array(String) { xs }
-        case ControlError { ["", "", ""] }
-      }
       b = json.Json.object()
       b.set("id", u.id)
       b.set("email", u.email)
-      b.set("first_name", meta[0])
-      b.set("last_name", meta[1])
-      b.set("staff_role_id", meta[2])
+      b.set("first_name", u.first_name)
+      b.set("last_name", u.last_name)
+      b.set("staff_role_id", u.staff_role_id)
       b.set("role", u.role)
       b.set("totp_enabled", u.totp_enabled)
       parts.push(b.end().to_s())
@@ -1935,6 +1932,9 @@ pub class ControlApi {
     if node.status == "revoked" || is_node_revoked(cdb, node.id) {
       return err_resp(403, "node '${node.name}' certificate has been revoked")
     }
+    if disk_gb > 0 && disk_gb < ct.disk_gb {
+      return err_resp(400, "online disk shrinking is not supported (current=${ct.disk_gb} GB, requested=${disk_gb} GB)")
+    }
     if node.agent_url.size > 0 {
       rb = json.Json.object()
       if disk_gb > 0 { rb.set("disk_gb", disk_gb) }
@@ -2263,12 +2263,12 @@ pub class ControlApi {
       bundle = if tls_mode == "custom_origin" {
         cpem = doc.str("cert_pem") ?? ""
         kpem = doc.str("key_pem") ?? ""
-        switch import_origin_certificate(self.enc_key32, cpem, kpem, project_id) {
+        switch import_origin_certificate(self.enc_key32, cpem, kpem, "cert:${project_id}") {
           case b: CertBundle { b }
           case err: ControlError { return err_resp(400, err.message()) }
         }
       } else {
-        switch generate_self_signed(self.enc_key32, domains_list[0], 365, project_id) {
+        switch generate_self_signed(self.enc_key32, domains_list[0], 365, "cert:${project_id}") {
           case b: CertBundle { b }
           case err: ControlError { return err_resp(400, err.message()) }
         }
@@ -2285,7 +2285,7 @@ pub class ControlApi {
           if n.agent_url.size > 0 { inline_cert_nodes.push(n) }
         }
         if inline_cert_nodes.size > 0 {
-          if plain_k = decrypt_secret(self.enc_key32, crt_row.privkey_enc, project_id) {
+          if plain_k = decrypt_secret(self.enc_key32, crt_row.privkey_enc, "cert:${project_id}") {
             _ = self.agent.fanout_sync_certificate(inline_cert_nodes, crt_row.id, crt_row.fullchain_pem, plain_k, self.agent_auth_token)
           }
         }
@@ -2454,6 +2454,10 @@ pub class ControlApi {
     seen4: Hash(String, Bool) = [:]
     seen6: Hash(String, Bool) = [:]
     for n in nodes {
+      if !can_staff_region {
+        n_cid = if meta = metas.get(n.id) { meta[0] } else { "" }
+        if !allowed_clusters.has(n_cid) { continue }
+      }
       if target_nids.size > 0 && !target_nids.has(n.id) { continue }
       if n.public_ip.size > 0 && !seen4.has(n.public_ip) {
         seen4[n.public_ip] = true
@@ -3228,7 +3232,7 @@ pub class ControlApi {
   }
 
   fn handle_list_support_staff(cdb: ControlDb): http.Response {
-    rows = switch cdb.list_staff_users() {
+    rows = switch cdb.list_staff_users("support.read") {
       case xs: Array(Array(String)) { xs }
       case err: ControlError { return err_resp(500, err.message()) }
     }
@@ -3287,7 +3291,7 @@ pub class ControlApi {
       _ = cdb.create_notification(holder_uid, "support", title, body)
       return
     }
-    if staff_list = cdb.list_staff_users() {
+    if staff_list = cdb.list_staff_users("support.read") {
       for st in staff_list {
         if st[0] != exclude_uid {
           _ = cdb.create_notification(st[0], "support", title, body)
@@ -3360,9 +3364,20 @@ pub class ControlApi {
     }
     fb = if is_owner { "Customer" } else { "Staff" }
     dname = format_display_name(sess.first_name, sess.last_name, fb)
-    exp = time.now().unix_ms() + 4500
+    now_ms = time.now().unix_ms()
+    exp = now_ms + 4500
     k = "${tid}|${sess.user_id}"
     self.typing_state.with((m: Hash(String, String)) {
+      stale: Array(String) = []
+      for ek in m.keys() {
+        raw = m[ek] ?? ""
+        if sep = raw.index_of("|") {
+          if (raw.slice(0, sep).to_i() ?? 0) <= now_ms { stale.push(ek) }
+        } else {
+          stale.push(ek)
+        }
+      }
+      for sk in stale { _ = m.delete(sk) }
       m[k] = "${exp}|${dname}"
     })
     ok_json("{\"ok\":true}")
@@ -3374,7 +3389,8 @@ pub class ControlApi {
       case nil { return err_resp(404, "support ticket not found") }
       case err: ControlError { return err_resp(500, err.message()) }
     }
-    if t.user_id != sess.user_id && !self.can_staff_support(cdb, sess, "support.read") {
+    is_st = self.can_staff_support(cdb, sess, "support.read")
+    if t.user_id != sess.user_id && !is_st {
       return err_resp(403, "access denied to support ticket")
     }
     _ = cdb.mark_support_ticket_read(tid, t.user_id != sess.user_id)
@@ -3382,22 +3398,31 @@ pub class ControlApi {
       case xs: Array(SupportMessageRow) { xs }
       case err: ControlError { return err_resp(500, err.message()) }
     }
+    unread_sup = switch cdb.count_unread_support_for_user(sess.user_id, is_st) {
+      case c: Int { c }
+      case ControlError { 0 }
+    }
     now_ms = time.now().unix_ms()
     prefix = "${tid}|"
     self_key = "${tid}|${sess.user_id}"
     typers: Array(String) = []
     self.typing_state.with((m: Hash(String, String)) {
+      stale: Array(String) = []
       for k in m.keys() {
-        if !k.starts_with(prefix) || k == self_key { continue }
         raw = m[k] ?? ""
         if sep = raw.index_of("|") {
           exp = raw.slice(0, sep).to_i() ?? 0
           nm = raw.slice(sep + 1, raw.size)
-          if exp > now_ms && nm.size > 0 && !typers.has(nm) {
+          if exp <= now_ms {
+            stale.push(k)
+          } else if k.starts_with(prefix) && k != self_key && nm.size > 0 && !typers.has(nm) {
             typers.push(nm)
           }
+        } else {
+          stale.push(k)
         }
       }
+      for sk in stale { _ = m.delete(sk) }
     })
     mparts: Array(String) = []
     for m in msgs {
@@ -3414,12 +3439,12 @@ pub class ControlApi {
     tb.set("status", t.status)
     tb.set("holder_user_id", t.holder_user_id)
     tb.set("holder_name", t.holder_name)
+    tb.set("unread_support", unread_sup)
     _ = tb.key("typing").arr()
     for nm in typers { _ = tb.add(nm) }
     _ = tb.end()
     t_json = tb.end().to_s()
-    // Inject messages array cleanly
-    ok_json("{\"status\":\"${t.status}\",\"holder_user_id\":\"${t.holder_user_id}\",\"meta\":${t_json},\"messages\":[${mparts.join(",")}]}")
+    ok_json("{\"meta\":${t_json},\"messages\":[${mparts.join(",")}]}")
   }
 
   fn handle_add_support_message(cdb: ControlDb, sess: SessionRow, tid: String, body: String): http.Response {
@@ -3452,7 +3477,7 @@ pub class ControlApi {
     // Clear sender's typing indicator immediately on send
     k = "${tid}|${sess.user_id}"
     self.typing_state.with((mp: Hash(String, String)) {
-      mp[k] = "0|"
+      _ = mp.delete(k)
     })
     if kind == "staff" {
       _ = cdb.create_notification(t.user_id, "support", "New reply on '${t.subject}'", msg)
@@ -3660,19 +3685,27 @@ pub class ControlApi {
         empty
       }
     }
+    metas = switch cdb.list_all_node_cluster_meta() {
+      case m: Hash(String, Array(String)) { m }
+      case ControlError { return [] }
+    }
+    caps = switch cdb.list_all_node_cpu_capacities() {
+      case m: Hash(String, NodeCpuCapacity) { m }
+      case ControlError { Hash(String, NodeCpuCapacity).new() }
+    }
     out: Array(SchedulerNode) = []
     for t in tels {
-      meta = switch cdb.get_node_cluster_and_cordon(t.node_id) {
+      meta = switch metas.get(t.node_id) {
         case m: Array(String) { m }
-        case ControlError { continue }
+        case nil { continue }
       }
       if !enabled_cls.has(meta[0]) { continue }
       if cluster_id.size > 0 && meta[0] != cluster_id { continue }
       npm = if meta.size > 5 && meta[5].size > 0 { meta[5] } else { "all" }
       if plan_mode.size > 0 && plan_mode != "all" && npm != "all" && npm != plan_mode { continue }
-      cap = switch cdb.get_node_cpu_capacity(t.node_id) {
+      cap = switch caps.get(t.node_id) {
         case c: NodeCpuCapacity { c }
-        case ControlError {
+        case nil {
           NodeCpuCapacity { total_cores: 0, exclusive_cores: 0, shared_millicores: 0, shared_physical_cores: 0, available_exclusive_cores: 0, available_shared_millicores: 0 }
         }
       }
@@ -5082,6 +5115,7 @@ pub class ControlApi {
       b.set("kind", r[3])
       b.set("price_cents_mo", r[4].to_i() ?? 0)
       b.set("assigned_container_id", r[5])
+      b.set("assigned_container_name", if r.size > 10 { r[10] } else { "" })
       b.set("assigned_project_id", r[6])
       b.set("node_id", if r.size > 8 { r[8] } else { "" })
       b.set("managed", if r.size > 9 { r[9] == "1" } else { true })
@@ -5098,9 +5132,14 @@ pub class ControlApi {
     node_id = (doc.str("node_id") ?? "").strip()
     cid = (doc.str("cluster_id") ?? "cls_hil1").strip()
     if node_id.size > 0 {
+      switch cdb.get_node(node_id) {
+        case nil { return err_resp(404, "node '${node_id}' not found") }
+        case err: ControlError { return err_resp(500, err.message()) }
+        else { }
+      }
       nmeta = switch cdb.get_node_cluster_and_cordon(node_id) {
         case xs: Array(String) { xs }
-        case err: ControlError { return err_resp(404, "node '${node_id}' not found: ${err.message()}") }
+        case err: ControlError { return err_resp(500, err.message()) }
       }
       if nmeta.size > 0 && nmeta[0].size > 0 { cid = nmeta[0] }
     }
@@ -5147,6 +5186,13 @@ pub class ControlApi {
     }
     price = doc.int("price_cents_mo") ?? -1
     node_id = (doc.str("node_id") ?? "").strip()
+    if node_id.size > 0 {
+      switch cdb.get_node(node_id) {
+        case nil { return err_resp(404, "node '${node_id}' not found") }
+        case err: ControlError { return err_resp(500, err.message()) }
+        else { }
+      }
+    }
     ok = switch cdb.update_ip_pool_entry(ip_id, managed, kind, price, node_id) {
       case b: Bool { b }
       case err: ControlError {
@@ -5278,6 +5324,9 @@ pub class ControlApi {
     pub_ip = entry[2]
     ctr_id = entry[5]
     proj_id = entry[6]
+    if proj_id.size == 0 && !is_admin(sess) {
+      return err_resp(403, "access denied to unassigned public IP")
+    }
     if proj_id.size > 0 && !self.can_write_project(cdb, sess, proj_id) {
       return err_resp(403, "access denied to public IP")
     }

@@ -130,7 +130,11 @@
       distro_release: cRelease,
       storage_tier: cTier
     };
-    if (createMode === 'plan' && cPlanId) {
+    if (createMode === 'plan') {
+      if (!cPlanId) {
+        notify('Select a pre-configured plan first', true);
+        return;
+      }
       payload.plan_id = cPlanId;
     } else {
       payload.vcpus = Number(cVcpus);
@@ -150,13 +154,28 @@
   }
 
   async function powerAction(c, action) {
-    try {
-      await api('POST', `/api/v1/containers/${encodeURIComponent(c.id)}/${action}`);
-      notify(`Server '${c.name}' ${action}ed`);
-      await loadTab('computing');
-    } catch (err) {
-      notify(err.message, true);
+    const run = async () => {
+      try {
+        await api('POST', `/api/v1/containers/${encodeURIComponent(c.id)}/${action}`);
+        const verb = action === 'stop' ? 'stopped' : action === 'start' ? 'started' : 'restarted';
+        notify(`Server '${c.name}' ${verb}`);
+        await loadTab('computing');
+      } catch (err) {
+        notify(err.message, true);
+      }
+    };
+    if (action === 'stop' || action === 'restart') {
+      openConfirm(
+        `${action === 'stop' ? 'Stop' : 'Restart'} Cloud Server '${c.name}'?`,
+        action === 'stop'
+          ? 'This will shut down the running server and pause its auto-recovery monitor.'
+          : 'This will reboot the running server.',
+        action === 'stop' ? 'Stop Server' : 'Restart Server',
+        run
+      );
+      return;
     }
+    await run();
   }
 
   function deleteServer(c) {
@@ -316,7 +335,7 @@
               </td>
             </tr>
           {:else}
-            <tr><td colspan="6" class="as-muted">No cloud servers in this project yet.</td></tr>
+            <tr><td colspan="7" class="as-muted">No cloud servers in this project yet.</td></tr>
           {/each}
         </tbody>
       </table>

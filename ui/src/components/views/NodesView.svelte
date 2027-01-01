@@ -380,13 +380,13 @@
                       <div><strong>Allowed Plans:</strong> <span class="badge badge-outline">{nd?.allowed_plan_modes || 'all'}</span></div>
                     </div>
                     <hr class="menu-sep" />
-                    <button class="menu-item" type="button" role="menuitem" onclick={() => openEditNode(n, nd)}>
+                    <button class="menu-item" type="button" role="menuitem" onclick={(e) => { e.currentTarget.closest('[popover]')?.hidePopover?.(); openEditNode(n, nd); }}>
                       Edit Region &amp; Storage Tiers
                     </button>
-                    <button class="menu-item" type="button" role="menuitem" onclick={() => toggleCordon(n, Boolean(nd?.cordoned))}>
+                    <button class="menu-item" type="button" role="menuitem" onclick={(e) => { e.currentTarget.closest('[popover]')?.hidePopover?.(); toggleCordon(n, Boolean(nd?.cordoned)); }}>
                       {nd?.cordoned ? 'Uncordon Node' : 'Cordon (Drain) Node'}
                     </button>
-                    <button class="menu-item" type="button" role="menuitem" data-variant="destructive" onclick={() => revokeNodeCert(n)}>
+                    <button class="menu-item" type="button" role="menuitem" data-variant="destructive" onclick={(e) => { e.currentTarget.closest('[popover]')?.hidePopover?.(); revokeNodeCert(n); }}>
                       Revoke Node Certificate
                     </button>
                   </div>

@@ -578,12 +578,8 @@ pub class AgentService {
       }
     }
 
-    if gb > 0 {
-      switch self.sail.resize_disk(name, gb, fstype) {
-        case err: SailError { return json_err(400, err.message()) }
-        else { }
-      }
-    }
+    // Apply reversible RAM/cgroup2 resize before irreversible LVM disk extension so a live
+    // cgroup failure never leaves disk expanded out-of-sync with control-plane metadata.
     if ram_mb > 0 {
       ed = switch LxcConfigEditor.load(cfg_path) {
         case e: LxcConfigEditor { e }
@@ -607,6 +603,12 @@ pub class AgentService {
           }
           else { }
         }
+      }
+    }
+    if gb > 0 {
+      switch self.sail.resize_disk(name, gb, fstype) {
+        case err: SailError { return json_err(400, err.message()) }
+        else { }
       }
     }
     json_ok("{\"ok\":true}")

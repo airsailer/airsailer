@@ -31,7 +31,16 @@
     profile: 'Profile & Security'
   };
 
+  const PATH_TITLES = {
+    '/admin/ips': 'Public IP Pools',
+    '/admin/backups': 'Backup Service',
+    '/admin/email': 'Email (SMTP)',
+    '/admin/support': 'Support Desk',
+    '/admin/ops': 'Platform Services'
+  };
+
   let currentTab = $derived(tabForPath(route.path));
+  let currentTitle = $derived(PATH_TITLES[route.path] || TAB_TITLES[currentTab] || currentTab);
   let activeProjObj = $derived(store.projects.find(p => p.id === store.activeProject) || store.projects[0] || null);
   let unreadNotifCount = $derived(store.data.notifications.filter(n => !n.read).length);
   let unreadSupportCount = $derived(Number(store.me?.unread_support || 0));
@@ -45,13 +54,24 @@
     const t = tabForPath(route.path);
     const paramId = route.params?.id || '';
     if (typeof document !== 'undefined') {
-      document.title = `${TAB_TITLES[t] || t} — Airsailer`;
+      document.title = `${PATH_TITLES[route.path] || TAB_TITLES[t] || t} — Airsailer`;
     }
     untrack(() => {
       store.tab = t;
       loadTab(t, false, paramId);
     });
   });
+
+  async function openNotification(n) {
+    if (!n.read) {
+      store.data.notifications = store.data.notifications.map(x => x.id === n.id ? { ...x, read: true } : x);
+      api('POST', `/api/v1/notifications/${encodeURIComponent(n.id)}/read`).catch(() => {});
+    }
+    if (n.kind === 'support') {
+      document.getElementById('as-notif-pop')?.hidePopover?.();
+      goto('/support');
+    }
+  }
 
   async function markAllNotificationsRead() {
     try {
@@ -101,7 +121,7 @@
         <ol class="breadcrumb">
           <li>{activeProjObj?.name || 'Airsailer'}</li>
           <li class="breadcrumb-sep" aria-hidden="true">/</li>
-          <li aria-current="page">{TAB_TITLES[currentTab] || currentTab}</li>
+          <li aria-current="page">{currentTitle}</li>
         </ol>
       </nav>
 
@@ -167,7 +187,7 @@
             <button
               type="button"
               style="display: block; width: 100%; text-align: left; background: none; border: 0; cursor: pointer; padding: 0.375rem; border-radius: var(--radius-sm); opacity: {n.read ? 0.65 : 1}"
-              onclick={() => { if (n.kind === 'support') { document.getElementById('as-notif-pop')?.hidePopover?.(); goto('/support'); } }}
+              onclick={() => openNotification(n)}
             >
               <div class="cluster" style="justify-content: space-between; gap: 0.375rem">
                 <div style="font-size: var(--text-xs); font-weight: 600">{n.title}</div>
@@ -193,7 +213,7 @@
             <div class="alert-title">Bootstrap Mode — No Tether Device Enrolled</div>
             <div class="alert-description">
               Direct Web UI login is temporarily allowed for super_admin only. Enroll your workstation under
-              <a class="button button-link button-sm" href="/admin/tether">Access &amp; System → Tether</a>
+              <a class="button button-link button-sm" href="/admin/tether">Commercial &amp; Access → Tether</a>
               to automatically lock all admin and staff logins to airsailer-tether mTLS.
             </div>
           </div>

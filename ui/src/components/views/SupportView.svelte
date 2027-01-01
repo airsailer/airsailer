@@ -1,7 +1,7 @@
 <script>
   import { onDestroy } from 'svelte';
   import { goto, route } from 'alumna';
-  import { store, api, notify, loadTab, isStaff } from '../store.svelte';
+  import { store, api, notify, loadTab, isStaff, openConfirm } from '../store.svelte';
   import Dialog from '../ui/Dialog.svelte';
 
   let showNew = $state(false);
@@ -15,6 +15,7 @@
   let typers = $state([]);
   let lastTypingSent = 0;
   let liveTimer = null;
+  let liveInFlight = false;
 
   let routeTid = $derived(route.params?.id || '');
   let activeTicket = $derived(routeTid ? (store.data.supportTickets.find(t => t.id === routeTid) || null) : null);
@@ -45,7 +46,9 @@
   }
 
   async function pollLive(tid) {
-    if (!tid) return;
+    if (!tid || liveInFlight) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
+    liveInFlight = true;
     try {
       const r = await api('GET', `/api/v1/support/tickets/${encodeURIComponent(tid)}/live`);
       if (route.params?.id !== tid) return;
@@ -53,17 +56,33 @@
         store.data.supportMessages = r.messages;
       }
       typers = Array.isArray(r.meta?.typing) ? r.meta.typing : [];
-    } catch {}
+      if (store.me && typeof r.meta?.unread_support === 'number') {
+        store.me.unread_support = r.meta.unread_support;
+      }
+      const idx = store.data.supportTickets.findIndex(t => t.id === tid);
+      if (idx >= 0 && store.data.supportTickets[idx].unread) {
+        store.data.supportTickets[idx] = { ...store.data.supportTickets[idx], unread: false };
+      }
+    } catch {} finally {
+      liveInFlight = false;
+    }
   }
 
   $effect(() => {
     const tid = routeTid;
+    const isClosed = activeTicket?.status === 'closed';
     stopLive();
     if (!tid) return;
     store.data.activeTicketId = tid;
     pollLive(tid);
+    if (isClosed) return;
     liveTimer = setInterval(() => pollLive(tid), 1500);
-    return () => stopLive();
+    const onVis = () => { if (!document.hidden) pollLive(tid); };
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVis);
+    return () => {
+      stopLive();
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVis);
+    };
   });
 
   onDestroy(() => stopLive());
@@ -133,13 +152,25 @@
       showTransfer = true;
       return;
     }
-    try {
-      await api('POST', `/api/v1/support/tickets/${encodeURIComponent(activeTicket.id)}/action`, { action });
-      notify(`Ticket ${action} completed`);
-      await loadTab('support', true, activeTicket.id);
-    } catch (err) {
-      notify(err.message, true);
+    const run = async () => {
+      try {
+        await api('POST', `/api/v1/support/tickets/${encodeURIComponent(activeTicket.id)}/action`, { action });
+        notify(`Ticket ${action} completed`);
+        await loadTab('support', false, activeTicket.id);
+      } catch (err) {
+        notify(err.message, true);
+      }
+    };
+    if (action === 'close') {
+      openConfirm(
+        `Close ticket "${activeTicket.subject}"?`,
+        'Closing this ticket prevents further replies from both customer and staff.',
+        'Close Ticket',
+        run
+      );
+      return;
     }
+    await run();
   }
 
   async function submitTransfer(e) {
