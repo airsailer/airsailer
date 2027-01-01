@@ -730,7 +730,13 @@ pub class AgentService {
         })
       }
     }
-    void_result(AgentFirewall.system().apply_isolation(cidr, pols))
+    flush_ips: Array(String) = []
+    if f_iter = doc.arr("flush_ips") {
+      for f in f_iter {
+        if s = f.str() { flush_ips.push(s) }
+      }
+    }
+    void_result(AgentFirewall.system().apply_isolation(cidr, pols, flush_ips))
   }
 
   fn handle_acme_challenge(body: String, remove: Bool): http.Response {

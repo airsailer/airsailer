@@ -264,6 +264,7 @@ pub class JoinService {
   pub fw_gate: Mutex(Int)?
   pub tether_host: String
   pub tether_port: Int
+  pub fw_cache: Mutex(Array(String))?
 
   pub fn self.create(
     enc_key32: Bytes,
@@ -273,10 +274,11 @@ pub class JoinService {
     sync_firewall: Bool = false,
     fw_gate: Mutex(Int)? = nil,
     tether_host: String = "",
-    tether_port: Int = 9445
+    tether_port: Int = 9445,
+    fw_cache: Mutex(Array(String))? = nil
   ): JoinService {
     eff_th = if tether_host.size > 0 { tether_host } else { control_join_host }
-    JoinService.new(enc_key32, firewall, join_port, control_join_host, sync_firewall, fw_gate, eff_th, tether_port)
+    JoinService.new(enc_key32, firewall, join_port, control_join_host, sync_firewall, fw_gate, eff_th, tether_port, fw_cache)
   }
 
   fn initialize(
@@ -287,18 +289,32 @@ pub class JoinService {
     self.sync_firewall,
     self.fw_gate,
     self.tether_host = "",
-    self.tether_port = 9445
+    self.tether_port = 9445,
+    self.fw_cache = nil
   ) {
   }
 
   // Synchronizes `table inet airsailer_join` with all currently active pending join IPs,
   // serialized by `fw_gate` when provided so concurrent 8080/9444 handlers cannot race.
+  // When `fw_cache` is provided, skips spawning `nft -f` if the sorted allowed-IP set is unchanged.
   pub fn sync_active_firewall(cdb: ControlDb): Void | ControlError {
     if !self.sync_firewall {
       return
     }
     do_sync = (): Void | ControlError {
       ips = cdb.active_join_allowed_ips()?
+      key = ips.join(",")
+      if cache = self.fw_cache {
+        unchanged = cache.with((arr: Array(String)): Bool { arr.size > 0 && arr[0] == key })
+        if unchanged {
+          return
+        }
+        self.firewall.sync_allowed_ips(self.join_port, ips)?
+        cache.with((arr: Array(String)) {
+          if arr.size > 0 { arr[0] = key } else { arr.push(key) }
+        })
+        return
+      }
       self.firewall.sync_allowed_ips(self.join_port, ips)
     }
     if gate = self.fw_gate {

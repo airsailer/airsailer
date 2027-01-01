@@ -623,6 +623,10 @@ pub class AgentClient {
     self.call_ok("DELETE", node.agent_url, "/v1/acme/challenge", b.end().to_s(), auth_token)
   }
 
+  pub fn apply_firewall_isolation(node: NodeRow, spec_json: String, token: String = ""): String | ControlError {
+    self.call_ok("POST", node.agent_url, "/v1/firewall/isolation", spec_json, token)
+  }
+
   pub fn fanout_reconcile_proxy(
     nodes: Array(NodeRow),
     proxy_json: String,

@@ -3,6 +3,7 @@
 // protection and session rotation), strict multi-tenant project ownership
 // isolation, RBAC, canonical agent payload serialization, and audit logging.
 
+import std.fs
 import std.http
 import std.json
 import std.random
@@ -59,7 +60,9 @@ import control.db {
   UserRow
 }
 import control.scheduler { SchedulerNode, node_has_ram_and_storage_headroom, node_has_storage_tier, select_placement_nodes }
+import agent.firewall { ProjectNetPolicy }
 import control.dns_nsd {
+  NsdZoneManager,
   ParsedBindRecord,
   parse_bind_zonefile_records,
   query_live_ns_records,
@@ -86,6 +89,7 @@ import control.topology {
   NodePeerPlan,
   NodeTopologyInfo,
   compute_node_peer_plan,
+  compute_project_isolation_policies,
   render_node_peer_plan_json
 }
 import control.validation {
@@ -1367,6 +1371,11 @@ pub class ControlApi {
         }
         case String {
           _ = cdb.update_container_state(cid, "RUNNING")
+          if eff_ip.size > 0 {
+            nattrs = switch cdb.get_node_cluster_and_cordon(node.id) { case xs: Array(String) { xs } case ControlError { ["cls_hil1"] } }
+            ncid = if nattrs.size > 0 && nattrs[0].size > 0 { nattrs[0] } else { "cls_hil1" }
+            self.sync_cluster_isolation_policies(cdb, ncid)
+          }
         }
       }
     }
@@ -1443,13 +1452,18 @@ pub class ControlApi {
         return err_resp(500, msg)
       }
     }
+    del_cluster_id = ""
+    del_has_agent = false
     switch cdb.get_node(ct.node_id) {
       case n: NodeRow {
         if n.status == "revoked" || is_node_revoked(cdb, n.id) {
           _ = cdb.update_container_state(ct.id, prev_state)
           return err_resp(403, "node '${n.name}' certificate has been revoked")
         }
+        nattrs = switch cdb.get_node_cluster_and_cordon(n.id) { case xs: Array(String) { xs } case ControlError { ["cls_hil1"] } }
+        del_cluster_id = if nattrs.size > 0 && nattrs[0].size > 0 { nattrs[0] } else { "cls_hil1" }
         if n.agent_url.size > 0 {
+          del_has_agent = true
           switch self.agent.destroy_container(n, ct.name, self.agent_auth_token) {
             case err: ControlError {
               _ = cdb.update_container_state(ct.id, prev_state)
@@ -1466,8 +1480,107 @@ pub class ControlApi {
       }
     }
     _ = cdb.delete_container(ct.id)
+    if del_has_agent && ct.primary_ip.size > 0 {
+      self.sync_cluster_isolation_policies(cdb, del_cluster_id, [ct.primary_ip])
+    }
     _ = cdb.record_audit(sess.user_id, "container.delete", ct.name)
     ok_json("{\"ok\":true}")
+  }
+
+  // Pushes per-project nftables isolation policies (and optional conntrack flush_ips)
+  // to all active nodes in the target cluster. Best-effort so a single unreachable peer
+  // does not roll back a container lifecycle operation.
+  fn sync_cluster_isolation_policies(cdb: ControlDb, cluster_id: String, flush_ips: Array(String) = []) {
+    eff_cid = if cluster_id.size > 0 { cluster_id } else { "cls_hil1" }
+    cidr = "10.100.0.0/16"
+    if clusters = cdb.list_clusters() {
+      for cl in clusters {
+        if cl.id == eff_cid && cl.container_cidr.size > 0 {
+          cidr = cl.container_cidr
+        }
+      }
+    }
+    nodes = switch cdb.list_nodes() {
+      case xs: Array(NodeRow) { xs }
+      case ControlError { return }
+    }
+    target_nodes: Array(NodeRow) = []
+    cluster_node_ids = Hash(String, Bool).new()
+    for n in nodes {
+      nattrs = switch cdb.get_node_cluster_and_cordon(n.id) { case xs: Array(String) { xs } case ControlError { ["cls_hil1"] } }
+      ncid = if nattrs.size > 0 && nattrs[0].size > 0 { nattrs[0] } else { "cls_hil1" }
+      if ncid == eff_cid && n.status != "revoked" && !is_node_revoked(cdb, n.id) {
+        cluster_node_ids[n.id] = true
+        if n.agent_url.size > 0 {
+          target_nodes.push(n)
+        }
+      }
+    }
+    if target_nodes.size == 0 {
+      return
+    }
+    all_cts = switch cdb.list_containers() {
+      case xs: Array(ContainerRow) { xs }
+      case ControlError { return }
+    }
+    cluster_cts: Array(ContainerRow) = []
+    for c in all_cts {
+      if cluster_node_ids.get(c.node_id) ?? false {
+        cluster_cts.push(c)
+      }
+    }
+    pols = compute_project_isolation_policies(cluster_cts)
+    b = json.Json.object()
+    b.set("cluster_container_cidr", cidr)
+    _ = b.key("policies").arr()
+    for p in pols {
+      _ = b.obj()
+      b.set("project_id", p.project_id)
+      _ = b.key("container_ips").arr()
+      for ip in p.container_ips { _ = b.add(ip) }
+      _ = b.end()
+      _ = b.key("linked_ips").arr()
+      for lip in p.linked_ips { _ = b.add(lip) }
+      _ = b.end()
+      _ = b.end()
+    }
+    _ = b.end()
+    if flush_ips.size > 0 {
+      _ = b.key("flush_ips").arr()
+      for fip in flush_ips { _ = b.add(fip) }
+      _ = b.end()
+    }
+    payload = b.end().to_s()
+    for tn in target_nodes {
+      _ = self.agent.apply_firewall_isolation(tn, payload, self.agent_auth_token)
+    }
+  }
+
+  // Best-effort local NSD zonefile write & reload when the DNS service is enabled,
+  // the zone is active, and /etc/nsd/zones exists on the host.
+  fn maybe_sync_nsd_zone(cdb: ControlDb, zone_id: String) {
+    dns_on = switch cdb.get_setting("dns_enabled", "0") {
+      case s: String { s == "1" }
+      case ControlError { false }
+    }
+    if !dns_on {
+      return
+    }
+    if !fs.is_dir("/etc/nsd/zones") {
+      return
+    }
+    z = switch cdb.get_dns_zone(zone_id) {
+      case row: DnsZoneRow { row }
+      else { return }
+    }
+    if z.status != "active" {
+      return
+    }
+    recs = switch cdb.list_dns_records(zone_id) {
+      case xs: Array(DnsRecordRow) { xs }
+      case ControlError { return }
+    }
+    _ = NsdZoneManager.system().sync_zone(z, recs)
   }
 
   fn handle_node_telemetry(cdb: ControlDb): http.Response {
@@ -2267,14 +2380,16 @@ pub class ControlApi {
     if name.size == 0 || rtype.size == 0 || value.size == 0 {
       return err_resp(400, "name, rtype, and value are required")
     }
-    if rtype != "A" && rtype != "AAAA" && rtype != "CNAME" && rtype != "TXT" && rtype != "MX" && rtype != "SRV" && rtype != "CAA" {
-      return err_resp(400, "unsupported DNS record type '${rtype}'")
+    switch validate_dns_record(rtype, name, value, ttl, prio) {
+      case err: ControlError { return err_resp(400, err.message()) }
+      else { }
     }
     ok = switch cdb.update_dns_record(zone_id, rec_id, name, rtype, value, ttl, prio) {
       case b: Bool { b }
       case err: ControlError { return err_resp(400, err.message()) }
     }
     if !ok { return err_resp(404, "dns record not found") }
+    self.maybe_sync_nsd_zone(cdb, zone_id)
     _ = cdb.record_audit(sess.user_id, "dns.record.update", "${zone.domain}:${name}:${rtype}")
     ok_json("{\"ok\":true}")
   }
@@ -3547,6 +3662,7 @@ pub class ControlApi {
       case err: ControlError { return err_resp(400, err.message()) }
     }
     _ = cdb.record_audit(sess.user_id, "dns.record_create", "${z.domain}:${r.name}:${r.rtype}")
+    self.maybe_sync_nsd_zone(cdb, zone_id)
     b = json.Json.object()
     b.set("id", r.id)
     b.set("zone_id", r.zone_id)
@@ -3572,6 +3688,7 @@ pub class ControlApi {
       case err: ControlError { return err_resp(409, err.message()) }
     }
     if !del { return err_resp(404, "DNS record not found") }
+    self.maybe_sync_nsd_zone(cdb, zone_id)
     _ = cdb.record_audit(sess.user_id, "dns.record_delete", "${z.domain}:${record_id}")
     ok_json("{\"deleted\":true}")
   }
@@ -3632,6 +3749,7 @@ pub class ControlApi {
       case err: ControlError { return err_resp(409, err.message()) }
     }
     _ = cdb.record_audit(sess.user_id, "dns.zone_verify", "${z.id}:${z.domain}")
+    self.maybe_sync_nsd_zone(cdb, z.id)
     ok_json("{\"verified\":true,\"status\":\"active\"}")
   }
 

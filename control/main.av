@@ -21,6 +21,7 @@ import control.join_service {
   resolve_effective_mtls_dir,
   validate_control_serve_flags
 }
+import control.ops_engine { poll_server_monitors_once }
 import control.telemetry { poll_all_nodes_once }
 
 struct ControlHttpJob {
@@ -261,6 +262,7 @@ fn main {
 
     join_pub_host = if join_host.size > 0 { join_host } else { "127.0.0.1" }
     fw_gate = Mutex(Int).new(0)
+    fw_cache = Mutex(Array(String)).new(["__uninit__"])
 
     // Enforce fail-closed firewall on non-loopback join listeners & validate heartbeat interval.
     switch validate_control_serve_flags(join_host, join_firewall, heartbeat_sec) {
@@ -272,7 +274,7 @@ fn main {
       else { }
     }
     if join_host.size > 0 && join_firewall {
-      boot_join_svc = JoinService.create(key32, JoinFirewall.system(), join_port, join_pub_host, true, fw_gate)
+      boot_join_svc = JoinService.create(key32, JoinFirewall.system(), join_port, join_pub_host, true, fw_gate, "", 9445, fw_cache)
       switch boot_join_svc.sync_active_firewall(init_db) {
         case err: ControlError {
           puts("error: failed to initialize join firewall default-drop table: ${err.message()}")
@@ -296,13 +298,14 @@ fn main {
       j_chain = ctrl_chain_file
       j_key = ctrl_key_file
       j_gate = fw_gate
+      j_cache = fw_cache
       j_thost = tether_host
       j_tport = tether_port
       _ = spawn {
         switch tls.listen(j_port, j_chain, j_key, j_host) {
           case j_listener: tls.Listener {
             defer j_listener.close()
-            j_svc = JoinService.create(j_key32, JoinFirewall.system(), j_port, j_pub, j_fw, j_gate, j_thost, j_tport)
+            j_svc = JoinService.create(j_key32, JoinFirewall.system(), j_port, j_pub, j_fw, j_gate, j_thost, j_tport, j_cache)
             while true {
               conn = switch j_listener.accept() {
                 case c: tls.Conn { c }
@@ -337,12 +340,13 @@ fn main {
       t_jpub = join_pub_host
       t_jfw = join_firewall
       t_gate = fw_gate
+      t_cache = fw_cache
       _ = spawn {
         switch tls.listen(t_port, t_chain, t_key, t_host, t_ca) {
           case t_listener: tls.Listener {
             defer t_listener.close()
             t_client = AgentClient.mtls_client(t_ca, t_chain, t_key)
-            t_jsvc = JoinService.create(t_key32, JoinFirewall.system(), t_jport, t_jpub, t_jfw, t_gate, t_host, t_port)
+            t_jsvc = JoinService.create(t_key32, JoinFirewall.system(), t_jport, t_jpub, t_jfw, t_gate, t_host, t_port, t_cache)
             t_api = ControlApi.new(t_db_path, t_key32, t_tok, t_client, t_jsvc)
             switch ControlDb.open(t_db_path, false) {
               case t_cdb: ControlDb {
@@ -374,29 +378,31 @@ fn main {
     }
 
     // Periodic reaper expiring stale join tickets and re-syncing `table inet airsailer_join`
-    // so expired IPs never remain whitelisted on port 9444.
+    // so expired IPs never remain whitelisted on port 9444. Reuses a persistent SQLite handle
+    // and `fw_cache` so idle ticks never spawn `nft -f`.
     if join_host.size > 0 && join_firewall {
       r_db = db_path
       r_key32 = key32
       r_port = join_port
       r_pub = join_pub_host
       r_gate = fw_gate
+      r_cache = fw_cache
       _ = spawn {
-        r_svc = JoinService.create(r_key32, JoinFirewall.system(), r_port, r_pub, true, r_gate)
-        while true {
-          time.sleep_ms(15000)
-          switch ControlDb.open(r_db, false) {
-            case rdb: ControlDb {
+        r_svc = JoinService.create(r_key32, JoinFirewall.system(), r_port, r_pub, true, r_gate, "", 9445, r_cache)
+        switch ControlDb.open(r_db, false) {
+          case rdb: ControlDb {
+            defer rdb.close()
+            while true {
+              time.sleep_ms(15000)
               _ = r_svc.sync_active_firewall(rdb)
-              rdb.close()
             }
-            case ControlError { }
           }
+          case ControlError { }
         }
       }
     }
 
-    // Background node heartbeat & LVM thin-pool telemetry poller.
+    // Background node heartbeat, LVM thin-pool telemetry, and server auto-recovery monitor poller.
     if heartbeat_sec > 0 {
       hb_db = db_path
       hb_tok = agent_token
@@ -405,20 +411,21 @@ fn main {
       hb_key = ctrl_key_file
       hb_ms = heartbeat_sec * 1000
       _ = spawn {
-        while true {
-          time.sleep_ms(hb_ms)
-          switch ControlDb.open(hb_db, false) {
-            case hdb: ControlDb {
-              hb_client = if hb_ca.size > 0 && hb_crt.size > 0 && hb_key.size > 0 {
-                AgentClient.mtls_client(hb_ca, hb_crt, hb_key, 5000, 10000)
-              } else {
-                AgentClient.http_client(5000, 10000)
-              }
+        hb_client = if hb_ca.size > 0 && hb_crt.size > 0 && hb_key.size > 0 {
+          AgentClient.mtls_client(hb_ca, hb_crt, hb_key, 5000, 10000)
+        } else {
+          AgentClient.http_client(5000, 10000)
+        }
+        switch ControlDb.open(hb_db, false) {
+          case hdb: ControlDb {
+            defer hdb.close()
+            while true {
+              time.sleep_ms(hb_ms)
               _ = poll_all_nodes_once(hdb, hb_client, hb_tok)
-              hdb.close()
+              _ = poll_server_monitors_once(hdb, hb_client, hb_tok)
             }
-            case ControlError { }
           }
+          case ControlError { }
         }
       }
     }
@@ -450,6 +457,7 @@ fn main {
       w_jpub = join_pub_host
       w_jfw = join_firewall
       w_gate = fw_gate
+      w_cache = fw_cache
       w_thost = tether_host
       w_tport = tether_port
       _ = spawn {
@@ -458,7 +466,7 @@ fn main {
         } else {
           AgentClient.http_client()
         }
-        w_jsvc = JoinService.create(w_key32, JoinFirewall.system(), w_jport, w_jpub, w_jfw, w_gate, w_thost, w_tport)
+        w_jsvc = JoinService.create(w_key32, JoinFirewall.system(), w_jport, w_jpub, w_jfw, w_gate, w_thost, w_tport, w_cache)
         w_api = ControlApi.new(w_db, w_key32, w_tok, w_client, w_jsvc)
         switch ControlDb.open(w_db, false) {
           case w_cdb: ControlDb {

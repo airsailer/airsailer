@@ -4,6 +4,7 @@
 import std.fs
 import std.http
 import std.json
+import std.sync { Mutex }
 import std.time
 import control.agent_client { AgentClient, AgentHttpReply }
 import control.api { ControlApi }
@@ -17,7 +18,8 @@ import control.ops_engine {
   MonitorConfig,
   MonitorRuntimeState,
   evaluate_abuse_sample,
-  evaluate_monitor_tick
+  evaluate_monitor_tick,
+  poll_server_monitors_once
 }
 
 fn assert_true(cond: Bool, msg: String) {
@@ -348,7 +350,103 @@ fn test_smtp_reset_support_notifications_and_monitor_api {
   assert_true(r_aud.status == 200 && (r_aud.body_text() ?? "").contains("actor_email") && (r_aud.body_text() ?? "").contains("cluster.update"), "GET /api/v1/audit filters by query and includes actor_email")
 }
 
+fn test_isolation_sync_monitor_loop_and_fw_cache {
+  key32 = switch derive_master_key("test-master-key-wave3-1234567890") {
+    case k: Bytes { k }
+    case ControlError { return }
+  }
+  tmp_db = "/tmp/airsailer-test-ops-w3-${random_token_hex(4)}.db"
+  defer {
+    _ = fs.delete(tmp_db)
+    _ = fs.delete("${tmp_db}-wal")
+    _ = fs.delete("${tmp_db}-shm")
+  }
+  cdb = switch ControlDb.open(tmp_db, true) {
+    case d: ControlDb { d }
+    case ControlError { return }
+  }
+  defer cdb.close()
+
+  boss = switch cdb.reset_superadmin("admin@airsailer.io", "BossPass123!") {
+    case u: UserRow { u }
+    case ControlError { return }
+  }
+  tok = switch cdb.create_session(boss.id, true) { case t: String { t } case ControlError { "" } }
+  n1 = switch cdb.register_node("node-iso", "10.99.0.10", "203.0.113.10", "http://127.0.0.1:9999", "10.100.10.0/23") {
+    case n: NodeRow { n }
+    case ControlError { return }
+  }
+
+  // Record every agent HTTP call (URL + body) to verify isolation sync and monitor reboot calls.
+  calls: Array(String) = []
+  ag = AgentClient.new((_m, u, b, _t) {
+    calls.push("${u}|${b}")
+    AgentHttpReply { status: 200, body: "{\"ok\":true}" }
+  })
+  nft_count: Array(Int) = [0]
+  fw = JoinFirewall.new((_c: String, _a: Array(String)): NftExecResult {
+    nft_count[0] = nft_count[0] + 1
+    NftExecResult { status: 0, stderr: "" }
+  })
+  fw_gate = Mutex(Int).new(0)
+  fw_cache = Mutex(Array(String)).new(["__uninit__"])
+  jsvc = JoinService.create(key32, fw, 9444, "127.0.0.1", true, fw_gate, "", 9445, fw_cache)
+
+  // JoinFirewall cache: first sync runs nft, second unchanged sync is skipped, ticket addition triggers nft again.
+  _ = jsvc.sync_active_firewall(cdb)
+  assert_true(nft_count[0] == 1, "fw_cache runs nft on first sync")
+  _ = jsvc.sync_active_firewall(cdb)
+  assert_true(nft_count[0] == 1, "fw_cache skips nft when allowed IP set is unchanged")
+  _ = cdb.create_tether_ticket("ws-cache", "203.0.113.5", 300, boss.id)
+  _ = jsvc.sync_active_firewall(cdb)
+  assert_true(nft_count[0] == 2, "fw_cache runs nft when allowed IP set changes")
+
+  api = ControlApi.new(tmp_db, key32, "tok", ag, jsvc)
+  r_c = api.handle(http.Request.build("POST", "/api/v1/containers", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"node_id\":\"${n1.id}\",\"name\":\"iso-web\",\"ram_mb\":512,\"disk_gb\":10}".bytes), true)
+  cid = if doc = json.Json.parse(r_c.body_text() ?? "") { doc.str("id") ?? "" } else { "" }
+  cip = if doc = json.Json.parse(r_c.body_text() ?? "") { doc.str("primary_ip") ?? "" } else { "" }
+  assert_true(r_c.status == 200 && cid.size > 0 && cip == "10.100.10.2", "container created with auto-IP 10.100.10.2")
+  saw_iso_create = false
+  for c in calls {
+    if c.contains("/v1/firewall/isolation") && c.contains("10.100.10.2") { saw_iso_create = true }
+  }
+  assert_true(saw_iso_create, "container create pushes per-project /v1/firewall/isolation policy to agent")
+
+  // Enable server monitor and drive live poll_server_monitors_once through reboot -> circuit_open
+  _ = cdb.upsert_server_monitor(cid, true, 80, "/health", 30, 2, 1, 60, 10)
+  fail_probe = (_ip: String, _p: Int, _path: String): Bool { false }
+  t0 = 1700000000000
+  assert_true(poll_server_monitors_once(cdb, ag, "tok", fail_probe, t0) == 1, "monitor poll tick 1 evaluated")
+  assert_true(poll_server_monitors_once(cdb, ag, "tok", fail_probe, t0 + 1000) == 1, "monitor poll tick 2 triggers auto-reboot")
+  saw_restart = false
+  for c in calls {
+    if c.contains("/v1/containers/iso-web/restart") { saw_restart = true }
+  }
+  assert_true(saw_restart, "poll_server_monitors_once issues agent /restart on failure threshold")
+  // During 10s grace window, monitor is skipped
+  assert_true(poll_server_monitors_once(cdb, ag, "tok", fail_probe, t0 + 5000) == 0, "poll_server_monitors_once respects post-reboot grace window")
+  // After grace window, 2 more failures open the circuit breaker (max_reboots=1)
+  _ = poll_server_monitors_once(cdb, ag, "tok", fail_probe, t0 + 20000)
+  _ = poll_server_monitors_once(cdb, ag, "tok", fail_probe, t0 + 21000)
+  mon_after = switch cdb.get_server_monitor(cid) { case m: ServerMonitorRow { m.state } else { "" } }
+  assert_true(mon_after == "CIRCUIT_OPEN", "poll_server_monitors_once transitions to CIRCUIT_OPEN after max_reboots")
+
+  // Deleting the container pushes /v1/firewall/isolation with targeted flush_ips
+  r_d = api.handle(http.Request.build("DELETE", "/api/v1/containers/${cid}", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ]), true)
+  assert_true(r_d.status == 200, "container delete succeeds")
+  saw_iso_flush = false
+  for c in calls {
+    if c.contains("/v1/firewall/isolation") && c.contains("\"flush_ips\":[\"10.100.10.2\"]") { saw_iso_flush = true }
+  }
+  assert_true(saw_iso_flush, "container delete pushes /v1/firewall/isolation with targeted flush_ips")
+}
+
 fn main {
   test_monitor_and_abuse_state_machines()
   test_smtp_reset_support_notifications_and_monitor_api()
+  test_isolation_sync_monitor_loop_and_fw_cache()
 }

@@ -4854,6 +4854,65 @@ pub class ControlDb {
       _ = step_checked(st)?
     }
   }
+
+  pub fn list_enabled_server_monitors: Array(ServerMonitorRow) | ControlError {
+    st = self.prep("SELECT container_id, enabled, check_port, check_path, interval_sec, fail_threshold, max_reboots, window_minutes, cooldown_sec, paused_reason, grace_until_ms, consecutive_failures, auto_reboots, window_start_ms, state FROM server_monitors WHERE enabled = 1 AND paused_reason = '' AND state != 'CIRCUIT_OPEN' ORDER BY container_id")?
+    defer { _ = st.close() }
+    out: Array(ServerMonitorRow) = []
+    while step_checked(st)? {
+      out.push(ServerMonitorRow {
+        container_id: st.col_text(0),
+        enabled: st.col_int(1) == 1,
+        check_port: st.col_int(2),
+        check_path: st.col_text(3),
+        interval_sec: st.col_int(4),
+        fail_threshold: st.col_int(5),
+        max_reboots: st.col_int(6),
+        window_minutes: st.col_int(7),
+        cooldown_sec: st.col_int(8),
+        paused_reason: st.col_text(9),
+        grace_until_ms: st.col_int(10),
+        consecutive_failures: st.col_int(11),
+        auto_reboots: st.col_int(12),
+        window_start_ms: st.col_int(13),
+        state: st.col_text(14)
+      })
+    }
+    out
+  }
+
+  pub fn update_server_monitor_runtime(
+    container_id: String,
+    paused_reason: String,
+    grace_until_ms: Int,
+    consecutive_failures: Int,
+    auto_reboots: Int,
+    window_start_ms: Int,
+    state: String
+  ): Void | ControlError {
+    now = time.now().unix_ms()
+    st = self.prep("UPDATE server_monitors SET paused_reason = ?1, grace_until_ms = ?2, consecutive_failures = ?3, auto_reboots = ?4, window_start_ms = ?5, state = ?6, updated_at = ?7 WHERE container_id = ?8")?
+    defer { _ = st.close() }
+    bind_t(st, 1, paused_reason)?
+    bind_i(st, 2, grace_until_ms)?
+    bind_i(st, 3, consecutive_failures)?
+    bind_i(st, 4, auto_reboots)?
+    bind_i(st, 5, window_start_ms)?
+    bind_t(st, 6, state)?
+    bind_i(st, 7, now)?
+    bind_t(st, 8, container_id)?
+    _ = step_checked(st)?
+  }
+
+  pub fn get_project_owner_id(project_id: String): String | ControlError {
+    st = self.prep("SELECT account_id FROM projects WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, project_id)?
+    if step_checked(st)? {
+      return st.col_text(0)
+    }
+    ""
+  }
 }
 
 fn db_parse_ipv4_u32(ip: String): Int? {

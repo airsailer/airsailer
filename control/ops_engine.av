@@ -2,6 +2,13 @@
 // Both enforce rolling-window reboot caps to prevent infinite reboot loops and integrate with
 // manual server stop/start/restart lifecycle transitions.
 
+import std.http
+import std.net
+import std.time
+import control.agent_client { AgentClient }
+import control.crypto { ControlError }
+import control.db { ContainerRow, ControlDb, NodeRow, ProjectRow, ServerMonitorRow }
+
 pub struct MonitorConfig {
   pub enabled: Bool
   pub fail_threshold: Int
@@ -173,4 +180,122 @@ pub fn evaluate_abuse_sample(
     action: "reboot",
     next: AbuseState { abuse_reboots: reboots + 1, window_start_ms: wstart, warned: true }
   }
+}
+
+// Default health probe for server auto-recovery monitors:
+// - When check_path is non-empty, issues an HTTP GET to http://<ip>:<port><path> (2xx-3xx = healthy).
+// - Otherwise performs a fast TCP connect to <ip>:<port>.
+pub fn default_monitor_probe(ip: String, port: Int, path: String): Bool {
+  if ip.size == 0 || port <= 0 || port > 65535 {
+    return false
+  }
+  p = path.strip()
+  if p.size > 0 {
+    norm_p = if p.starts_with("/") { p } else { "/${p}" }
+    host = if ip.contains(":") { "[${ip}]" } else { ip }
+    url = "http://${host}:${port}${norm_p}"
+    return switch http.get(url, false, 3000) {
+      case r: http.Response { r.status >= 200 && r.status < 400 }
+      case http.HttpError { false }
+    }
+  }
+  switch net.TcpConn.connect(ip, port, 3000) {
+    case c: net.TcpConn {
+      c.close()
+      true
+    }
+    case net.NetError { false }
+  }
+}
+
+// Executes one polling tick across all enabled, non-paused server auto-recovery monitors.
+// Returns the number of monitors evaluated.
+pub fn poll_server_monitors_once(
+  cdb: ControlDb,
+  agent: AgentClient,
+  auth_token: String,
+  probe_fn: fn(String, Int, String): Bool = default_monitor_probe,
+  now_ms: Int = 0
+): Int {
+  mons = switch cdb.list_enabled_server_monitors() {
+    case xs: Array(ServerMonitorRow) { xs }
+    case ControlError { return 0 }
+  }
+  if mons.size == 0 {
+    return 0
+  }
+  eff_now = if now_ms > 0 { now_ms } else { time.now().unix_ms() }
+  evaluated = 0
+  for m in mons {
+    ct = switch cdb.get_container(m.container_id) {
+      case c: ContainerRow { c }
+      else { continue }
+    }
+    if ct.state != "RUNNING" || ct.primary_ip.size == 0 {
+      continue
+    }
+    cfg = MonitorConfig {
+      enabled: m.enabled,
+      fail_threshold: m.fail_threshold,
+      max_reboots: m.max_reboots,
+      window_minutes: m.window_minutes,
+      cooldown_sec: m.cooldown_sec
+    }
+    cur = MonitorRuntimeState {
+      paused_reason: m.paused_reason,
+      grace_until_ms: m.grace_until_ms,
+      consecutive_failures: m.consecutive_failures,
+      auto_reboots: m.auto_reboots,
+      window_start_ms: m.window_start_ms,
+      state: m.state
+    }
+    // Skip probing while inside post-reboot grace window
+    if eff_now < cur.grace_until_ms {
+      continue
+    }
+    healthy = probe_fn(ct.primary_ip, m.check_port, m.check_path)
+    out = evaluate_monitor_tick(cfg, cur, healthy, eff_now)
+    evaluated = evaluated + 1
+    if out.action == "skip" {
+      continue
+    }
+    _ = cdb.update_server_monitor_runtime(
+      m.container_id,
+      out.next.paused_reason,
+      out.next.grace_until_ms,
+      out.next.consecutive_failures,
+      out.next.auto_reboots,
+      out.next.window_start_ms,
+      out.next.state
+    )
+    if out.action == "reboot" {
+      if node = cdb.get_node(ct.node_id) {
+        if node.status != "revoked" && node.agent_url.size > 0 {
+          _ = agent.container_action(node, ct.name, "restart", auth_token)
+        }
+      }
+      _ = cdb.record_audit("system-monitor", "monitor.auto_reboot", "${ct.name} (${ct.primary_ip}:${m.check_port})")
+      owner = switch cdb.get_project_owner_id(ct.project_id) { case s: String { s } case ControlError { "" } }
+      if owner.size > 0 {
+        _ = cdb.create_notification(
+          owner,
+          "warning",
+          "Auto-Recovery Reboot: ${ct.name}",
+          "Server ${ct.name} failed ${m.fail_threshold} consecutive health checks on port ${m.check_port} and was automatically rebooted (${out.next.auto_reboots}/${m.max_reboots})."
+        )
+      }
+    } else if out.action == "circuit_open" {
+      _ = cdb.record_audit("system-monitor", "monitor.circuit_open", "${ct.name} (${ct.primary_ip}:${m.check_port})")
+      owner = switch cdb.get_project_owner_id(ct.project_id) { case s: String { s } case ControlError { "" } }
+      if owner.size > 0 {
+        _ = cdb.create_notification(
+          owner,
+          "error",
+          "Auto-Recovery Circuit Open: ${ct.name}",
+          "Server ${ct.name} reached the maximum ${m.max_reboots} automatic reboots within ${m.window_minutes} minutes. Automatic recovery has paused until you manually inspect and restart the server."
+        )
+      }
+    }
+  }
+  evaluated
 }
