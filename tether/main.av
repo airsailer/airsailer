@@ -169,7 +169,14 @@ fn main {
       switch MtlsKeepAliveClient.open(w_url, w_ca, w_crt, w_key, w_sec) {
         case ka: MtlsKeepAliveClient {
           defer ka.close()
-          while first_msg = req_ch.recv() {
+          pending: TetherWireReq? = nil
+          while true {
+            first_msg = if p = pending {
+              pending = nil
+              p
+            } else {
+              if m = req_ch.recv() { m } else { break }
+            }
             // Drain any additional concurrently-arrived GET requests for pipelining in 1 RTT.
             batch: Array(TetherWireReq) = [first_msg]
             if first_msg.method == "GET" {
@@ -178,8 +185,9 @@ fn main {
                   if next_msg.method == "GET" {
                     batch.push(next_msg)
                   } else {
-                    // Process the accumulated GET batch first, then handle the mutating request.
-                    _ = req_ch.try_send(next_msg)
+                    // Hold the mutating request in the 1-slot pushback so it runs next
+                    // in strict FIFO order without ever dropping on a full channel.
+                    pending = next_msg
                     break
                   }
                 } else {

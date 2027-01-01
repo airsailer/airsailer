@@ -23,29 +23,8 @@ function loadBootCache() {
 
 const _cached = loadBootCache();
 
-export const store = $.proxy({
-	token: loadSavedToken(),
-	rememberMe: HAS_DOM ? Boolean(localStorage.getItem('as_token')) : false,
-	theme: HAS_DOM ? localStorage.getItem('as_theme') || 'dark' : 'dark',
-	loginError: '',
-	totpError: '',
-	loading: false,
-	me: _cached?.me || null,
-	features: _cached?.features || {
-		dns_enabled: false,
-		dns_base_domain: 'ns.airsailer.io',
-		support_enabled: false,
-		show_pricing: true
-	},
-	projects: _cached?.projects || [],
-	orgs: _cached?.orgs || [],
-	activeProject: _cached?.activeProject || '',
-	tab: 'computing',
-	sidebarOpen: false,
-	sidebarCollapsed: false,
-	toast: null,
-	confirm: null, // { title, desc, confirmLabel, onConfirm }
-	data: {
+function emptyData() {
+	return {
 		nodes: [],
 		clusters: [],
 		activeClusterId: '',
@@ -82,11 +61,38 @@ export const store = $.proxy({
 		activeOrgId: '',
 		users: [],
 		audit: []
-	}
+	};
+}
+
+export const store = $.proxy({
+	token: loadSavedToken(),
+	rememberMe: HAS_DOM ? Boolean(localStorage.getItem('as_token')) : false,
+	theme: HAS_DOM ? localStorage.getItem('as_theme') || 'dark' : 'dark',
+	loginError: '',
+	totpError: '',
+	loading: false,
+	me: _cached?.me || null,
+	features: _cached?.features || {
+		dns_enabled: false,
+		dns_base_domain: 'ns.airsailer.io',
+		support_enabled: false,
+		show_pricing: true
+	},
+	projects: _cached?.projects || [],
+	orgs: _cached?.orgs || [],
+	activeProject: _cached?.activeProject || '',
+	tab: 'computing',
+	sidebarOpen: false,
+	sidebarCollapsed: false,
+	toast: null,
+	confirm: null, // { title, desc, confirmLabel, onConfirm }
+	data: emptyData()
 });
 
 // Per-endpoint Stale-While-Revalidate (SWR) cache keyed by URL + activeProject.
 const _swr = new Map();
+
+let _cacheGen = 0;
 
 function ttlFor(path) {
 	if (path.startsWith('/api/v1/features') || path.startsWith('/api/v1/recipes')) return 300_000;
@@ -97,6 +103,7 @@ function ttlFor(path) {
 }
 
 export function invalidateCache() {
+	_cacheGen++;
 	_swr.clear();
 }
 
@@ -143,21 +150,29 @@ export function setTotpPending(pending) {
 export function setToken(token, remember = false) {
 	store.token = token || '';
 	store.rememberMe = Boolean(remember);
+	_cacheGen++;
 	_swr.clear();
 	_bootedToken = '';
 	_bootedAt = 0;
+
+	if (!token) {
+		store.projects = [];
+		store.orgs = [];
+		store.activeProject = '';
+		store.data = emptyData();
+	}
 
 	if (!HAS_DOM) return;
 
 	sessionStorage.removeItem('as_token');
 	localStorage.removeItem('as_token');
+	sessionStorage.removeItem('as_role');
+	localStorage.removeItem('as_role');
+	sessionStorage.removeItem('as_boot_cache');
 
 	if (token) {
 		if (remember) localStorage.setItem('as_token', token); else sessionStorage.setItem('as_token', token);
 	} else {
-		sessionStorage.removeItem('as_role');
-		localStorage.removeItem('as_role');
-		sessionStorage.removeItem('as_boot_cache');
 		sessionStorage.removeItem('as_totp_pending');
 	}
 }
@@ -280,13 +295,19 @@ export async function api(method, path, body) {
 	const data = await res.json().catch(() => ({}));
 
 	if (!res.ok) throw new Error(data.error || 'HTTP ' + res.status);
-	if (method !== 'GET') _swr.clear();
+
+	if (method !== 'GET') {
+		_cacheGen++;
+		_swr.clear();
+	}
 
 	return data;
 }
 
 export async function apiGet(path, opts = {}) {
 	const key = path + '::' + (store.activeProject || '');
+	const tok = store.token;
+	const gen = _cacheGen;
 	const now = Date.now();
 	const ttl = ttlFor(path);
 	const hit = !opts.force ? _swr.get(key) : null;
@@ -301,8 +322,10 @@ export async function apiGet(path, opts = {}) {
 				hit.revalidating = true;
 
 				api('GET', path).then((fresh) => {
-					_swr.set(key, { data: fresh, ts: Date.now(), revalidating: false });
-					opts.onRefresh?.(fresh);
+					if (tok === store.token && gen === _cacheGen) {
+						_swr.set(key, { data: fresh, ts: Date.now(), revalidating: false });
+						opts.onRefresh?.(fresh);
+					}
 				}).catch(() => {
 					hit.revalidating = false;
 				});
@@ -314,7 +337,9 @@ export async function apiGet(path, opts = {}) {
 
 	const fresh = await api('GET', path);
 
-	_swr.set(key, { data: fresh, ts: Date.now(), revalidating: false });
+	if (tok === store.token && gen === _cacheGen) {
+		_swr.set(key, { data: fresh, ts: Date.now(), revalidating: false });
+	}
 
 	return fresh;
 }
@@ -392,7 +417,10 @@ export async function loadTab(tab, force = false, paramId = '') {
 	store.tab = tab;
 	store.sidebarOpen = false;
 
-	if (force) _swr.clear();
+	if (force) {
+		_cacheGen++;
+		_swr.clear();
+	}
 
 	if (!store.me) {
 		await ensureBoot();
@@ -402,7 +430,14 @@ export async function loadTab(tab, force = false, paramId = '') {
 
 	store.loading = true;
 
-	const g = (p, onRefresh) => apiGet(p, { force, onRefresh });
+	const g = (p, onRefresh) => apiGet(p, {
+		force,
+		onRefresh: onRefresh
+			? (d) => {
+				if (seq === _tabSeq) onRefresh(d);
+			}
+			: undefined
+	});
 
 	try {
 		const admin = isAdmin();

@@ -310,8 +310,8 @@ fn test_tether_enrollment_and_live_mtls_ui {
       case lst: tls.Listener {
         defer lst.close()
         _ = tport_ch.send(lst.port())
-        // 1 keep-alive session (5 sequential requests on 1 TLS handshake) + 1 missing-tether-token + 1 unauthenticated + 1 post-revoke
-        for _i in 0..4 {
+        // 1 keep-alive session + 1 reconnect after mid-batch 401 Connection: close + 1 missing-tether-token + 1 unauthenticated + 1 post-revoke
+        for _i in 0..5 {
           switch lst.accept() {
             case conn: tls.Conn {
               serve_tether_keepalive_conn(conn, (req: tls.HttpsRequest): tls.HttpsReply {
@@ -388,6 +388,22 @@ fn test_tether_enrollment_and_live_mtls_ui {
     case ControlError { false }
   }
   assert_true(batch_ok, "MtlsKeepAliveClient.request_get_batch pipelines 3 GETs in 1 RTT on keep-alive mTLS socket")
+
+  // Mid-batch Connection: close (401 on request 0) preserves 401 and transparently reconnects for remaining GETs
+  batch_close_ok = switch ka.request_get_batch(["/api/v1/nodes", "/api/v1/health", "/api/v1/features"], ["expired_tok", "", admin_tok], 5000, 4194304) {
+    case reps: Array(MtlsHttpReply) {
+      reps.size == 3 && reps[0].status == 401 && reps[1].status == 200 && reps[2].status == 200
+    }
+    case ControlError { false }
+  }
+  assert_true(batch_close_ok, "request_get_batch preserves mid-batch 401 Connection: close and reconnects for remaining GETs")
+
+  // Mismatched paths/bearers sizes rejected cleanly
+  mismatch_rej = switch ka.request_get_batch(["/api/v1/health", "/api/v1/nodes"], [""], 5000, 4194304) {
+    case Array(MtlsHttpReply) { false }
+    case ControlError { true }
+  }
+  assert_true(mismatch_rej, "request_get_batch rejects mismatched paths and bearers array sizes")
   ka.close()
 
   // Valid Cluster CA cert WITHOUT tether device secret (e.g., compute node cert) is rejected 401

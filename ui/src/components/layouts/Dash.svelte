@@ -1,5 +1,5 @@
 <script>
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { route } from 'alumna';
   import {
     store, api, ensureBoot, loadTab, notify, clearToast, closeConfirm, tabForPath
@@ -41,8 +41,10 @@
   $effect(() => {
     const t = tabForPath(route.path);
     const paramId = route.params?.id || '';
-    store.tab = t;
-    loadTab(t, false, paramId);
+    untrack(() => {
+      store.tab = t;
+      loadTab(t, false, paramId);
+    });
   });
 
   async function markAllNotificationsRead() {

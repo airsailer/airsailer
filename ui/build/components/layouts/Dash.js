@@ -1,5 +1,5 @@
 import * as $ from 'svelte/internal/client';
-import { onMount } from 'svelte';
+import { onMount, untrack } from 'svelte';
 import { route } from "/_alumna/runtime.js";
 
 import {
@@ -62,8 +62,10 @@ export default function Dash($$anchor, $$props) {
 		const t = tabForPath(route.path);
 		const paramId = route.params?.id || '';
 
-		store.tab = t;
-		loadTab(t, false, paramId);
+		untrack(() => {
+			store.tab = t;
+			loadTab(t, false, paramId);
+		});
 	});
 
 	async function markAllNotificationsRead() {

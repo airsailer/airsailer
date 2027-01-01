@@ -30,7 +30,7 @@ export default function Dialog($$anchor, $$props) {
 	});
 
 	function handleClose() {
-		$$props.onclose?.();
+		if (open()) $$props.onclose?.();
 	}
 
 	function handleBackdropClick(e) {

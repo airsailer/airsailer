@@ -20,7 +20,7 @@
   });
 
   function handleClose() {
-    onclose?.();
+    if (open) onclose?.();
   }
 
   function handleBackdropClick(e) {
