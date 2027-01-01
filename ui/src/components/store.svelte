@@ -85,6 +85,7 @@ export const store = $state({
 // Per-endpoint Stale-While-Revalidate (SWR) cache keyed by URL + activeProject.
 const _swr = new Map();
 let _cacheGen = 0;
+let _tabSeq = 0;
 
 function ttlFor(path) {
   if (path.startsWith('/api/v1/features') || path.startsWith('/api/v1/recipes')) return 300_000;
@@ -147,14 +148,15 @@ export function setToken(token, remember = false) {
   store.token = token || '';
   store.rememberMe = Boolean(remember);
   _cacheGen++;
+  _tabSeq++;
   _swr.clear();
   _bootedToken = '';
   _bootedAt = 0;
+  store.data = emptyData();
   if (!token) {
     store.projects = [];
     store.orgs = [];
     store.activeProject = '';
-    store.data = emptyData();
   }
   if (!HAS_DOM) return;
   sessionStorage.removeItem('as_token');
@@ -313,11 +315,12 @@ let _bootedToken = '';
 let _bootedAt = 0;
 
 export async function boot(force = false) {
-  if (!store.token) {
+  const tok = store.token;
+  if (!tok) {
     redirect('/login');
     return;
   }
-  if (!force && store.me && _bootedToken === store.token && Date.now() - _bootedAt < 30_000) {
+  if (!force && store.me && _bootedToken === tok && Date.now() - _bootedAt < 30_000) {
     return;
   }
   try {
@@ -327,6 +330,7 @@ export async function boot(force = false) {
       apiGet('/api/v1/notifications', { force }).catch(() => []),
       apiGet('/api/v1/orgs', { force }).catch(() => [])
     ]);
+    if (tok !== store.token) return;
     store.me = meRes.user;
     store.features = features || store.features;
     store.data.notifications = notifications || [];
@@ -335,10 +339,11 @@ export async function boot(force = false) {
     if (!store.projects.some(p => p.id === store.activeProject)) {
       store.activeProject = store.projects.length ? store.projects[0].id : '';
     }
-    _bootedToken = store.token;
+    _bootedToken = tok;
     _bootedAt = Date.now();
     persistBootCache();
   } catch (e) {
+    if (tok !== store.token) return;
     if (String(e.message || '').includes('TOTP')) {
       setTotpPending(true);
       redirect('/totp');
@@ -360,8 +365,6 @@ export function ensureBoot() {
   }
   return _bootPromise;
 }
-
-let _tabSeq = 0;
 
 export async function loadTab(tab, force = false, paramId = '') {
   const seq = ++_tabSeq;

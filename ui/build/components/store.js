@@ -93,6 +93,7 @@ export const store = $.proxy({
 const _swr = new Map();
 
 let _cacheGen = 0;
+let _tabSeq = 0;
 
 function ttlFor(path) {
 	if (path.startsWith('/api/v1/features') || path.startsWith('/api/v1/recipes')) return 300_000;
@@ -151,15 +152,16 @@ export function setToken(token, remember = false) {
 	store.token = token || '';
 	store.rememberMe = Boolean(remember);
 	_cacheGen++;
+	_tabSeq++;
 	_swr.clear();
 	_bootedToken = '';
 	_bootedAt = 0;
+	store.data = emptyData();
 
 	if (!token) {
 		store.projects = [];
 		store.orgs = [];
 		store.activeProject = '';
-		store.data = emptyData();
 	}
 
 	if (!HAS_DOM) return;
@@ -349,13 +351,15 @@ let _bootedToken = '';
 let _bootedAt = 0;
 
 export async function boot(force = false) {
-	if (!store.token) {
+	const tok = store.token;
+
+	if (!tok) {
 		redirect('/login');
 
 		return;
 	}
 
-	if (!force && store.me && _bootedToken === store.token && Date.now() - _bootedAt < 30_000) {
+	if (!force && store.me && _bootedToken === tok && Date.now() - _bootedAt < 30_000) {
 		return;
 	}
 
@@ -367,6 +371,8 @@ export async function boot(force = false) {
 			apiGet('/api/v1/orgs', { force }).catch(() => [])
 		]);
 
+		if (tok !== store.token) return;
+
 		store.me = meRes.user;
 		store.features = features || store.features;
 		store.data.notifications = notifications || [];
@@ -377,10 +383,12 @@ export async function boot(force = false) {
 			store.activeProject = store.projects.length ? store.projects[0].id : '';
 		}
 
-		_bootedToken = store.token;
+		_bootedToken = tok;
 		_bootedAt = Date.now();
 		persistBootCache();
 	} catch(e) {
+		if (tok !== store.token) return;
+
 		if (String(e.message || '').includes('TOTP')) {
 			setTotpPending(true);
 			redirect('/totp');
@@ -408,8 +416,6 @@ export function ensureBoot() {
 
 	return _bootPromise;
 }
-
-let _tabSeq = 0;
 
 export async function loadTab(tab, force = false, paramId = '') {
 	const seq = ++_tabSeq;

@@ -1,5 +1,5 @@
 import * as $ from 'svelte/internal/client';
-import { store, api, notify, boot } from "/components/store.js";
+import { store, api, notify, boot, setToken } from "/components/store.js";
 import { generateQrMatrix } from "/components/qr.js";
 
 var root = $.from_html(`<span class="badge badge-secondary">airsailer-tether mTLS</span>`);
@@ -69,15 +69,13 @@ export default function ProfileView($$anchor, $$props) {
 			const r = await api('POST', '/api/v1/auth/totp/verify', { code: $.get(totpCode).trim() });
 
 			if (r.token) {
-				if (store.rememberMe) localStorage.setItem('as_token', r.token); else sessionStorage.setItem('as_token', r.token);
-
-				store.token = r.token;
+				setToken(r.token, store.rememberMe);
 			}
 
 			$.set(totpData, null);
 			$.set(totpCode, '');
 			notify('Two-factor authentication enabled');
-			await boot();
+			await boot(true);
 		} catch(err) {
 			notify(err.message, true);
 		} finally {
