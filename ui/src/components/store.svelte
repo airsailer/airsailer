@@ -53,6 +53,7 @@ function emptyData() {
     orgMembers: [],
     activeOrgId: '',
     users: [],
+    staffRoles: [],
     audit: []
   };
 }
@@ -584,9 +585,17 @@ export async function loadTab(tab, force = false, paramId = '') {
       if (seq !== _tabSeq) return;
       store.data.orgMembers = members || [];
     } else if (tab === 'users') {
-      const users = await g('/api/v1/users', d => { store.data.users = d || []; });
+      const [users, roles] = await Promise.all([
+        g('/api/v1/users', d => { store.data.users = d || []; }),
+        g('/api/v1/admin/staff-roles', d => { store.data.staffRoles = d || []; }).catch(() => [])
+      ]);
       if (seq !== _tabSeq) return;
       store.data.users = users || [];
+      store.data.staffRoles = roles || [];
+    } else if (tab === 'roles') {
+      const roles = await g('/api/v1/admin/staff-roles', d => { store.data.staffRoles = d || []; });
+      if (seq !== _tabSeq) return;
+      store.data.staffRoles = roles || [];
     } else if (tab === 'audit') {
       const audit = await g('/api/v1/audit', d => { store.data.audit = d || []; });
       if (seq !== _tabSeq) return;

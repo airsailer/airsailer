@@ -13,16 +13,10 @@
   let userSearch = $state('');
   let email = $state('');
   let password = $state('');
+  let firstName = $state('');
+  let lastName = $state('');
   let role = $state('user');
-  let staffRoles = $state([]);
-  let rolesLoaded = $state(false);
-
-  $effect(() => {
-    if (!rolesLoaded) {
-      rolesLoaded = true;
-      api('GET', '/api/v1/admin/staff-roles').then(r => { staffRoles = r || []; }).catch(() => {});
-    }
-  });
+  let createStaffRoleId = $state('');
 
   function isStaffAccount(u) {
     return u.role === 'super_admin' || u.role === 'admin' || Boolean(u.staff_role_id);
@@ -30,7 +24,7 @@
 
   function roleNameById(rid) {
     if (!rid) return '';
-    const r = staffRoles.find(x => x.id === rid);
+    const r = store.data.staffRoles.find(x => x.id === rid);
     return r ? r.name : rid;
   }
 
@@ -89,11 +83,21 @@
   async function createUser(e) {
     e.preventDefault();
     try {
-      await api('POST', '/api/v1/users', { email: email.trim(), password, role });
+      const payload = {
+        email: email.trim(),
+        password,
+        role,
+        first_name: firstName.trim(),
+        last_name: lastName.trim()
+      };
+      if (role === 'user' && createStaffRoleId) {
+        payload.staff_role_id = createStaffRoleId;
+      }
+      await api('POST', '/api/v1/users', payload);
       showCreate = false;
-      email = ''; password = ''; role = 'user';
+      email = ''; password = ''; firstName = ''; lastName = ''; role = 'user'; createStaffRoleId = '';
       notify('User created');
-      await loadTab('users');
+      await loadTab('users', true);
     } catch (err) {
       notify(err.message, true);
     }
@@ -227,7 +231,7 @@
           <label class="label" for="eu_sr">Staff Role (optional)</label>
           <select class="select" id="eu_sr" bind:value={editStaffRoleId}>
             <option value="">None (regular customer)</option>
-            {#each staffRoles as sr (sr.id)}
+            {#each store.data.staffRoles as sr (sr.id)}
               <option value={sr.id}>{sr.name}</option>
             {/each}
           </select>
@@ -255,21 +259,36 @@
   </form>
 </Dialog>
 
-<Dialog open={showCreate} title="Create User Account" onclose={() => { showCreate = false; }}>
+<Dialog open={showCreate} title="Create User Account" maxWidth="30rem" onclose={() => { showCreate = false; }}>
   <form onsubmit={createUser}>
     <div class="field-group">
       <div class="field"><label class="label" for="nu_e">Email</label><input class="input" id="nu_e" type="email" bind:value={email} required /></div>
+      <div class="section" style="--gap: 0.75rem">
+        <div class="col col-1-2"><div class="field"><label class="label" for="nu_fn">First Name (optional)</label><input class="input" id="nu_fn" bind:value={firstName} placeholder="Jane" maxlength="80" /></div></div>
+        <div class="col col-1-2"><div class="field"><label class="label" for="nu_ln">Last Name (optional)</label><input class="input" id="nu_ln" bind:value={lastName} placeholder="Doe" maxlength="80" /></div></div>
+      </div>
       <div class="field"><label class="label" for="nu_p">Password (8–72 chars)</label><input class="input" id="nu_p" type="password" minlength="8" maxlength="72" bind:value={password} required /></div>
       <div class="field">
-        <label class="label" for="nu_r">Role</label>
+        <label class="label" for="nu_r">Platform Role</label>
         <select class="select" id="nu_r" bind:value={role}>
-          <option value="user">user (Customer / Tenant)</option>
+          <option value="user">user (Customer / Staff)</option>
           <option value="admin">admin</option>
           {#if store.me?.role === 'super_admin'}
             <option value="super_admin">super_admin</option>
           {/if}
         </select>
       </div>
+      {#if role === 'user'}
+        <div class="field">
+          <label class="label" for="nu_sr">Staff Role (optional)</label>
+          <select class="select" id="nu_sr" bind:value={createStaffRoleId}>
+            <option value="">None (regular customer)</option>
+            {#each store.data.staffRoles as sr (sr.id)}
+              <option value={sr.id}>{sr.name}</option>
+            {/each}
+          </select>
+        </div>
+      {/if}
       <div class="dialog-footer">
         <button class="button button-outline" type="button" onclick={() => { showCreate = false; }}>Cancel</button>
         <button class="button" type="submit">Create User</button>

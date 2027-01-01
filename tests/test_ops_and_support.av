@@ -734,6 +734,14 @@ fn test_isolation_sync_monitor_loop_and_fw_cache {
   assert_true(api.handle(http.Request.build("PUT", "/api/v1/admin/users/${norm_u.id}/staff-role", [
     http.Header { name: "Authorization", value: "Bearer ${tok}" }
   ], "{\"staff_role_id\":\"${srole_id}\"}".bytes), true).status == 200, "PUT /api/v1/admin/users/:id/staff-role assigns custom staff role")
+  // POST /api/v1/users accepts optional first_name, last_name, and staff_role_id (and rejects unknown staff_role_id 400)
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/users", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"email\":\"badrole@airsailer.io\",\"password\":\"BadRole123!\",\"role\":\"user\",\"staff_role_id\":\"srole_missing\"}".bytes), true).status == 400, "POST /api/v1/users rejects nonexistent staff_role_id (400)")
+  r_new_st = api.handle(http.Request.build("POST", "/api/v1/users", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"email\":\"agent1@airsailer.io\",\"password\":\"AgentPass123!\",\"role\":\"user\",\"first_name\":\"Grace\",\"last_name\":\"Hopper\",\"staff_role_id\":\"role_support_agent\"}".bytes), true)
+  assert_true(r_new_st.status == 200 && (r_new_st.body_text() ?? "").contains("\"staff_role_id\":\"role_support_agent\""), "POST /api/v1/users creates user with assigned staff_role_id")
   r_st_list = api.handle(http.Request.build("GET", "/api/v1/support/staff", [
     http.Header { name: "Authorization", value: "Bearer ${tok}" }
   ]), true)

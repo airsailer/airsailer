@@ -1146,21 +1146,50 @@ pub class ControlApi {
     email = doc.str("email") ?? ""
     password = doc.str("password") ?? ""
     role = doc.str("role") ?? "user"
+    first_name = (doc.str("first_name") ?? "").strip()
+    last_name = (doc.str("last_name") ?? "").strip()
+    staff_role_id = (doc.str("staff_role_id") ?? "").strip()
     if is_reserved_email_local_part(email) {
       return err_resp(400, "reserved user identifier is not allowed")
     }
     if role == "super_admin" && sess.role != "super_admin" {
       return err_resp(403, "only super_admin can create another super_admin")
     }
+    if first_name.size > 80 || last_name.size > 80 || has_ctl_chars(first_name) || has_ctl_chars(last_name) {
+      return err_resp(400, "first_name and last_name must be <= 80 chars without control characters")
+    }
+    if staff_role_id.size > 0 && role != "user" {
+      staff_role_id = ""
+    }
+    if staff_role_id.size > 0 {
+      roles = switch cdb.list_staff_roles() {
+        case rs: Array(StaffRoleRow) { rs }
+        case err: ControlError { return err_resp(500, err.message()) }
+      }
+      found_r = false
+      for r in roles {
+        if r.id == staff_role_id { found_r = true }
+      }
+      if !found_r {
+        return err_resp(400, "staff_role_id '${staff_role_id}' not found")
+      }
+    }
     u = switch cdb.create_user(email, password, role) {
       case row: UserRow { row }
       case err: ControlError { return err_resp(400, err.message()) }
+    }
+    if first_name.size > 0 || last_name.size > 0 {
+      _ = cdb.update_user_profile_name(u.id, first_name, last_name)
+    }
+    if staff_role_id.size > 0 {
+      _ = cdb.set_user_staff_role(u.id, staff_role_id)
     }
     _ = cdb.record_audit(sess.user_id, "user.create", u.email)
     b = json.Json.object()
     b.set("id", u.id)
     b.set("email", u.email)
     b.set("role", u.role)
+    b.set("staff_role_id", staff_role_id)
     ok_json(b.end().to_s())
   }
 

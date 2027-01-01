@@ -1,5 +1,5 @@
 <script>
-  import { api, notify, openConfirm } from '../store.svelte';
+  import { store, api, notify, openConfirm, loadTab } from '../store.svelte';
 
   const PERM_MATRIX = [
     { key: 'support', label: 'Support Tickets', actions: ['read', 'write', 'delete'] },
@@ -17,25 +17,30 @@
     { key: 'audit', label: 'Audit Log', actions: ['read'] }
   ];
 
-  let staffRoles = $state([]);
-  let loaded = $state(false);
+  let staffRoles = $derived(store.data.staffRoles || []);
   let editRoleId = $state('');
   let roleName = $state('');
   let roleDesc = $state('');
   let rolePerms = $state([]);
 
   async function loadRoles() {
-    try {
-      staffRoles = (await api('GET', '/api/v1/admin/staff-roles')) || [];
-      loaded = true;
-    } catch (err) {
-      notify(err.message || 'Failed to load staff roles', true);
-    }
+    await loadTab('roles', true);
   }
 
-  $effect(() => {
-    if (!loaded) loadRoles();
-  });
+  function normalizePerms(csv) {
+    const out = [];
+    const add = (p) => { if (p && !out.includes(p)) out.push(p); };
+    for (const raw of String(csv || '').split(',')) {
+      const p = raw.trim();
+      if (!p) continue;
+      if (p === 'support.reply' || p === 'support.transfer' || p === 'support.close') { add('support.write'); continue; }
+      if (p === 'nodes.manage') { add('nodes.write'); add('ips.write'); continue; }
+      if (p === 'dns.manage') { add('dns.write'); continue; }
+      if (p === 'billing.read') { add('plans.read'); continue; }
+      add(p);
+    }
+    return out;
+  }
 
   function hasPerm(key, action) {
     return rolePerms.includes(`${key}.${action}`);
@@ -83,7 +88,7 @@
     editRoleId = r.id;
     roleName = r.name;
     roleDesc = r.description || '';
-    rolePerms = (r.permissions || '').split(',').map(x => x.trim()).filter(Boolean);
+    rolePerms = normalizePerms(r.permissions);
   }
 
   function resetRoleForm() {
