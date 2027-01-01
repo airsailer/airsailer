@@ -596,6 +596,13 @@ pub class ControlDb {
     self.exec_sql("CREATE TABLE IF NOT EXISTS operation_jobs (id TEXT PRIMARY KEY, project_id TEXT NOT NULL DEFAULT '', user_id TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL, title TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'running' CHECK(status IN ('running', 'done', 'failed')), error_msg TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);")?
     self.exec_sql("CREATE TABLE IF NOT EXISTS operation_steps (id TEXT PRIMARY KEY, job_id TEXT NOT NULL REFERENCES operation_jobs(id) ON DELETE CASCADE, seq INTEGER NOT NULL, label TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'running', 'done', 'failed')), detail TEXT NOT NULL DEFAULT '', started_at INTEGER NOT NULL DEFAULT 0, finished_at INTEGER NOT NULL DEFAULT 0);")?
     self.exec_sql("CREATE INDEX IF NOT EXISTS idx_operation_steps_job ON operation_steps(job_id, seq);")?
+    self.exec_sql("CREATE TABLE IF NOT EXISTS backup_policies (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, target_kind TEXT NOT NULL CHECK(target_kind IN ('container', 'service')), target_id TEXT NOT NULL, schedule TEXT NOT NULL DEFAULT 'manual' CHECK(schedule IN ('manual', 'daily', 'weekly')), retention_count INTEGER NOT NULL DEFAULT 7, enabled INTEGER NOT NULL DEFAULT 1, last_run_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, UNIQUE(target_kind, target_id));")?
+    self.exec_sql("CREATE TABLE IF NOT EXISTS backup_runs (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, target_kind TEXT NOT NULL, target_id TEXT NOT NULL, target_name TEXT NOT NULL, object_key TEXT NOT NULL, size_bytes INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL CHECK(status IN ('running', 'done', 'failed')), error_msg TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL);")?
+    self.exec_sql("CREATE INDEX IF NOT EXISTS idx_backup_runs_target ON backup_runs(target_kind, target_id, created_at DESC);")?
+    self.exec_sql("CREATE TABLE IF NOT EXISTS ip_pools (id TEXT PRIMARY KEY, cluster_id TEXT NOT NULL DEFAULT 'cls_hil1', ip_address TEXT NOT NULL UNIQUE, kind TEXT NOT NULL CHECK(kind IN ('dedicated', 'floating')), price_cents_mo INTEGER NOT NULL DEFAULT 0, assigned_container_id TEXT NOT NULL DEFAULT '', assigned_project_id TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL);")?
+    self.exec_sql("CREATE TABLE IF NOT EXISTS custom_templates (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, source_container_id TEXT NOT NULL DEFAULT '', arch TEXT NOT NULL DEFAULT 'amd64', version INTEGER NOT NULL DEFAULT 1, artifact_url TEXT NOT NULL DEFAULT '', sha256 TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);")?
+    _ = self.exec_sql("ALTER TABLE server_plans ADD COLUMN bandwidth_mbps INTEGER NOT NULL DEFAULT 0;")
+    _ = self.exec_sql("ALTER TABLE containers ADD COLUMN bandwidth_mbps INTEGER NOT NULL DEFAULT 0;")
 
     // Hot-path covering indexes to prevent full table scans on auth, tether, telemetry, and listings.
     self.exec_sql("CREATE INDEX IF NOT EXISTS idx_tether_devices_secret ON tether_devices(secret_hash, revoked, expires_at);")?
@@ -5110,6 +5117,343 @@ pub class ControlDb {
       ])
     }
     out
+  }
+
+  // --- Optional Full-Backup Service (Garage S3 / S3-compatible) ---
+
+  pub fn upsert_backup_policy(
+    project_id: String,
+    target_kind: String,
+    target_id: String,
+    schedule: String,
+    retention_count: Int,
+    enabled: Bool
+  ): String | ControlError {
+    ts = time.now().unix_ms()
+    pid = "bkp_${random_token_hex(8)}"
+    ret = if retention_count >= 1 && retention_count <= 90 { retention_count } else { 7 }
+    st = self.prep("INSERT INTO backup_policies (id, project_id, target_kind, target_id, schedule, retention_count, enabled, last_run_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8) ON CONFLICT(target_kind, target_id) DO UPDATE SET schedule = excluded.schedule, retention_count = excluded.retention_count, enabled = excluded.enabled, updated_at = excluded.updated_at")?
+    defer { _ = st.close() }
+    bind_t(st, 1, pid)?
+    bind_t(st, 2, project_id)?
+    bind_t(st, 3, target_kind)?
+    bind_t(st, 4, target_id)?
+    bind_t(st, 5, schedule)?
+    bind_i(st, 6, ret)?
+    bind_i(st, 7, if enabled { 1 } else { 0 })?
+    bind_i(st, 8, ts)?
+    _ = step_checked(st)?
+    pid
+  }
+
+  pub fn list_backup_policies(project_id: String): Array(Array(String)) | ControlError {
+    st = self.prep("SELECT id, project_id, target_kind, target_id, schedule, retention_count, enabled, last_run_at FROM backup_policies WHERE project_id = ?1 ORDER BY updated_at DESC")?
+    defer { _ = st.close() }
+    bind_t(st, 1, project_id)?
+    out: Array(Array(String)) = []
+    while step_checked(st)? {
+      out.push([
+        st.col_text(0),
+        st.col_text(1),
+        st.col_text(2),
+        st.col_text(3),
+        st.col_text(4),
+        st.col_int(5).to_s(),
+        st.col_int(6).to_s(),
+        st.col_int(7).to_s()
+      ])
+    }
+    out
+  }
+
+  pub fn record_backup_run(
+    project_id: String,
+    target_kind: String,
+    target_id: String,
+    target_name: String,
+    object_key: String,
+    size_bytes: Int,
+    status: String,
+    error_msg: String = ""
+  ): String | ControlError {
+    rid = "bkr_${random_token_hex(8)}"
+    ts = time.now().unix_ms()
+    st = self.prep("INSERT INTO backup_runs (id, project_id, target_kind, target_id, target_name, object_key, size_bytes, status, error_msg, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)")?
+    defer { _ = st.close() }
+    bind_t(st, 1, rid)?
+    bind_t(st, 2, project_id)?
+    bind_t(st, 3, target_kind)?
+    bind_t(st, 4, target_id)?
+    bind_t(st, 5, target_name)?
+    bind_t(st, 6, object_key)?
+    bind_i(st, 7, size_bytes)?
+    bind_t(st, 8, status)?
+    bind_t(st, 9, error_msg)?
+    bind_i(st, 10, ts)?
+    _ = step_checked(st)?
+    st_p = self.prep("UPDATE backup_policies SET last_run_at = ?1 WHERE target_kind = ?2 AND target_id = ?3")?
+    defer { _ = st_p.close() }
+    bind_i(st_p, 1, ts)?
+    bind_t(st_p, 2, target_kind)?
+    bind_t(st_p, 3, target_id)?
+    _ = step_checked(st_p)?
+    rid
+  }
+
+  pub fn prune_backup_runs(target_kind: String, target_id: String, keep_n: Int): Int | ControlError {
+    k = if keep_n >= 1 { keep_n } else { 7 }
+    st = self.prep("SELECT id FROM backup_runs WHERE target_kind = ?1 AND target_id = ?2 AND status = 'done' ORDER BY created_at DESC LIMIT -1 OFFSET ?3")?
+    defer { _ = st.close() }
+    bind_t(st, 1, target_kind)?
+    bind_t(st, 2, target_id)?
+    bind_i(st, 3, k)?
+    to_del: Array(String) = []
+    while step_checked(st)? {
+      to_del.push(st.col_text(0))
+    }
+    for id in to_del {
+      st_d = self.prep("DELETE FROM backup_runs WHERE id = ?1")?
+      defer { _ = st_d.close() }
+      bind_t(st_d, 1, id)?
+      _ = step_checked(st_d)?
+    }
+    to_del.size
+  }
+
+  pub fn list_backup_runs(project_id: String): Array(Array(String)) | ControlError {
+    st = self.prep("SELECT id, project_id, target_kind, target_id, target_name, object_key, size_bytes, status, error_msg, created_at FROM backup_runs WHERE project_id = ?1 ORDER BY created_at DESC LIMIT 100")?
+    defer { _ = st.close() }
+    bind_t(st, 1, project_id)?
+    out: Array(Array(String)) = []
+    while step_checked(st)? {
+      out.push([
+        st.col_text(0),
+        st.col_text(1),
+        st.col_text(2),
+        st.col_text(3),
+        st.col_text(4),
+        st.col_text(5),
+        st.col_int(6).to_s(),
+        st.col_text(7),
+        st.col_text(8),
+        st.col_int(9).to_s()
+      ])
+    }
+    out
+  }
+
+  pub fn delete_backup_run(run_id: String, project_id: String): Bool | ControlError {
+    st_chk = self.prep("SELECT 1 FROM backup_runs WHERE id = ?1 AND project_id = ?2")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, run_id)?
+    bind_t(st_chk, 2, project_id)?
+    if !step_checked(st_chk)? { return false }
+    st = self.prep("DELETE FROM backup_runs WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, run_id)?
+    _ = step_checked(st)?
+    true
+  }
+
+  // --- Dedicated & Floating Public IP Pools ---
+
+  pub fn create_ip_pool_entry(cluster_id: String, ip_address: String, kind: String, price_cents_mo: Int): String | ControlError {
+    id = "pip_${random_token_hex(8)}"
+    ts = time.now().unix_ms()
+    st = self.prep("INSERT INTO ip_pools (id, cluster_id, ip_address, kind, price_cents_mo, assigned_container_id, assigned_project_id, created_at) VALUES (?1, ?2, ?3, ?4, ?5, '', '', ?6)")?
+    defer { _ = st.close() }
+    bind_t(st, 1, id)?
+    bind_t(st, 2, if cluster_id.strip().size > 0 { cluster_id.strip() } else { "cls_hil1" })?
+    bind_t(st, 3, ip_address.strip())?
+    bind_t(st, 4, kind.strip().to_lower())?
+    bind_i(st, 5, if price_cents_mo >= 0 { price_cents_mo } else { 0 })?
+    bind_i(st, 6, ts)?
+    _ = step_checked(st)?
+    id
+  }
+
+  pub fn list_ip_pool_entries(project_id: String = "", include_all: Bool = false): Array(Array(String)) | ControlError {
+    st = if include_all {
+      self.prep("SELECT id, cluster_id, ip_address, kind, price_cents_mo, assigned_container_id, assigned_project_id, created_at FROM ip_pools ORDER BY kind, ip_address")?
+    } else {
+      self.prep("SELECT id, cluster_id, ip_address, kind, price_cents_mo, assigned_container_id, assigned_project_id, created_at FROM ip_pools WHERE assigned_project_id = '' OR assigned_project_id = ?1 ORDER BY kind, ip_address")?
+    }
+    defer { _ = st.close() }
+    if !include_all { bind_t(st, 1, project_id)? }
+    out: Array(Array(String)) = []
+    while step_checked(st)? {
+      out.push([
+        st.col_text(0),
+        st.col_text(1),
+        st.col_text(2),
+        st.col_text(3),
+        st.col_int(4).to_s(),
+        st.col_text(5),
+        st.col_text(6),
+        st.col_int(7).to_s()
+      ])
+    }
+    out
+  }
+
+  pub fn get_ip_pool_entry(ip_id: String): Array(String)? | ControlError {
+    st = self.prep("SELECT id, cluster_id, ip_address, kind, price_cents_mo, assigned_container_id, assigned_project_id, created_at FROM ip_pools WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, ip_id)?
+    if step_checked(st)? {
+      return [
+        st.col_text(0),
+        st.col_text(1),
+        st.col_text(2),
+        st.col_text(3),
+        st.col_int(4).to_s(),
+        st.col_text(5),
+        st.col_text(6),
+        st.col_int(7).to_s()
+      ]
+    }
+    nil
+  }
+
+  pub fn assign_public_ip(ip_id: String, container_id: String, project_id: String): Bool | ControlError {
+    self.exec_sql("BEGIN IMMEDIATE;")?
+    tx_ok = false
+    defer { if !tx_ok { _ = self.exec_sql("ROLLBACK;") } }
+    st_chk = self.prep("SELECT kind, assigned_container_id, assigned_project_id FROM ip_pools WHERE id = ?1")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, ip_id)?
+    if !step_checked(st_chk)? { return false }
+    kind = st_chk.col_text(0)
+    cur_ctr = st_chk.col_text(1)
+    cur_proj = st_chk.col_text(2)
+    if cur_ctr.size > 0 && cur_proj != project_id {
+      return ControlError.new_err("conflict: public IP is already assigned to another project")
+    }
+    if cur_ctr.size > 0 && kind != "floating" && cur_ctr != container_id {
+      return ControlError.new_err("conflict: dedicated IP must be unassigned before moving to another server")
+    }
+    st = self.prep("UPDATE ip_pools SET assigned_container_id = ?1, assigned_project_id = ?2 WHERE id = ?3")?
+    defer { _ = st.close() }
+    bind_t(st, 1, container_id)?
+    bind_t(st, 2, project_id)?
+    bind_t(st, 3, ip_id)?
+    _ = step_checked(st)?
+    self.commit_or_rollback()?
+    tx_ok = true
+    true
+  }
+
+  pub fn unassign_public_ip(ip_id: String): Bool | ControlError {
+    st = self.prep("UPDATE ip_pools SET assigned_container_id = '', assigned_project_id = '' WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, ip_id)?
+    _ = step_checked(st)?
+    true
+  }
+
+  pub fn delete_ip_pool_entry(ip_id: String): Bool | ControlError {
+    st_chk = self.prep("SELECT assigned_container_id FROM ip_pools WHERE id = ?1")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, ip_id)?
+    if !step_checked(st_chk)? { return false }
+    if st_chk.col_text(0).size > 0 {
+      return ControlError.new_err("conflict: unassign public IP before deleting from pool")
+    }
+    st = self.prep("DELETE FROM ip_pools WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, ip_id)?
+    _ = step_checked(st)?
+    true
+  }
+
+  // --- Custom LXC Templates & S3 Artifact Versioning ---
+
+  pub fn upsert_custom_template(
+    name: String,
+    source_container_id: String,
+    arch: String,
+    artifact_url: String,
+    sha256: String,
+    enabled: Bool
+  ): Array(String) | ControlError {
+    nm = name.strip().to_lower()
+    ts = time.now().unix_ms()
+    st_chk = self.prep("SELECT id, version FROM custom_templates WHERE name = ?1")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, nm)?
+    if step_checked(st_chk)? {
+      ex_id = st_chk.col_text(0)
+      next_v = st_chk.col_int(1) + 1
+      st_u = self.prep("UPDATE custom_templates SET source_container_id = ?1, arch = ?2, version = ?3, artifact_url = ?4, sha256 = ?5, enabled = ?6, updated_at = ?7 WHERE id = ?8")?
+      defer { _ = st_u.close() }
+      bind_t(st_u, 1, source_container_id)?
+      bind_t(st_u, 2, arch)?
+      bind_i(st_u, 3, next_v)?
+      bind_t(st_u, 4, artifact_url)?
+      bind_t(st_u, 5, sha256)?
+      bind_i(st_u, 6, if enabled { 1 } else { 0 })?
+      bind_i(st_u, 7, ts)?
+      bind_t(st_u, 8, ex_id)?
+      _ = step_checked(st_u)?
+      return [ex_id, next_v.to_s()]
+    }
+    id = "ctpl_${random_token_hex(8)}"
+    st = self.prep("INSERT INTO custom_templates (id, name, source_container_id, arch, version, artifact_url, sha256, enabled, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6, ?7, ?8, ?8)")?
+    defer { _ = st.close() }
+    bind_t(st, 1, id)?
+    bind_t(st, 2, nm)?
+    bind_t(st, 3, source_container_id)?
+    bind_t(st, 4, arch)?
+    bind_t(st, 5, artifact_url)?
+    bind_t(st, 6, sha256)?
+    bind_i(st, 7, if enabled { 1 } else { 0 })?
+    bind_i(st, 8, ts)?
+    _ = step_checked(st)?
+    [id, "1"]
+  }
+
+  pub fn list_custom_templates(only_enabled: Bool = true): Array(Array(String)) | ControlError {
+    st = if only_enabled {
+      self.prep("SELECT id, name, source_container_id, arch, version, artifact_url, sha256, enabled, updated_at FROM custom_templates WHERE enabled = 1 ORDER BY name")?
+    } else {
+      self.prep("SELECT id, name, source_container_id, arch, version, artifact_url, sha256, enabled, updated_at FROM custom_templates ORDER BY name")?
+    }
+    defer { _ = st.close() }
+    out: Array(Array(String)) = []
+    while step_checked(st)? {
+      out.push([
+        st.col_text(0),
+        st.col_text(1),
+        st.col_text(2),
+        st.col_text(3),
+        st.col_int(4).to_s(),
+        st.col_text(5),
+        st.col_text(6),
+        st.col_int(7).to_s(),
+        st.col_int(8).to_s()
+      ])
+    }
+    out
+  }
+
+  pub fn delete_custom_template(tid: String): Bool | ControlError {
+    st_chk = self.prep("SELECT 1 FROM custom_templates WHERE id = ?1")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, tid)?
+    if !step_checked(st_chk)? { return false }
+    st = self.prep("DELETE FROM custom_templates WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, tid)?
+    _ = step_checked(st)?
+    true
+  }
+
+  pub fn update_container_bandwidth(container_id: String, bandwidth_mbps: Int): Void | ControlError {
+    st = self.prep("UPDATE containers SET bandwidth_mbps = ?1 WHERE id = ?2")?
+    defer { _ = st.close() }
+    bind_i(st, 1, if bandwidth_mbps >= 0 { bandwidth_mbps } else { 0 })?
+    bind_t(st, 2, container_id)?
+    _ = step_checked(st)?
   }
 
   pub fn list_recent_operation_jobs(user_id: String, is_admin_flag: Bool, limit: Int = 25): Array(Array(String)) | ControlError {

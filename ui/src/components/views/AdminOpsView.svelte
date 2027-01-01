@@ -1,5 +1,85 @@
 <script>
-  import { store, api, notify, loadTab } from '../store.svelte';
+  import { store, api, notify, loadTab, fmtUsd } from '../store.svelte';
+
+  let bkpEnabled = $state(false);
+  let bkpEndpoint = $state('');
+  let bkpBucket = $state('airsailer-backups');
+  let bkpRegion = $state('garage');
+  let bkpAccess = $state('');
+  let bkpSecret = $state('');
+  let bkpPriceGb = $state(0);
+  let bkpLoaded = $state(false);
+
+  let ipPools = $state([]);
+  let newIpAddr = $state('');
+  let newIpKind = $state('dedicated');
+  let newIpPrice = $state(0);
+
+  async function loadExtras() {
+    try {
+      const [bs, ips] = await Promise.all([
+        api('GET', '/api/v1/admin/backup-service'),
+        api('GET', '/api/v1/admin/ips')
+      ]);
+      bkpEnabled = Boolean(bs.backup_enabled);
+      bkpEndpoint = bs.s3_endpoint || '';
+      bkpBucket = bs.s3_bucket || 'airsailer-backups';
+      bkpRegion = bs.s3_region || 'garage';
+      bkpAccess = bs.s3_access_key || '';
+      bkpPriceGb = bs.price_gb_cents_mo || 0;
+      ipPools = ips || [];
+      bkpLoaded = true;
+    } catch {}
+  }
+
+  $effect(() => {
+    if (!bkpLoaded) loadExtras();
+  });
+
+  async function saveBackupService(e) {
+    e.preventDefault();
+    try {
+      await api('PUT', '/api/v1/admin/backup-service', {
+        backup_enabled: bkpEnabled,
+        s3_endpoint: bkpEndpoint.trim(),
+        s3_bucket: bkpBucket.trim(),
+        s3_region: bkpRegion.trim(),
+        s3_access_key: bkpAccess.trim(),
+        s3_secret_key: bkpSecret.trim(),
+        price_gb_cents_mo: Number(bkpPriceGb)
+      });
+      bkpSecret = '';
+      notify('Backup service settings saved');
+    } catch (err) {
+      notify(err.message, true);
+    }
+  }
+
+  async function addIpPool(e) {
+    e.preventDefault();
+    try {
+      await api('POST', '/api/v1/admin/ips', {
+        ip_address: newIpAddr.trim(),
+        kind: newIpKind,
+        price_cents_mo: Number(newIpPrice)
+      });
+      newIpAddr = '';
+      notify('Public IP added to pool');
+      await loadExtras();
+    } catch (err) {
+      notify(err.message, true);
+    }
+  }
+
+  async function removeIpPool(ip) {
+    try {
+      await api('DELETE', `/api/v1/admin/ips/${encodeURIComponent(ip.id)}`);
+      notify('Public IP removed');
+      await loadExtras();
+    } catch (err) {
+      notify(err.message, true);
+    }
+  }
 
   let smtpHost = $state('');
   let smtpPort = $state(587);
@@ -169,6 +249,80 @@
               <div><button class="button button-sm" type="submit">Update Staff Permissions</button></div>
             </div>
           </form>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="section" style="--gap: 1rem">
+    <div class="col col-1-2">
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">Full-Backup Service (Garage S3)</div>
+          <div class="card-description">Optional full-backup storage backed by an Airsailer Garage S3 cluster or any S3-compatible bucket.</div>
+        </div>
+        <div class="card-content">
+          <form onsubmit={saveBackupService}>
+            <div class="field-group">
+              <label class="cluster" style="--cluster-gap: 0.5rem; align-items: center; cursor: pointer">
+                <input type="checkbox" bind:checked={bkpEnabled} />
+                <span style="font-weight: 500">Enable Full-Backup Service for customers</span>
+              </label>
+              <div class="field"><label class="label" for="bk_ep">S3 / Garage Endpoint URL</label><input class="input as-mono" id="bk_ep" bind:value={bkpEndpoint} placeholder="https://s3.hil1.airsailer.io" /></div>
+              <div class="section" style="--gap: 0.75rem">
+                <div class="col col-1-2"><div class="field"><label class="label" for="bk_bkt">Bucket</label><input class="input as-mono" id="bk_bkt" bind:value={bkpBucket} /></div></div>
+                <div class="col col-1-2"><div class="field"><label class="label" for="bk_reg">Region</label><input class="input as-mono" id="bk_reg" bind:value={bkpRegion} /></div></div>
+              </div>
+              <div class="section" style="--gap: 0.75rem">
+                <div class="col col-1-2"><div class="field"><label class="label" for="bk_ak">Access Key</label><input class="input as-mono" id="bk_ak" bind:value={bkpAccess} /></div></div>
+                <div class="col col-1-2"><div class="field"><label class="label" for="bk_sk">Secret Key (blank = keep)</label><input class="input" id="bk_sk" type="password" bind:value={bkpSecret} /></div></div>
+              </div>
+              <div class="field"><label class="label" for="bk_pr">Optional Price per GB (cents/mo)</label><input class="input" id="bk_pr" type="number" min="0" bind:value={bkpPriceGb} /></div>
+              <div><button class="button button-sm" type="submit">Save Backup Settings</button></div>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+
+    <div class="col col-1-2">
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">Dedicated &amp; Floating Public IP Pools</div>
+          <div class="card-description">Manage extra dedicated IPv4s (e.g., mail servers) and movable floating IPs with separate pricing.</div>
+        </div>
+        <div class="card-content">
+          <form onsubmit={addIpPool} style="margin-bottom: 0.75rem">
+            <div class="section" style="--gap: 0.5rem">
+              <div class="col col-1-3"><input class="input as-mono" bind:value={newIpAddr} placeholder="203.0.113.50" required /></div>
+              <div class="col col-1-3">
+                <select class="select" bind:value={newIpKind}>
+                  <option value="dedicated">Dedicated</option>
+                  <option value="floating">Floating</option>
+                </select>
+              </div>
+              <div class="col col-1-3"><input class="input" type="number" min="0" bind:value={newIpPrice} placeholder="cents/mo" /></div>
+            </div>
+            <div style="margin-top: 0.5rem"><button class="button button-sm" type="submit">+ Add Public IP</button></div>
+          </form>
+          <div class="table-wrap">
+            <table class="table">
+              <thead><tr><th>IP</th><th>Kind</th><th>Price</th><th>Assigned</th><th></th></tr></thead>
+              <tbody>
+                {#each ipPools as ip (ip.id)}
+                  <tr>
+                    <td class="as-mono">{ip.ip_address}</td>
+                    <td><span class="badge badge-outline">{ip.kind}</span></td>
+                    <td class="as-mono">{ip.price_cents_mo > 0 ? `${fmtUsd(ip.price_cents_mo)}/mo` : 'Free'}</td>
+                    <td class="as-mono" style="font-size: var(--text-xs)">{ip.assigned_container_id || 'Available'}</td>
+                    <td><button class="button button-destructive button-sm" type="button" onclick={() => removeIpPool(ip)}>Remove</button></td>
+                  </tr>
+                {:else}
+                  <tr><td colspan="5" class="as-muted">No extra public IPs configured.</td></tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>
     </div>

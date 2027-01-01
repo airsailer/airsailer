@@ -627,6 +627,23 @@ pub class AgentClient {
     self.call_ok("POST", node.agent_url, "/v1/firewall/isolation", spec_json, token)
   }
 
+  pub fn set_container_bandwidth(node: NodeRow, name: String, bandwidth_mbps: Int, token: String = ""): String | ControlError {
+    if !is_valid_agent_segment(name) {
+      return ControlError.new_err("invalid container name '${name}'")
+    }
+    b = json.Json.object()
+    b.set("bandwidth_mbps", bandwidth_mbps)
+    self.call_ok("POST", node.agent_url, "/v1/containers/${name}/bandwidth", b.end().to_s(), token)
+  }
+
+  pub fn apply_dedicated_ip_nat(node: NodeRow, public_ip: String, container_ip: String, remove: Bool, token: String = ""): String | ControlError {
+    b = json.Json.object()
+    b.set("public_ip", public_ip)
+    b.set("container_ip", container_ip)
+    b.set("remove", remove)
+    self.call_ok("POST", node.agent_url, "/v1/network/dedicated-ip", b.end().to_s(), token)
+  }
+
   pub fn fanout_reconcile_proxy(
     nodes: Array(NodeRow),
     proxy_json: String,

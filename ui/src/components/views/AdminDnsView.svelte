@@ -1,5 +1,15 @@
 <script>
-  import { store, api, notify, openConfirm, loadTab } from '../store.svelte';
+  import { store, api, notify, openConfirm, loadTab, copyText } from '../store.svelte';
+
+  let dnsClusterCfg = $state(null);
+  async function loadClusterConfig() {
+    try {
+      dnsClusterCfg = await api('GET', '/api/v1/admin/dns-service/cluster-config');
+      notify(`Loaded NSD cluster replication config for ${dnsClusterCfg.dns_node_count} DNS node(s)`);
+    } catch (err) {
+      notify(err.message, true);
+    }
+  }
 
   let enabled = $state(false);
   let baseDomain = $state('ns.airsailer.io');
@@ -123,5 +133,40 @@
         </table>
       </div>
     </div>
+  </div>
+
+  <div class="card">
+    <div class="card-header">
+      <div class="card-title">DNS Cluster Expansion (AXFR / IXFR)</div>
+      <div class="card-description">Expand from 1 DNS node to multiple authoritative NSD nodes using TSIG HMAC-SHA256 authenticated replication.</div>
+      <div class="card-action">
+        <button class="button button-outline button-sm" type="button" onclick={loadClusterConfig}>Generate Cluster Config</button>
+      </div>
+    </div>
+    {#if dnsClusterCfg}
+      <div class="card-content">
+        <div class="stack" style="--stack-gap: 0.75rem">
+          <div class="as-muted" style="font-size: var(--text-xs)">
+            Primary: <strong class="as-mono">{dnsClusterCfg.primary_fqdn} ({dnsClusterCfg.primary_ip})</strong> · Secondaries: <strong>{(dnsClusterCfg.secondaries || []).length}</strong>
+          </div>
+          <div class="section" style="--gap: 0.75rem">
+            <div class="col col-1-2">
+              <div class="cluster" style="justify-content: space-between; margin-bottom: 0.3rem">
+                <span style="font-weight: 600; font-size: var(--text-xs)">Primary NSD Config</span>
+                <button class="button button-outline button-sm" type="button" onclick={() => copyText(dnsClusterCfg.primary_conf, 'Primary NSD config')}>Copy</button>
+              </div>
+              <pre class="as-mono" style="font-size: 11px; padding: 0.6rem; border: 1px solid var(--border); border-radius: var(--radius-md); overflow-x: auto; max-height: 14rem">{dnsClusterCfg.primary_conf}</pre>
+            </div>
+            <div class="col col-1-2">
+              <div class="cluster" style="justify-content: space-between; margin-bottom: 0.3rem">
+                <span style="font-weight: 600; font-size: var(--text-xs)">Secondary DNS-Node NSD Config</span>
+                <button class="button button-outline button-sm" type="button" onclick={() => copyText(dnsClusterCfg.secondary_conf, 'Secondary NSD config')}>Copy</button>
+              </div>
+              <pre class="as-mono" style="font-size: 11px; padding: 0.6rem; border: 1px solid var(--border); border-radius: var(--radius-md); overflow-x: auto; max-height: 14rem">{dnsClusterCfg.secondary_conf}</pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    {/if}
   </div>
 </div>

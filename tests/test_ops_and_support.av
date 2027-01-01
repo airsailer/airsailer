@@ -571,6 +571,66 @@ fn test_isolation_sync_monitor_loop_and_fw_cache {
     http.Header { name: "Authorization", value: "Bearer ${tok}" }
   ], "{\"name\":\"bad-cpu\",\"repo_url\":\"https://github.com/acme/web.git\",\"vcpus\":0}".bytes), true).status == 400, "POST /api/v1/apps/deploy-git rejects vcpus=0 (400)")
 
+  // Phases B, B2, C, D, E regression tests:
+  // B) Full-Backup Service (Garage S3 settings, policy, run, retention pruning)
+  assert_true(api.handle(http.Request.build("PUT", "/api/v1/admin/backup-service", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"backup_enabled\":true,\"s3_endpoint\":\"https://s3.hil1.airsailer.io\",\"s3_bucket\":\"bkp\",\"s3_access_key\":\"ak\",\"s3_secret_key\":\"super-secret-s3\",\"price_gb_cents_mo\":5}".bytes), true).status == 200, "PUT /api/v1/admin/backup-service configures Garage S3 backend")
+  r_bkp_get = api.handle(http.Request.build("GET", "/api/v1/admin/backup-service", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ]), true)
+  assert_true(r_bkp_get.status == 200 && !(r_bkp_get.body_text() ?? "").contains("super-secret-s3"), "GET /api/v1/admin/backup-service masks S3 secret")
+  assert_true(api.handle(http.Request.build("PUT", "/api/v1/backups/policies", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"target_kind\":\"container\",\"target_id\":\"${cid}\",\"schedule\":\"daily\",\"retention_count\":1,\"enabled\":true}".bytes), true).status == 200, "PUT /api/v1/backups/policies saves retention policy")
+  _ = api.handle(http.Request.build("POST", "/api/v1/backups/run", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"target_kind\":\"container\",\"target_id\":\"${cid}\",\"retention_count\":1}".bytes), true)
+  r_bkp2 = api.handle(http.Request.build("POST", "/api/v1/backups/run", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"target_kind\":\"container\",\"target_id\":\"${cid}\",\"retention_count\":1}".bytes), true)
+  assert_true(r_bkp2.status == 200 && (r_bkp2.body_text() ?? "").contains("\"pruned\":1"), "POST /api/v1/backups/run executes full backup and prunes beyond retention_count")
+
+  // B2) Multi-node DNS cluster expansion (AXFR/IXFR TSIG replication config)
+  _ = api.handle(http.Request.build("POST", "/api/v1/admin/dns-service/nameservers", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"label\":\"alpha\",\"public_ip\":\"147.135.39.208\"}".bytes), true)
+  _ = api.handle(http.Request.build("POST", "/api/v1/admin/dns-service/nameservers", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"label\":\"beta\",\"public_ip\":\"147.135.39.204\"}".bytes), true)
+  r_dns_cl = api.handle(http.Request.build("GET", "/api/v1/admin/dns-service/cluster-config", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ]), true)
+  dcl_txt = r_dns_cl.body_text() ?? ""
+  assert_true(r_dns_cl.status == 200 && dcl_txt.contains("provide-xfr: 147.135.39.204") && dcl_txt.contains("request-xfr: AXFR 147.135.39.208"), "GET /api/v1/admin/dns-service/cluster-config renders TSIG primary/secondary AXFR config")
+
+  // C) Speed-tier bandwidth shaping
+  assert_true(api.handle(http.Request.build("PUT", "/api/v1/containers/${cid}/bandwidth", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"bandwidth_mbps\":250}".bytes), true).status == 200, "PUT /api/v1/containers/:id/bandwidth shapes container speed tier")
+
+  // D) Dedicated & Floating Public IP pool assign/unassign
+  r_ip_add = api.handle(http.Request.build("POST", "/api/v1/admin/ips", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"ip_address\":\"203.0.113.77\",\"kind\":\"floating\",\"price_cents_mo\":400}".bytes), true)
+  ip_id = if doc = json.Json.parse(r_ip_add.body_text() ?? "") { doc.str("id") ?? "" } else { "" }
+  assert_true(r_ip_add.status == 201 && ip_id.size > 0, "POST /api/v1/admin/ips creates floating public IP")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/ips/${ip_id}/assign", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"container_id\":\"${cid}\"}".bytes), true).status == 200, "POST /api/v1/ips/:id/assign binds 1:1 NAT to container")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/ips/${ip_id}/unassign", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ]), true).status == 200, "POST /api/v1/ips/:id/unassign removes 1:1 NAT")
+
+  // E) Custom LXC Templates versioning (v1 -> v2)
+  r_ct1 = api.handle(http.Request.build("POST", "/api/v1/admin/custom-templates", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"name\":\"lean-debian\",\"arch\":\"amd64\",\"artifact_url\":\"s3://airsailer-tpl/lean-debian-v1.tar.zst\",\"sha256\":\"abcd1234\"}".bytes), true)
+  r_ct2 = api.handle(http.Request.build("POST", "/api/v1/admin/custom-templates", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"name\":\"lean-debian\",\"arch\":\"amd64\",\"artifact_url\":\"s3://airsailer-tpl/lean-debian-v2.tar.zst\",\"sha256\":\"ef567890\"}".bytes), true)
+  assert_true(r_ct1.status == 201 && r_ct2.status == 201 && (r_ct2.body_text() ?? "").contains("\"version\":2"), "POST /api/v1/admin/custom-templates auto-increments template version v1 -> v2")
+
   // Deleting the container pushes /v1/firewall/isolation with targeted flush_ips
   r_d = api.handle(http.Request.build("DELETE", "/api/v1/containers/${cid}", [
     http.Header { name: "Authorization", value: "Bearer ${tok}" }

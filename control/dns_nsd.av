@@ -239,6 +239,61 @@ pub fn render_nsd_zonefile(
   b.to_s()
 }
 
+// Renders an NSD primary or secondary cluster replication config block (TSIG HMAC-SHA256
+// authenticated AXFR/IXFR + NOTIFY) so an Airsailer DNS cluster can expand from 1 DNS node
+// to N dedicated DNS nodes cleanly.
+pub fn render_nsd_cluster_replication_conf(
+  role: String,
+  primary_ip: String,
+  secondary_ips: Array(String),
+  tsig_secret_b64: String,
+  domains: Array(String)
+): String | ControlError {
+  r = role.strip().to_lower()
+  if r != "primary" && r != "secondary" {
+    return ControlError.new_err("DNS node role must be 'primary' or 'secondary'")
+  }
+  if !is_valid_canonical_ip(primary_ip) {
+    return ControlError.new_err("invalid primary DNS IP '${primary_ip}'")
+  }
+  for sip in secondary_ips {
+    if !is_valid_canonical_ip(sip) {
+      return ControlError.new_err("invalid secondary DNS IP '${sip}'")
+    }
+  }
+  if tsig_secret_b64.strip().size < 16 || tsig_secret_b64.contains("\n") || tsig_secret_b64.contains("\"") {
+    return ControlError.new_err("invalid TSIG secret")
+  }
+  b = Buf.new()
+  b.push_str("# Managed by Airsailer DNS Cluster (${r})\n")
+  b.push_str("key:\n")
+  b.push_str("  name: \"airsailer-axfr-key\"\n")
+  b.push_str("  algorithm: hmac-sha256\n")
+  b.push_str("  secret: \"${tsig_secret_b64.strip()}\"\n\n")
+  if r == "primary" {
+    b.push_str("pattern:\n")
+    b.push_str("  name: \"airsailer-primary\"\n")
+    for sip in secondary_ips {
+      b.push_str("  notify: ${sip} airsailer-axfr-key\n")
+      b.push_str("  provide-xfr: ${sip} airsailer-axfr-key\n")
+    }
+  } else {
+    b.push_str("pattern:\n")
+    b.push_str("  name: \"airsailer-secondary\"\n")
+    b.push_str("  allow-notify: ${primary_ip} airsailer-axfr-key\n")
+    b.push_str("  request-xfr: AXFR ${primary_ip} airsailer-axfr-key\n")
+  }
+  for d in domains {
+    dm = d.strip().to_lower()
+    if !is_valid_cert_domain(dm) { continue }
+    b.push_str("\nzone:\n")
+    b.push_str("  name: \"${dm}\"\n")
+    b.push_str("  include-pattern: \"airsailer-${r}\"\n")
+    b.push_str("  zonefile: \"${dm}.zone\"\n")
+  }
+  b.to_s()
+}
+
 pub class NsdZoneManager {
   pub zones_dir: String
   pub conf_dir: String

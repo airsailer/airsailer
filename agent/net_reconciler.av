@@ -144,4 +144,52 @@ pub class NetReconciler {
     self.ensure_nat(container_subnet, cluster_container_cidr)?
     self.ensure_peer_routes(routes)?
   }
+
+  // Shapes a container's host-side veth interface using Linux `tc cake` (with `tbf` fallback).
+  // `bandwidth_mbps == 0` removes shaping (unmetered full link speed).
+  pub fn apply_veth_bandwidth(veth: String, bandwidth_mbps: Int): Void | SailError {
+    if !is_valid_iface(veth) {
+      return SailError.invalid_config("invalid veth interface '${veth}'")
+    }
+    if bandwidth_mbps < 0 || bandwidth_mbps > 100000 {
+      return SailError.invalid_config("bandwidth_mbps must be in 0..100000")
+    }
+    if bandwidth_mbps == 0 {
+      _ = self.runner.run("tc", ["qdisc", "del", "dev", veth, "root"])
+      return
+    }
+    out = self.runner.run("tc", ["qdisc", "replace", "dev", veth, "root", "cake", "bandwidth", "${bandwidth_mbps}mbit"])?
+    if out.status != 0 {
+      fb = self.runner.run("tc", ["qdisc", "replace", "dev", veth, "root", "tbf", "rate", "${bandwidth_mbps}mbit", "burst", "64kbit", "latency", "50ms"])?
+      if fb.status != 0 {
+        return SailError.storage("tc bandwidth shaping failed on '${veth}': ${fb.stderr.strip()}")
+      }
+    }
+  }
+
+  // Applies or removes 1:1 DNAT + SNAT for a dedicated or floating public IPv4 address.
+  pub fn apply_dedicated_ip_nat(public_ip: String, container_ip: String, remove: Bool = false): Void | SailError {
+    if !is_valid_cidr_or_ip(public_ip) || public_ip.contains("/") || !is_valid_cidr_or_ip(container_ip) || container_ip.contains("/") {
+      return SailError.invalid_config("invalid public_ip or container_ip for 1:1 NAT")
+    }
+    if remove {
+      _ = self.runner.run("iptables", ["-t", "nat", "-D", "PREROUTING", "-d", public_ip, "-j", "DNAT", "--to-destination", container_ip])
+      _ = self.runner.run("iptables", ["-t", "nat", "-D", "POSTROUTING", "-s", container_ip, "-j", "SNAT", "--to-source", public_ip])
+      return
+    }
+    c1 = self.runner.run("iptables", ["-t", "nat", "-C", "PREROUTING", "-d", public_ip, "-j", "DNAT", "--to-destination", container_ip])?
+    if c1.status != 0 {
+      a1 = self.runner.run("iptables", ["-t", "nat", "-I", "PREROUTING", "1", "-d", public_ip, "-j", "DNAT", "--to-destination", container_ip])?
+      if a1.status != 0 {
+        return SailError.storage("iptables DNAT failed: ${a1.stderr.strip()}")
+      }
+    }
+    c2 = self.runner.run("iptables", ["-t", "nat", "-C", "POSTROUTING", "-s", container_ip, "-j", "SNAT", "--to-source", public_ip])?
+    if c2.status != 0 {
+      a2 = self.runner.run("iptables", ["-t", "nat", "-I", "POSTROUTING", "1", "-s", container_ip, "-j", "SNAT", "--to-source", public_ip])?
+      if a2.status != 0 {
+        return SailError.storage("iptables SNAT failed: ${a2.stderr.strip()}")
+      }
+    }
+  }
 }
