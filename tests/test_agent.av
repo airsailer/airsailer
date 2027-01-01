@@ -19,7 +19,7 @@ import agent.server {
   parse_veth_route_dev,
   strip_ip_cidr
 }
-import agent.setup { DetectedDisks, SetupRunner, StepStatus, parse_lsblk_disks }
+import agent.setup { DetectedDisks, SetupRunner, StepStatus, parse_lsblk_disks, render_nginx_tuning_conf }
 import sail_containers {
   Client,
   ClientConfig,
@@ -709,6 +709,14 @@ fn main {
     t.check_eq(parse_veth_route_dev("10.100.1.2 dev veth5vIfg8 scope link \n"), "veth5vIfg8", "parse_veth_route_dev extracts veth interface name")
     t.check_eq(parse_veth_route_dev("10.100.1.2 dev lo scope link \n"), "", "parse_veth_route_dev ignores non-veth interfaces")
     t.check_eq(parse_veth_route_dev("10.100.1.2 dev eno1 scope link \n"), "", "parse_veth_route_dev never touches physical eno1")
+
+    stock_nginx = "http {\n\tserver_tokens off;\n\tssl_protocols TLSv1.2 TLSv1.3;\n\tssl_prefer_server_ciphers off;\n\tgzip on;\n}\n"
+    tuned = render_nginx_tuning_conf(stock_nginx)
+    t.check(!tuned.contains("gzip "), "render_nginx_tuning_conf never emits duplicate http-level gzip directive")
+    t.check(!tuned.contains("server_tokens "), "render_nginx_tuning_conf skips server_tokens when already in nginx.conf")
+    t.check(!tuned.contains("ssl_protocols "), "render_nginx_tuning_conf skips ssl_protocols when already in nginx.conf")
+    t.check(!tuned.contains("ssl_prefer_server_ciphers "), "render_nginx_tuning_conf skips ssl_prefer_server_ciphers when already in nginx.conf")
+    t.check(tuned.contains("proxy_socket_keepalive on;"), "render_nginx_tuning_conf keeps non-duplicate tuning directives")
 
     _ = fs.remove_dir_all(dir)
     nil
