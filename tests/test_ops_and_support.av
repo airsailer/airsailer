@@ -691,10 +691,14 @@ fn test_isolation_sync_monitor_loop_and_fw_cache {
     http.Header { name: "Authorization", value: "Bearer ${tok}" }
   ], "{\"node_id\":\"${n1.id}\",\"name\":\"reject-flex\",\"vcpus\":1,\"ram_mb\":512,\"disk_gb\":10}".bytes), true)
   assert_true(r_plan_rej2.status == 400 && (r_plan_rej2.body_text() ?? "").contains("only accepts 'preconfigured' plans"), "preconfigured-only node rejects flexible plan (400)")
-  // Git deploy creates flexible containers, so it skips preconfigured-only nodes (400) and blocks staff_only regions (403)
+  // Git deploy and managed services create exclusive-CPU (flexible) containers, so they skip preconfigured-only nodes
   assert_true(api.handle(http.Request.build("POST", "/api/v1/apps/deploy-git", [
     http.Header { name: "Authorization", value: "Bearer ${tok}" }
   ], "{\"name\":\"skip-preconf\",\"repo_url\":\"https://github.com/acme/web.git\"}".bytes), true).status == 400, "POST /api/v1/apps/deploy-git skips preconfigured-only nodes")
+  r_svc_preconf = api.handle(http.Request.build("POST", "/api/v1/services", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"recipe\":\"valkey\",\"name\":\"skip-preconf-svc\",\"topology\":\"single\"}".bytes), true)
+  assert_true(r_svc_preconf.status == 201 && (r_svc_preconf.body_text() ?? "").contains("\"status\":\"PLANNED\""), "POST /api/v1/services does not live-provision exclusive-CPU service onto preconfigured-only node")
   assert_true(api.handle(http.Request.build("POST", "/api/v1/apps/deploy-git", [
     http.Header { name: "Authorization", value: "Bearer ${norm_tok}" }
   ], "{\"project_id\":\"${norm_pid}\",\"cluster_id\":\"${cls_m_id}\",\"name\":\"blocked-git\",\"repo_url\":\"https://github.com/acme/web.git\"}".bytes), true).status == 403, "POST /api/v1/apps/deploy-git blocks regular user from staff_only region (403)")

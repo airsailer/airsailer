@@ -1194,15 +1194,12 @@ pub class ControlApi {
     }
     metas = switch cdb.list_all_node_cluster_meta() {
       case m: Hash(String, Array(String)) { m }
-      case ControlError {
-        empty_m: Hash(String, Array(String)) = [:]
-        empty_m
-      }
+      case err: ControlError { return err_resp(500, err.message()) }
     }
     for n in nodes {
       if !can_staff_region {
         n_cid = if meta = metas.get(n.id) { meta[0] } else { "" }
-        if n_cid.size > 0 && !allowed_clusters.has(n_cid) { continue }
+        if !allowed_clusters.has(n_cid) { continue }
       }
       b = json.Json.object()
       b.set("id", n.id)
@@ -5108,7 +5105,7 @@ pub class ControlApi {
       }
     }
     // Collect live online, uncordoned nodes with an agent_url in enabled & visible clusters.
-    live_nodes = self.filter_schedulable_nodes(cdb, nodes, cluster_id, "", can_staff_region, true)
+    live_nodes = self.filter_schedulable_nodes(cdb, nodes, cluster_id, "flexible", can_staff_region, true)
     want_live = !dry_run && live_nodes.size > 0 && (doc.bool("provision") ?? true)
     init_status = if want_live { "PROVISIONING" } else { "PLANNED" }
     svc = switch cdb.create_service(pid, plan.category, plan.recipe_id, plan.service_name, plan.topology, plan_json, init_status) {
@@ -5127,7 +5124,7 @@ pub class ControlApi {
       // Pick anti-affinity nodes across the region using the scheduler when possible,
       // falling back to round-robin across live_nodes if telemetry has not populated yet.
       picked_ids: Array(String) = []
-      cands = self.build_scheduler_candidates(cdb, cluster_id, "all", can_staff_region)
+      cands = self.build_scheduler_candidates(cdb, cluster_id, "flexible", can_staff_region)
       if cands.size > 0 && plan.containers.size > 0 {
         c0 = plan.containers[0]
         switch select_placement_nodes(cands, plan.containers.size, c0.vcpus, c0.vcpus * 1000, false, c0.ram_mb, c0.disk_gb, "ssd") {
@@ -5698,7 +5695,8 @@ pub class ControlApi {
         return err_resp(500, "failed to list cluster nodes")
       }
     }
-    nodes = self.filter_schedulable_nodes(cdb, all_nodes, proto_cluster_id, "", can_staff_region, false)
+    scale_plan_mode = if proto.shared_cpu { "preconfigured" } else { "flexible" }
+    nodes = self.filter_schedulable_nodes(cdb, all_nodes, proto_cluster_id, scale_plan_mode, can_staff_region, false)
     if nodes.size == 0 {
       if jid.size > 0 {
         _ = cdb.update_operation_step(jid, 1, "failed", "no schedulable active nodes")
