@@ -319,11 +319,10 @@ pub fn render_proxy_config(
         lines.push("")
         lines.push("server {")
         lines.push("  server_name ${server_names};")
-        lines.push("  listen ${bind_prefix}443 ssl;")
+        lines.push("  listen ${bind_prefix}443 ssl http2;")
         if spec.visibility == ProxyVisibility.public {
-          lines.push("  listen [::]:443 ssl;")
+          lines.push("  listen [::]:443 ssl http2;")
         }
-        lines.push("  http2 on;")
         lines.push("  ssl_certificate ${certs_dir}/${cert_id}/fullchain.pem;")
         lines.push("  ssl_certificate_key ${certs_dir}/${cert_id}/privkey.pem;")
         push_http_proxy_location(lines, up, spec.max_body_mb)

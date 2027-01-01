@@ -739,6 +739,20 @@ fn main {
     t.check(main_conf.contains("include /etc/nginx/stream.d/*.conf;"), "nginx.conf includes stream.d when stream module is enabled")
     t.check(main_conf.contains("ssl_session_cache shared:SSL:100m;"), "nginx.conf emits scaled TLS session cache")
 
+    tls_spec = ProxySpec {
+      id: "tls-http2-check",
+      kind: ProxyKind.http,
+      visibility: ProxyVisibility.public,
+      domains: ["secure.example.com"],
+      certificate_id: "cert-1",
+      backends: [ProxyBackend { node_id: "node-1", ip: "10.0.0.2", port: 8080 }]
+    }
+    tls_conf = switch render_proxy_config(tls_spec, "node-1", "/etc/airsailer/certs", "/var/lib/airsailer/acme") {
+      case s: String { s }
+      else { "" }
+    }
+    t.check(tls_conf.contains("listen 443 ssl http2;") && tls_conf.contains("listen [::]:443 ssl http2;") && !tls_conf.contains("  http2 on;"), "HTTPS proxy uses Nginx 1.24+ compatible listen ... ssl http2")
+
     no_stream_conf = render_nginx_main_conf(sz_ci, "nginx", "/etc/nginx/sites-enabled", "/etc/nginx/stream.d", false)
     t.check(no_stream_conf.contains("user nginx;"), "nginx.conf respects detected nginx user")
     t.check(!no_stream_conf.contains("stream {"), "nginx.conf omits stream block when stream module is unavailable")
