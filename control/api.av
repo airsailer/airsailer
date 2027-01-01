@@ -3334,7 +3334,7 @@ pub class ControlApi {
       return err_resp(403, "access denied to support ticket")
     }
     _ = cdb.mark_support_ticket_read(tid, t.user_id != sess.user_id)
-    msgs = switch cdb.list_support_messages(tid) {
+    msgs = switch cdb.list_support_messages(tid, is_st && t.user_id != sess.user_id) {
       case xs: Array(SupportMessageRow) { xs }
       case err: ControlError { return err_resp(500, err.message()) }
     }
@@ -3394,7 +3394,7 @@ pub class ControlApi {
       return err_resp(403, "access denied to support ticket")
     }
     _ = cdb.mark_support_ticket_read(tid, t.user_id != sess.user_id)
-    msgs = switch cdb.list_support_messages(tid) {
+    msgs = switch cdb.list_support_messages(tid, is_st && t.user_id != sess.user_id) {
       case xs: Array(SupportMessageRow) { xs }
       case err: ControlError { return err_resp(500, err.message()) }
     }
@@ -3510,12 +3510,14 @@ pub class ControlApi {
         case err: ControlError { return err_resp(500, err.message()) }
         else { }
       }
-      ev_text = if t.holder_user_id.size > 0 && t.holder_user_id != sess.user_id {
-        "${actor_name} took over this ticket"
+      ev_cust = "${actor_name} joined the conversation"
+      ev_int = if t.holder_user_id.size > 0 && t.holder_user_id != sess.user_id {
+        prev_name = if t.holder_name.size > 0 { t.holder_name } else { "Staff" }
+        "${actor_name} took over this ticket from ${prev_name}"
       } else {
-        "${actor_name} claimed this ticket"
+        ev_cust
       }
-      _ = cdb.add_support_system_event(tid, sess.user_id, ev_text)
+      _ = cdb.add_support_system_event(tid, sess.user_id, ev_cust, ev_int)
       _ = cdb.record_audit(sess.user_id, "support.take", tid)
       rb = json.Json.object()
       rb.set("ok", true)
@@ -3546,7 +3548,12 @@ pub class ControlApi {
         case ControlError { ["", "", ""] }
       }
       target_name = format_display_name(tmeta[0], tmeta[1], "Staff")
-      _ = cdb.add_support_system_event(tid, sess.user_id, "${actor_name} transferred this ticket to ${target_name}")
+      _ = cdb.add_support_system_event(
+        tid,
+        sess.user_id,
+        "${actor_name} handed this over to ${target_name}",
+        "${actor_name} reassigned this ticket to ${target_name}"
+      )
       _ = cdb.record_audit(sess.user_id, "support.transfer", "${tid}:${to_uid}")
       rb = json.Json.object()
       rb.set("ok", true)
@@ -3561,7 +3568,12 @@ pub class ControlApi {
         case err: ControlError { return err_resp(500, err.message()) }
         else { }
       }
-      _ = cdb.add_support_system_event(tid, sess.user_id, "${actor_name} closed this ticket")
+      _ = cdb.add_support_system_event(
+        tid,
+        sess.user_id,
+        "${actor_name} marked this ticket as resolved",
+        "${actor_name} closed this ticket"
+      )
       _ = cdb.record_audit(sess.user_id, "support.close", tid)
       return ok_json("{\"ok\":true,\"status\":\"closed\"}")
     }

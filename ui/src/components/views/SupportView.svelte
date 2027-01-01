@@ -16,6 +16,8 @@
   let lastTypingSent = 0;
   let liveTimer = null;
   let liveInFlight = false;
+  let listTimer = null;
+  let listInFlight = false;
 
   let routeTid = $derived(route.params?.id || '');
   let activeTicket = $derived(routeTid ? (store.data.supportTickets.find(t => t.id === routeTid) || null) : null);
@@ -45,6 +47,32 @@
     typers = [];
   }
 
+  function stopListPoll() {
+    if (listTimer) {
+      clearInterval(listTimer);
+      listTimer = null;
+    }
+  }
+
+  async function pollList() {
+    if (listInFlight || routeTid) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
+    listInFlight = true;
+    try {
+      const [tks, notifs] = await Promise.all([
+        api('GET', '/api/v1/support/tickets').catch(() => null),
+        api('GET', '/api/v1/notifications').catch(() => null)
+      ]);
+      if (Array.isArray(tks)) store.data.supportTickets = tks;
+      if (Array.isArray(notifs)) store.data.notifications = notifs;
+      if (store.me && Array.isArray(tks)) {
+        store.me.unread_support = tks.filter(t => t.unread).length;
+      }
+    } finally {
+      listInFlight = false;
+    }
+  }
+
   async function pollLive(tid) {
     if (!tid || liveInFlight) return;
     if (typeof document !== 'undefined' && document.hidden) return;
@@ -60,8 +88,20 @@
         store.me.unread_support = r.meta.unread_support;
       }
       const idx = store.data.supportTickets.findIndex(t => t.id === tid);
-      if (idx >= 0 && store.data.supportTickets[idx].unread) {
-        store.data.supportTickets[idx] = { ...store.data.supportTickets[idx], unread: false };
+      if (idx >= 0) {
+        const cur = store.data.supportTickets[idx];
+        const nextStatus = r.meta?.status || cur.status;
+        const nextHolderId = r.meta?.holder_user_id ?? cur.holder_user_id;
+        const nextHolderName = r.meta?.holder_name ?? cur.holder_name;
+        if (cur.unread || cur.status !== nextStatus || cur.holder_user_id !== nextHolderId || cur.holder_name !== nextHolderName) {
+          store.data.supportTickets[idx] = {
+            ...cur,
+            unread: false,
+            status: nextStatus,
+            holder_user_id: nextHolderId,
+            holder_name: nextHolderName
+          };
+        }
       }
     } catch {} finally {
       liveInFlight = false;
@@ -72,7 +112,16 @@
     const tid = routeTid;
     const isClosed = activeTicket?.status === 'closed';
     stopLive();
-    if (!tid) return;
+    stopListPoll();
+    if (!tid) {
+      listTimer = setInterval(() => pollList(), 4000);
+      const onVisList = () => { if (!document.hidden) pollList(); };
+      if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisList);
+      return () => {
+        stopListPoll();
+        if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisList);
+      };
+    }
     store.data.activeTicketId = tid;
     pollLive(tid);
     if (isClosed) return;
@@ -85,7 +134,10 @@
     };
   });
 
-  onDestroy(() => stopLive());
+  onDestroy(() => {
+    stopLive();
+    stopListPoll();
+  });
 
   function onReplyInput() {
     if (!activeTicket || activeTicket.status === 'closed') return;

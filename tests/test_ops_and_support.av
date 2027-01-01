@@ -763,11 +763,19 @@ fn test_isolation_sync_monitor_loop_and_fw_cache {
   assert_true(api.handle(http.Request.build("POST", "/api/v1/support/tickets/${tk_n_id}/action", [
     http.Header { name: "Authorization", value: "Bearer ${tok}" }
   ], "{\"action\":\"close\"}".bytes), true).status == 200, "staff closes support ticket")
-  r_msgs_ev = api.handle(http.Request.build("GET", "/api/v1/support/tickets/${tk_n_id}/messages", [
+  r_msgs_ev_staff = api.handle(http.Request.build("GET", "/api/v1/support/tickets/${tk_n_id}/messages", [
     http.Header { name: "Authorization", value: "Bearer ${tok}" }
   ]), true)
-  ev_txt = r_msgs_ev.body_text() ?? ""
-  assert_true(r_msgs_ev.status == 200 && ev_txt.contains("Ada Lovelace claimed this ticket") && ev_txt.contains("Ada Lovelace transferred this ticket to") && ev_txt.contains("Ada Lovelace closed this ticket"), "support ticket messages include system timeline markers for claim, transfer, and close")
+  ev_st = r_msgs_ev_staff.body_text() ?? ""
+  assert_true(r_msgs_ev_staff.status == 200 && ev_st.contains("Ada Lovelace joined the conversation") && ev_st.contains("Ada Lovelace reassigned this ticket to") && ev_st.contains("Ada Lovelace closed this ticket"), "staff timeline shows internal phrasing for join, reassign, and close")
+  r_msgs_ev_cust = api.handle(http.Request.build("GET", "/api/v1/support/tickets/${tk_n_id}/messages", [
+    http.Header { name: "Authorization", value: "Bearer ${norm_tok}" }
+  ]), true)
+  ev_cu = r_msgs_ev_cust.body_text() ?? ""
+  assert_true(r_msgs_ev_cust.status == 200 && ev_cu.contains("Ada Lovelace joined the conversation") && ev_cu.contains("Ada Lovelace handed this over to") && ev_cu.contains("Ada Lovelace marked this ticket as resolved"), "customer timeline shows customer-friendly phrasing for join, handover, and resolve")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/support/tickets/${tk_n_id}/messages", [
+    http.Header { name: "Authorization", value: "Bearer ${norm_tok}" }
+  ], "{\"message\":\"Should fail on closed ticket\"}".bytes), true).status == 409, "POST message to closed ticket is rejected (409)")
 
   // Per-node auto-detected unmanaged IP -> cannot assign -> toggle managed=true -> assign -> cannot unmanage while assigned
   _ = cdb.upsert_detected_node_public_ip("cls_hil1", n1.id, "203.0.113.88")

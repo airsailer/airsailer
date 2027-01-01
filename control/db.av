@@ -645,6 +645,7 @@ pub class ControlDb {
     _ = self.exec_sql("ALTER TABLE support_tickets ADD COLUMN staff_last_read_at INTEGER NOT NULL DEFAULT 0;")
     _ = self.exec_sql("ALTER TABLE support_tickets ADD COLUMN last_sender_kind TEXT NOT NULL DEFAULT 'customer';")
     self.exec_sql("CREATE TABLE IF NOT EXISTS support_messages (id TEXT PRIMARY KEY, ticket_id TEXT NOT NULL REFERENCES support_tickets(id) ON DELETE CASCADE, sender_user_id TEXT NOT NULL, sender_kind TEXT NOT NULL CHECK(sender_kind IN ('customer', 'staff', 'system')), body TEXT NOT NULL, created_at INTEGER NOT NULL);")?
+    _ = self.exec_sql("ALTER TABLE support_messages ADD COLUMN internal_body TEXT NOT NULL DEFAULT '';")
     self.exec_sql("CREATE TABLE IF NOT EXISTS server_monitors (container_id TEXT PRIMARY KEY REFERENCES containers(id) ON DELETE CASCADE, enabled INTEGER NOT NULL DEFAULT 0, check_port INTEGER NOT NULL DEFAULT 80, check_path TEXT NOT NULL DEFAULT '/', interval_sec INTEGER NOT NULL DEFAULT 30, fail_threshold INTEGER NOT NULL DEFAULT 3, max_reboots INTEGER NOT NULL DEFAULT 3, window_minutes INTEGER NOT NULL DEFAULT 60, cooldown_sec INTEGER NOT NULL DEFAULT 60, paused_reason TEXT NOT NULL DEFAULT '', grace_until_ms INTEGER NOT NULL DEFAULT 0, consecutive_failures INTEGER NOT NULL DEFAULT 0, auto_reboots INTEGER NOT NULL DEFAULT 0, window_start_ms INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT 'ACTIVE', updated_at INTEGER NOT NULL);")?
     self.exec_sql("CREATE TABLE IF NOT EXISTS operation_jobs (id TEXT PRIMARY KEY, project_id TEXT NOT NULL DEFAULT '', user_id TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL, title TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'running' CHECK(status IN ('running', 'done', 'failed')), error_msg TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);")?
     self.exec_sql("CREATE TABLE IF NOT EXISTS operation_steps (id TEXT PRIMARY KEY, job_id TEXT NOT NULL REFERENCES operation_jobs(id) ON DELETE CASCADE, seq INTEGER NOT NULL, label TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'running', 'done', 'failed')), detail TEXT NOT NULL DEFAULT '', started_at INTEGER NOT NULL DEFAULT 0, finished_at INTEGER NOT NULL DEFAULT 0);")?
@@ -5061,22 +5062,25 @@ pub class ControlDb {
     nil
   }
 
-  pub fn list_support_messages(ticket_id: String): Array(SupportMessageRow) | ControlError {
-    st = self.prep("SELECT m.id, m.ticket_id, m.sender_user_id, m.sender_kind, COALESCE(u.first_name, ''), COALESCE(u.last_name, ''), m.body, m.created_at FROM support_messages m LEFT JOIN users u ON u.id = m.sender_user_id WHERE m.ticket_id = ?1 ORDER BY m.created_at ASC")?
+  pub fn list_support_messages(ticket_id: String, is_staff_viewer: Bool = false): Array(SupportMessageRow) | ControlError {
+    st = self.prep("SELECT m.id, m.ticket_id, m.sender_user_id, m.sender_kind, COALESCE(u.first_name, ''), COALESCE(u.last_name, ''), m.body, COALESCE(m.internal_body, ''), m.created_at FROM support_messages m LEFT JOIN users u ON u.id = m.sender_user_id WHERE m.ticket_id = ?1 ORDER BY m.created_at ASC")?
     defer { _ = st.close() }
     bind_t(st, 1, ticket_id)?
     out: Array(SupportMessageRow) = []
     while step_checked(st)? {
       sk = st.col_text(3)
       fb = if sk == "staff" { "Staff" } else if sk == "system" { "System" } else { "Customer" }
+      cust_body = st.col_text(6)
+      int_body = st.col_text(7)
+      eff_body = if sk == "system" && is_staff_viewer && int_body.size > 0 { int_body } else { cust_body }
       out.push(SupportMessageRow {
         id: st.col_text(0),
         ticket_id: st.col_text(1),
         sender_user_id: st.col_text(2),
         sender_kind: sk,
         sender_name: format_display_name(st.col_text(4), st.col_text(5), fb),
-        body: st.col_text(6),
-        created_at: st.col_int(7)
+        body: eff_body,
+        created_at: st.col_int(8)
       })
     }
     out
@@ -5135,16 +5139,22 @@ pub class ControlDb {
     SupportMessageRow { id: mid, ticket_id: ticket_id, sender_user_id: sender_user_id, sender_kind: sender_kind, body: body.strip(), created_at: ts }
   }
 
-  pub fn add_support_system_event(ticket_id: String, actor_user_id: String, body: String): Void | ControlError {
+  pub fn add_support_system_event(
+    ticket_id: String,
+    actor_user_id: String,
+    customer_body: String,
+    internal_body: String = ""
+  ): Void | ControlError {
     mid = "msg_${random_token_hex(8)}"
     ts = time.now().unix_ms()
-    st = self.prep("INSERT INTO support_messages (id, ticket_id, sender_user_id, sender_kind, body, created_at) VALUES (?1, ?2, ?3, 'system', ?4, ?5)")?
+    st = self.prep("INSERT INTO support_messages (id, ticket_id, sender_user_id, sender_kind, body, internal_body, created_at) VALUES (?1, ?2, ?3, 'system', ?4, ?5, ?6)")?
     defer { _ = st.close() }
     bind_t(st, 1, mid)?
     bind_t(st, 2, ticket_id)?
     bind_t(st, 3, actor_user_id)?
-    bind_t(st, 4, body.strip())?
-    bind_i(st, 5, ts)?
+    bind_t(st, 4, customer_body.strip())?
+    bind_t(st, 5, internal_body.strip())?
+    bind_i(st, 6, ts)?
     _ = step_checked(st)?
   }
 
