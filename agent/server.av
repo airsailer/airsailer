@@ -273,6 +273,32 @@ pub class AgentService {
     b.set("node_id", self.config.node_id)
     b.set("arch", self.detect_host_arch())
     b.set("public_ipv6", self.detect_public_ipv6())
+    hdd_tot_gb = 0
+    hdd_used_gb = 0
+    if self.config.lvm_hdd_vg.size > 0 && self.config.lvm_hdd_thinpool.size > 0 {
+      target_hdd = "${self.config.lvm_hdd_vg}/${self.config.lvm_hdd_thinpool}"
+      if hout = CommandRunner.system().run("lvs", ["--noheadings", "--nosuffix", "--units", "b", "-o", "lv_size,data_percent", "--", target_hdd]) {
+        if hout.status == 0 {
+          toks: Array(String) = []
+          for p in hout.stdout.strip().split(" ") {
+            s = p.strip()
+            if s.size > 0 { toks.push(s) }
+          }
+          if toks.size >= 2 {
+            hb = toks[0].to_i() ?? 0
+            hp = toks[1].to_f() ?? 0.0
+            if hb > 0 {
+              hdd_tot_gb = hb / 1073741824
+              hdd_used_gb = ((hdd_tot_gb.to_f() * hp) / 100.0).to_i()
+            }
+          }
+        }
+      }
+    }
+    tiers = if hdd_tot_gb > 0 { "ssd,hdd" } else { "ssd" }
+    b.set("hdd_total_gb", hdd_tot_gb)
+    b.set("hdd_used_gb", hdd_used_gb)
+    b.set("storage_tiers", tiers)
     b.set("lxc_available", hs.lxc_available)
     b.set("lxc_version", hs.lxc_version)
     b.set("lxcfs_healthy", hs.lxcfs.healthy)

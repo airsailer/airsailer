@@ -19,7 +19,7 @@ import agent.server {
   parse_veth_route_dev,
   strip_ip_cidr
 }
-import agent.setup { SetupRunner, StepStatus }
+import agent.setup { DetectedDisks, SetupRunner, StepStatus, parse_lsblk_disks }
 import sail_containers {
   Client,
   ClientConfig,
@@ -46,6 +46,16 @@ fn make_tmp(prefix: String): String {
 
 fn main {
   t = testing.Test.new()
+
+  t.test("parse_lsblk_disks classifies unmounted SSD vs HDD disks", () {
+    sample = "nvme0n1 0 disk /\nnvme1n1 0 disk\nsda 1 disk\nsdb 1 part /mnt/data\n"
+    d = parse_lsblk_disks(sample)
+    t.check_eq(d.ssd_devs.size, 1, "1 unmounted SSD")
+    t.check_eq(d.ssd_devs[0], "/dev/nvme1n1", "nvme1n1 detected as SSD")
+    t.check_eq(d.hdd_devs.size, 1, "1 unmounted HDD")
+    t.check_eq(d.hdd_devs[0], "/dev/sda", "sda detected as HDD")
+    nil
+  })
 
   t.test("net_reconciler: idempotent ip_forward, NAT, and peer routes", () {
     t.check(is_valid_cidr_or_ip("10.0.0.0/23"), "valid cidr")

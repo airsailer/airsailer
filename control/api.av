@@ -1625,6 +1625,12 @@ pub class ControlApi {
       b.set("used_ram_mb", r.used_ram_mb)
       b.set("total_storage_gb", r.total_storage_gb)
       b.set("used_storage_gb", r.used_storage_gb)
+      hmeta = switch cdb.get_node_cluster_and_cordon(r.node_id) {
+        case xs: Array(String) { xs }
+        case ControlError { ["cls_hil1", "0", "ssd", "0", "0"] }
+      }
+      b.set("hdd_total_gb", if hmeta.size > 3 { hmeta[3].to_i() ?? 0 } else { 0 })
+      b.set("hdd_used_gb", if hmeta.size > 4 { hmeta[4].to_i() ?? 0 } else { 0 })
       b.set("thinpool_data_percent", r.thinpool_data_percent)
       b.set("thinpool_metadata_percent", r.thinpool_metadata_percent)
       b.set("thinpool_alert", r.thinpool_alert)

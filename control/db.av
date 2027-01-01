@@ -3847,6 +3847,16 @@ pub class ControlDb {
     _ = step_checked(st)?
   }
 
+  pub fn update_node_hdd_telemetry(node_id: String, hdd_total_gb: Int, hdd_used_gb: Int, storage_tiers: String): Void | ControlError {
+    st = self.prep("UPDATE nodes SET hdd_total_gb = ?1, hdd_used_gb = ?2, storage_tiers = CASE WHEN ?3 != '' THEN ?3 ELSE storage_tiers END WHERE id = ?4")?
+    defer { _ = st.close() }
+    bind_i(st, 1, if hdd_total_gb >= 0 { hdd_total_gb } else { 0 })?
+    bind_i(st, 2, if hdd_used_gb >= 0 { hdd_used_gb } else { 0 })?
+    bind_t(st, 3, storage_tiers.strip().to_lower())?
+    bind_t(st, 4, node_id)?
+    _ = step_checked(st)?
+  }
+
   pub fn get_node_public_ipv6(node_id: String): String | ControlError {
     st = self.prep("SELECT public_ipv6 FROM nodes WHERE id = ?1")?
     defer { _ = st.close() }

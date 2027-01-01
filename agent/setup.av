@@ -30,6 +30,39 @@ pub struct StepReport {
   pub detail: String
 }
 
+pub struct DetectedDisks {
+  pub ssd_devs: Array(String)
+  pub hdd_devs: Array(String)
+}
+
+// Parses `lsblk -dn -o NAME,ROTA,TYPE,MOUNTPOINT` output into unmounted SSD/NVMe (ROTA=0)
+// and HDD (ROTA=1) block device paths so `airsailer-agent setup` can provision dual storage tiers.
+pub fn parse_lsblk_disks(raw: String): DetectedDisks {
+  ssds: Array(String) = []
+  hdds: Array(String) = []
+  for line in raw.split("\n") {
+    s = line.strip()
+    if s.size == 0 { continue }
+    parts: Array(String) = []
+    for tok in s.split(" ") {
+      t = tok.strip()
+      if t.size > 0 { parts.push(t) }
+    }
+    if parts.size < 3 { continue }
+    dev = parts[0]
+    rota = parts[1]
+    dtype = parts[2]
+    if dtype != "disk" { continue }
+    if parts.size >= 4 && parts[3].size > 0 { continue }
+    if rota == "0" {
+      ssds.push("/dev/${dev}")
+    } else if rota == "1" {
+      hdds.push("/dev/${dev}")
+    }
+  }
+  DetectedDisks { ssd_devs: ssds, hdd_devs: hdds }
+}
+
 pub fn render_sysctl_conf(is_10g: Bool): String {
   lines: Array(String) = [
     "# Managed by Airsailer setup",
@@ -668,11 +701,47 @@ pub class SetupRunner {
     StepReport { name: "nginx_tuning", status: StepStatus.applied, detail: "wrote ${path}" }
   }
 
+  pub fn step_hdd_thinpool(create_size_gb: Int = 0): StepReport {
+    if self.config.storage_mode != StorageMode.lvm_thin || self.config.lvm_hdd_vg.size == 0 {
+      return StepReport { name: "lvm_hdd_thinpool", status: StepStatus.skipped, detail: "no HDD volume group configured" }
+    }
+    if !is_valid_lvm_ident(self.config.lvm_hdd_vg) || !is_valid_lvm_ident(self.config.lvm_hdd_thinpool) {
+      return StepReport { name: "lvm_hdd_thinpool", status: StepStatus.failed, detail: "invalid HDD LVM vg or thinpool identifier" }
+    }
+    target = "${self.config.lvm_hdd_vg}/${self.config.lvm_hdd_thinpool}"
+    chk = switch self.runner.run("lvs", ["--noheadings", "-o", "lv_name", "--", target]) {
+      case out: process.Output { out }
+      case err: SailError { return StepReport { name: "lvm_hdd_thinpool", status: StepStatus.failed, detail: err.message() } }
+    }
+    if chk.status == 0 {
+      return StepReport { name: "lvm_hdd_thinpool", status: StepStatus.already_ok, detail: "HDD thin-pool '${target}' already exists" }
+    }
+    args: Array(String) = ["-n", self.config.lvm_hdd_thinpool, "--type", "thin-pool", "--chunksize", "256k", "-Zn"]
+    if create_size_gb > 0 {
+      args.push("-L")
+      args.push("${create_size_gb}G")
+    } else {
+      args.push("-l")
+      args.push("100%FREE")
+    }
+    args.push("--")
+    args.push(self.config.lvm_hdd_vg)
+    cr = switch self.runner.run("lvcreate", args) {
+      case out: process.Output { out }
+      case err: SailError { return StepReport { name: "lvm_hdd_thinpool", status: StepStatus.failed, detail: err.message() } }
+    }
+    if cr.status != 0 {
+      return StepReport { name: "lvm_hdd_thinpool", status: StepStatus.failed, detail: cr.stderr.strip() }
+    }
+    StepReport { name: "lvm_hdd_thinpool", status: StepStatus.applied, detail: "created HDD thin-pool '${target}'" }
+  }
+
   pub fn run_all(is_10g: Bool = false, thinpool_gb: Int = 0): Array(StepReport) {
     [
       self.step_sysctl(is_10g),
       self.step_lxcfs(),
       self.step_lvm_thinpool(thinpool_gb),
+      self.step_hdd_thinpool(0),
       self.step_network(),
       self.step_nginx_tuning()
     ]

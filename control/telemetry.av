@@ -86,6 +86,12 @@ pub fn poll_all_nodes_once(
           if pub6.size > 0 && pub6.contains(":") && pub6.size <= 64 {
             _ = cdb.update_node_public_ipv6(n.id, pub6)
           }
+          hdd_tot = doc.int("hdd_total_gb") ?? 0
+          hdd_used = doc.int("hdd_used_gb") ?? 0
+          stiers = (doc.str("storage_tiers") ?? "").strip().to_lower()
+          if hdd_tot > 0 || stiers == "ssd" || stiers == "hdd" || stiers == "ssd,hdd" {
+            _ = cdb.update_node_hdd_telemetry(n.id, hdd_tot, hdd_used, stiers)
+          }
           online = online + 1
           if alert == "warning" { warnings = warnings + 1 }
           if alert == "critical" { criticals = criticals + 1 }

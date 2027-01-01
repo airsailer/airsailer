@@ -24,6 +24,8 @@ pub struct AgentConfig {
   pub lxc_base_path: String = "/var/lib/lxc"
   pub lvm_vg: String = "vg"
   pub lvm_thinpool: String = "airsailer"
+  pub lvm_hdd_vg: String = ""
+  pub lvm_hdd_thinpool: String = "airsailer_hdd"
   pub listen_addr: String = "127.0.0.1:9443"
   pub auth_token: String = ""
   pub private_ip: String = "127.0.0.1"
@@ -139,6 +141,8 @@ pub fn load_agent_config(path: String): AgentConfig | String {
     lxc_base_path: doc.str("lxc_base_path") ?? "/var/lib/lxc",
     lvm_vg: doc.str("lvm_vg") ?? "vg",
     lvm_thinpool: doc.str("lvm_thinpool") ?? "airsailer",
+    lvm_hdd_vg: doc.str("lvm_hdd_vg") ?? "",
+    lvm_hdd_thinpool: doc.str("lvm_hdd_thinpool") ?? "airsailer_hdd",
     listen_addr: doc.str("listen_addr") ?? "127.0.0.1:9443",
     auth_token: doc.str("auth_token") ?? "",
     private_ip: doc.str("private_ip") ?? "127.0.0.1",

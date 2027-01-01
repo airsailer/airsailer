@@ -43,11 +43,14 @@
   let usedRam = $derived(filteredTel.reduce((a, n) => a + (n.used_ram_mb || 0), 0));
   let totStor = $derived(filteredTel.reduce((a, n) => a + (n.total_storage_gb || 0), 0));
   let usedStor = $derived(filteredTel.reduce((a, n) => a + (n.used_storage_gb || 0), 0));
+  let totHdd = $derived(filteredTel.reduce((a, n) => a + (n.hdd_total_gb || 0), 0));
+  let usedHdd = $derived(filteredTel.reduce((a, n) => a + (n.hdd_used_gb || 0), 0));
   let onlineCnt = $derived(filteredTel.filter(n => n.status === 'online').length);
 
   let cpuPct = $derived(pctOf(usedCores, totCores));
   let ramPct = $derived(pctOf(usedRam, totRam));
   let storPct = $derived(pctOf(usedStor, totStor));
+  let hddPct = $derived(pctOf(usedHdd, totHdd));
   let onlinePct = $derived(pctOf(onlineCnt, filteredTel.length));
 
   let attentionNodes = $derived(
@@ -272,7 +275,7 @@
     <div class="col col-1-4">
       <div class="card">
         <div class="card-header">
-          <div class="card-description">Thin-Pool Storage</div>
+          <div class="card-description">SSD / NVMe Storage</div>
           <div class="card-title as-mono">{fmtStorage(usedStor)} / {fmtStorage(totStor)}</div>
           <div class="card-action"><span class="badge {pctBadgeClass(storPct)}">{storPct}%</span></div>
         </div>
@@ -281,6 +284,20 @@
         </div>
       </div>
     </div>
+    {#if totHdd > 0}
+      <div class="col col-1-4">
+        <div class="card">
+          <div class="card-header">
+            <div class="card-description">HDD Storage</div>
+            <div class="card-title as-mono">{fmtStorage(usedHdd)} / {fmtStorage(totHdd)}</div>
+            <div class="card-action"><span class="badge {pctBadgeClass(hddPct)}">{hddPct}%</span></div>
+          </div>
+          <div class="card-content">
+            <progress class="progress" value={hddPct} max="100"></progress>
+          </div>
+        </div>
+      </div>
+    {/if}
     <div class="col col-1-4">
       <div class="card">
         <div class="card-header">
