@@ -220,6 +220,7 @@ export function tabForPath(p) {
   if (path === '/admin/ops' || path === '/admin/ips' || path === '/admin/backups' || path === '/admin/email' || path === '/admin/support') return 'admin_ops';
   if (path === '/admin/tether') return 'tether';
   if (path === '/admin/users') return 'users';
+  if (path === '/admin/roles') return 'roles';
   if (path === '/admin/audit') return 'audit';
   if (path === '/dns' || path.startsWith('/dns/')) return 'dns';
   if (path === '/apps') return 'applications';

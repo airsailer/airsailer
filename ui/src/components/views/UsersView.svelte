@@ -5,34 +5,79 @@
   let showCreate = $state(false);
   let editUserTarget = $state(null);
   let editRole = $state('user');
+  let editStaffRoleId = $state('');
+  let editStaffPerms = $state('');
   let editPassword = $state('');
   let editResetTotp = $state(false);
+  let staffSearch = $state('');
   let userSearch = $state('');
   let email = $state('');
   let password = $state('');
   let role = $state('user');
+  let staffRoles = $state([]);
+  let rolesLoaded = $state(false);
 
-  let filteredUsers = $derived(
+  $effect(() => {
+    if (!rolesLoaded) {
+      rolesLoaded = true;
+      api('GET', '/api/v1/admin/staff-roles').then(r => { staffRoles = r || []; }).catch(() => {});
+    }
+  });
+
+  function isStaffAccount(u) {
+    return u.role === 'super_admin' || u.role === 'admin' || Boolean(u.staff_role_id);
+  }
+
+  function roleNameById(rid) {
+    if (!rid) return '';
+    const r = staffRoles.find(x => x.id === rid);
+    return r ? r.name : rid;
+  }
+
+  let staffAccounts = $derived(
     store.data.users.filter(u => {
+      if (!isStaffAccount(u)) return false;
+      const q = staffSearch.trim().toLowerCase();
+      return !q || `${u.email} ${u.first_name || ''} ${u.last_name || ''} ${u.role} ${roleNameById(u.staff_role_id)}`.toLowerCase().includes(q);
+    })
+  );
+
+  let customerAccounts = $derived(
+    store.data.users.filter(u => {
+      if (isStaffAccount(u)) return false;
       const q = userSearch.trim().toLowerCase();
-      return !q || `${u.email} ${u.role}`.toLowerCase().includes(q);
+      return !q || `${u.email} ${u.first_name || ''} ${u.last_name || ''}`.toLowerCase().includes(q);
     })
   );
 
   function openEditUser(u) {
     editUserTarget = u;
     editRole = u.role || 'user';
+    editStaffRoleId = u.staff_role_id || '';
+    editStaffPerms = '';
     editPassword = '';
     editResetTotp = false;
+    api('GET', `/api/v1/admin/staff/${encodeURIComponent(u.id)}/permissions`)
+      .then(r => { if (editUserTarget?.id === u.id) editStaffPerms = r.permissions || ''; })
+      .catch(() => {});
   }
 
   async function saveEditUser(e) {
     e.preventDefault();
     if (!editUserTarget) return;
+    const uid = editUserTarget.id;
     const payload = { role: editRole, reset_totp: Boolean(editResetTotp) };
     if (editPassword.trim()) payload.password = editPassword;
     try {
-      await api('PATCH', `/api/v1/users/${encodeURIComponent(editUserTarget.id)}`, payload);
+      await api('PATCH', `/api/v1/users/${encodeURIComponent(uid)}`, payload);
+      if (editRole === 'user') {
+        await api('PUT', `/api/v1/admin/users/${encodeURIComponent(uid)}/staff-role`, {
+          staff_role_id: editStaffRoleId
+        });
+        await api('PUT', `/api/v1/admin/staff/${encodeURIComponent(uid)}/permissions`, {
+          permissions: editStaffPerms.trim()
+        });
+      }
       editUserTarget = null;
       notify('User updated');
       await loadTab('users', true);
@@ -47,7 +92,7 @@
       await api('POST', '/api/v1/users', { email: email.trim(), password, role });
       showCreate = false;
       email = ''; password = ''; role = 'user';
-      notify('User created with personal account and default project');
+      notify('User created');
       await loadTab('users');
     } catch (err) {
       notify(err.message, true);
@@ -74,51 +119,89 @@
 
 <header class="as-page-header">
   <div>
-    <h1 class="as-page-title">Platform Users</h1>
-    <p class="as-page-desc">Provision customer accounts, adjust platform roles, and recover locked 2FA or passwords.</p>
+    <h1 class="as-page-title">Users</h1>
   </div>
-  <div class="cluster" style="--cluster-gap: 0.5rem">
-    <input class="input" type="search" style="width: 14rem" placeholder="Search email or role…" bind:value={userSearch} />
+  <div>
     <button class="button button-sm" type="button" onclick={() => { showCreate = true; }}>+ New User</button>
   </div>
 </header>
 
-<div class="card">
-  <div class="card-header">
-    <div class="card-title">Accounts ({filteredUsers.length})</div>
+<div class="stack" style="--stack-gap: 1rem">
+  <div class="card">
+    <div class="card-header">
+      <div class="card-title">Staff Accounts ({staffAccounts.length})</div>
+      <div class="card-action">
+        <input class="input" type="search" style="width: 14rem" placeholder="Search staff…" bind:value={staffSearch} />
+      </div>
+    </div>
+    <div class="card-content">
+      <div class="table-wrap">
+        <table class="table">
+          <thead><tr><th>Email</th><th>Name</th><th>Role</th><th>2FA</th><th>Actions</th></tr></thead>
+          <tbody>
+            {#each staffAccounts as u (u.id)}
+              <tr>
+                <td style="font-weight: 500">{u.email}</td>
+                <td class="as-muted">{[u.first_name, u.last_name].filter(Boolean).join(' ') || '—'}</td>
+                <td>
+                  <div class="cluster" style="--cluster-gap: 0.25rem; flex-wrap: wrap">
+                    <span class="badge badge-secondary">{u.role}</span>
+                    {#if u.staff_role_id}
+                      <span class="badge badge-outline">{roleNameById(u.staff_role_id)}</span>
+                    {/if}
+                  </div>
+                </td>
+                <td><span class="badge {u.totp_enabled ? 'badge-secondary' : 'badge-outline'}">{u.totp_enabled ? 'Enabled' : 'Off'}</span></td>
+                <td>
+                  <div class="cluster" style="--cluster-gap: 0.375rem">
+                    <button class="button button-outline button-sm" type="button" onclick={() => openEditUser(u)}>Edit</button>
+                    {#if u.id !== store.me?.user_id}
+                      <button class="button button-destructive button-sm" type="button" onclick={() => deleteUser(u)}>Delete</button>
+                    {/if}
+                  </div>
+                </td>
+              </tr>
+            {:else}
+              <tr><td colspan="5" class="as-muted">No staff accounts match your search.</td></tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+    </div>
   </div>
-  <div class="card-content">
-    <div class="table-wrap">
-      <table class="table">
-        <thead><tr><th>Email</th><th>Name</th><th>Role</th><th>2FA</th><th>Actions</th></tr></thead>
-        <tbody>
-          {#each filteredUsers as u (u.id)}
-            <tr>
-              <td style="font-weight: 500">{u.email}</td>
-              <td class="as-muted">{[u.first_name, u.last_name].filter(Boolean).join(' ') || '—'}</td>
-              <td>
-                <div class="cluster" style="--cluster-gap: 0.25rem; flex-wrap: wrap">
-                  <span class="badge badge-secondary">{u.role}</span>
-                  {#if u.staff_role_id}
-                    <span class="badge badge-outline">{u.staff_role_id}</span>
-                  {/if}
-                </div>
-              </td>
-              <td><span class="badge {u.totp_enabled ? 'badge-secondary' : 'badge-outline'}">{u.totp_enabled ? 'Enabled' : 'Off'}</span></td>
-              <td>
-                <div class="cluster" style="--cluster-gap: 0.375rem">
-                  <button class="button button-outline button-sm" type="button" onclick={() => openEditUser(u)}>Edit</button>
-                  {#if u.id !== store.me?.user_id}
-                    <button class="button button-destructive button-sm" type="button" onclick={() => deleteUser(u)}>Delete</button>
-                  {/if}
-                </div>
-              </td>
-            </tr>
-          {:else}
-            <tr><td colspan="5" class="as-muted">No users found.</td></tr>
-          {/each}
-        </tbody>
-      </table>
+
+  <div class="card">
+    <div class="card-header">
+      <div class="card-title">User Accounts ({customerAccounts.length})</div>
+      <div class="card-action">
+        <input class="input" type="search" style="width: 14rem" placeholder="Search users…" bind:value={userSearch} />
+      </div>
+    </div>
+    <div class="card-content">
+      <div class="table-wrap">
+        <table class="table">
+          <thead><tr><th>Email</th><th>Name</th><th>2FA</th><th>Actions</th></tr></thead>
+          <tbody>
+            {#each customerAccounts as u (u.id)}
+              <tr>
+                <td style="font-weight: 500">{u.email}</td>
+                <td class="as-muted">{[u.first_name, u.last_name].filter(Boolean).join(' ') || '—'}</td>
+                <td><span class="badge {u.totp_enabled ? 'badge-secondary' : 'badge-outline'}">{u.totp_enabled ? 'Enabled' : 'Off'}</span></td>
+                <td>
+                  <div class="cluster" style="--cluster-gap: 0.375rem">
+                    <button class="button button-outline button-sm" type="button" onclick={() => openEditUser(u)}>Edit</button>
+                    {#if u.id !== store.me?.user_id}
+                      <button class="button button-destructive button-sm" type="button" onclick={() => deleteUser(u)}>Delete</button>
+                    {/if}
+                  </div>
+                </td>
+              </tr>
+            {:else}
+              <tr><td colspan="4" class="as-muted">No user accounts found.</td></tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
     </div>
   </div>
 </div>
@@ -126,19 +209,34 @@
 <Dialog
   open={Boolean(editUserTarget)}
   title={editUserTarget ? `Edit User — ${editUserTarget.email}` : 'Edit User'}
-  maxWidth="28rem"
+  maxWidth="30rem"
   onclose={() => { editUserTarget = null; }}
 >
   <form onsubmit={saveEditUser}>
     <div class="field-group">
       <div class="field">
-        <label class="label" for="eu_r">Role</label>
+        <label class="label" for="eu_r">Platform Role</label>
         <select class="select" id="eu_r" bind:value={editRole}>
-          <option value="user">user (Customer / Tenant)</option>
+          <option value="user">user (Customer / Staff)</option>
           <option value="admin">admin</option>
           <option value="super_admin">super_admin</option>
         </select>
       </div>
+      {#if editRole === 'user'}
+        <div class="field">
+          <label class="label" for="eu_sr">Staff Role (optional)</label>
+          <select class="select" id="eu_sr" bind:value={editStaffRoleId}>
+            <option value="">None (regular customer)</option>
+            {#each staffRoles as sr (sr.id)}
+              <option value={sr.id}>{sr.name}</option>
+            {/each}
+          </select>
+        </div>
+        <div class="field">
+          <label class="label" for="eu_sp">Direct Permission Overrides (CSV)</label>
+          <input class="input as-mono" id="eu_sp" bind:value={editStaffPerms} placeholder="customers.read,support.read" />
+        </div>
+      {/if}
       <div class="field">
         <label class="label" for="eu_p">Reset Password (optional, 8–72 chars)</label>
         <input class="input" id="eu_p" type="password" minlength="8" maxlength="72" bind:value={editPassword} placeholder="Leave blank to keep current" />
@@ -167,7 +265,9 @@
         <select class="select" id="nu_r" bind:value={role}>
           <option value="user">user (Customer / Tenant)</option>
           <option value="admin">admin</option>
-          <option value="super_admin">super_admin</option>
+          {#if store.me?.role === 'super_admin'}
+            <option value="super_admin">super_admin</option>
+          {/if}
         </select>
       </div>
       <div class="dialog-footer">

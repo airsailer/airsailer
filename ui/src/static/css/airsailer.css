@@ -1,28 +1,45 @@
 /* Minimal Airsailer-specific layout helpers built strictly on Alumna ShadCN OKLCH tokens. */
 
 /* Dedicated page-level header outside card borders for crisp typography hierarchy. */
+.shell-body {
+  padding: 1.75rem 2.25rem;
+}
+
 .as-page-header {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
   gap: 0.75rem 1rem;
-  padding-bottom: 0.25rem;
+  padding-bottom: 0.75rem;
+  margin-bottom: 0.25rem;
 }
 
 .as-page-title {
   margin: 0;
-  font-size: 1.5rem;
-  font-weight: 600;
-  letter-spacing: -0.02em;
-  line-height: 1.2;
+  font-size: 1.875rem;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  line-height: 1.15;
   color: var(--foreground);
 }
 
-.as-page-desc {
-  margin: 0.25rem 0 0;
-  font-size: var(--text-sm);
+.as-timeline-event {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  font-size: var(--text-xs);
   color: var(--muted-foreground);
+  padding: 0.25rem 0;
+}
+
+.as-timeline-event::before,
+.as-timeline-event::after {
+  content: '';
+  flex: 1 1 2rem;
+  height: 1px;
+  background: var(--border);
 }
 
 /* Opportunistic sticky sidebar on desktop/tablet only: keeps mobile <=40rem drawer fixed. */
@@ -218,7 +235,7 @@
   align-items: center;
   gap: 0.35rem;
   margin-bottom: 1rem;
-  overflow-x: auto;
+  overflow-x: visible;
 }
 .as-wizard-line {
   flex: 1 1 1.5rem;
@@ -348,6 +365,7 @@
 
 /* Responsive breakpoints: Tablet (<= 900px) & Mobile (<= 640px) */
 @media (max-width: 56.25rem) {
+  .shell-body { padding: 1.25rem; }
   .col-1-4, .col-1-3 { --p: 0.5; }
   .col-2-3, .card .col-1-2 { --p: 1; }
   .card-header:has(.card-action) {
@@ -362,7 +380,8 @@
 }
 
 @media (max-width: 40rem) {
-  .shell-body { padding: 0.75rem; }
+  .shell-body { padding: 0.85rem; }
+  .as-page-title { font-size: 1.5rem; }
   .topbar { padding-inline: 0.5rem; }
   .topbar .breadcrumb > li:not([aria-current="page"]) { display: none; }
   .as-page-header > .cluster,

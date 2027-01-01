@@ -27,7 +27,6 @@
 <header class="as-page-header">
   <div>
     <h1 class="as-page-title">Audit Log</h1>
-    <p class="as-page-desc">Immutable record of authentication, cluster, DNS, and workload mutations.</p>
   </div>
   <form onsubmit={submitSearch} class="cluster" style="--cluster-gap: 0.5rem">
     <input class="input" type="search" style="width: 15rem" placeholder="Filter actor, action, target…" bind:value={q} />

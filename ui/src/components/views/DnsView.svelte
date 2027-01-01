@@ -175,7 +175,6 @@
 <header class="as-page-header">
   <div>
     <h1 class="as-page-title">Managed DNS</h1>
-    <p class="as-page-desc">Stage records or import BIND zonefiles immediately; propagation activates once domain nameservers match your assigned pair.</p>
   </div>
   <div>
     <button class="button button-sm" type="button" onclick={() => { showZoneModal = true; }}>+ Add Domain</button>

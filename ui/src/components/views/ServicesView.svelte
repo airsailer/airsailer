@@ -142,7 +142,6 @@
 <header class="as-page-header">
   <div>
     <h1 class="as-page-title">{title}</h1>
-    <p class="as-page-desc">Declarative single-node and clustered managed services compiled from curated recipes.</p>
   </div>
   <div>
     <button class="button button-sm" type="button" onclick={openCreate}>+ Deploy Service</button>

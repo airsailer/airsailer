@@ -274,7 +274,6 @@
 <header class="as-page-header">
   <div>
     <h1 class="as-page-title">Cloud Servers</h1>
-    <p class="as-page-desc">Zero-overprovisioning cloud servers with automatic IP assignment, online resize, and auto-recovery monitors.</p>
   </div>
   <div class="cluster" style="--cluster-gap: 0.5rem">
     <input class="input" type="search" style="width: 14rem" placeholder="Search name, IP, OS…" bind:value={srvSearch} />

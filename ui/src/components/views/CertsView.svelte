@@ -62,7 +62,6 @@
 <header class="as-page-header">
   <div>
     <h1 class="as-page-title">TLS Certificates</h1>
-    <p class="as-page-desc">Private keys are encrypted at rest with AES-256-GCM bound to project AAD.</p>
   </div>
   <div>
     <button class="button button-sm" type="button" onclick={() => { showCreate = true; }}>+ New Certificate</button>

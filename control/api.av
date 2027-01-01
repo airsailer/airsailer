@@ -3501,6 +3501,8 @@ pub class ControlApi {
       case err: json.JsonError { return err_resp(400, "invalid JSON: ${err.message}") }
     }
     act = (doc.str("action") ?? "").strip()
+    actor_fb = if t.user_id == sess.user_id { "Customer" } else { "Staff" }
+    actor_name = format_display_name(sess.first_name, sess.last_name, actor_fb)
     if act == "take" {
       if !self.can_staff_support(cdb, sess, "support.reply") { return err_resp(403, "support.reply permission required") }
       if t.status == "closed" { return err_resp(409, "cannot take a closed support ticket") }
@@ -3508,6 +3510,12 @@ pub class ControlApi {
         case err: ControlError { return err_resp(500, err.message()) }
         else { }
       }
+      ev_text = if t.holder_user_id.size > 0 && t.holder_user_id != sess.user_id {
+        "${actor_name} took over this ticket"
+      } else {
+        "${actor_name} claimed this ticket"
+      }
+      _ = cdb.add_support_system_event(tid, sess.user_id, ev_text)
       _ = cdb.record_audit(sess.user_id, "support.take", tid)
       rb = json.Json.object()
       rb.set("ok", true)
@@ -3533,6 +3541,12 @@ pub class ControlApi {
         case err: ControlError { return err_resp(500, err.message()) }
         else { }
       }
+      tmeta = switch cdb.get_user_profile_meta(to_uid) {
+        case xs: Array(String) { xs }
+        case ControlError { ["", "", ""] }
+      }
+      target_name = format_display_name(tmeta[0], tmeta[1], "Staff")
+      _ = cdb.add_support_system_event(tid, sess.user_id, "${actor_name} transferred this ticket to ${target_name}")
       _ = cdb.record_audit(sess.user_id, "support.transfer", "${tid}:${to_uid}")
       rb = json.Json.object()
       rb.set("ok", true)
@@ -3547,6 +3561,7 @@ pub class ControlApi {
         case err: ControlError { return err_resp(500, err.message()) }
         else { }
       }
+      _ = cdb.add_support_system_event(tid, sess.user_id, "${actor_name} closed this ticket")
       _ = cdb.record_audit(sess.user_id, "support.close", tid)
       return ok_json("{\"ok\":true,\"status\":\"closed\"}")
     }

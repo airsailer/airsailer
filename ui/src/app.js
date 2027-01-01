@@ -41,6 +41,7 @@ app.group[ '/admin' ] = {
   '/ops, /ips, /backups, /email, /support': { layout: 'dash', sidebar: 'Sidebar', content: 'views/AdminOpsView', middleware: [ 'auth', 'admin' ] },
   '/tether': { layout: 'dash', sidebar: 'Sidebar', content: 'views/TetherView', middleware: [ 'auth', 'admin' ] },
   '/users': { layout: 'dash', sidebar: 'Sidebar', content: 'views/UsersView', middleware: [ 'auth', 'admin' ] },
+  '/roles': { layout: 'dash', sidebar: 'Sidebar', content: 'views/RolesView', middleware: [ 'auth', 'admin' ] },
   '/audit': { layout: 'dash', sidebar: 'Sidebar', content: 'views/AuditView', middleware: [ 'auth', 'admin' ] }
 };
 

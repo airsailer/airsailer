@@ -753,6 +753,21 @@ fn test_isolation_sync_monitor_loop_and_fw_cache {
     http.Header { name: "Authorization", value: "Bearer ${norm_tok}" }
   ]), true)
   assert_true(r_live.status == 200 && (r_live.body_text() ?? "").contains("Ada Lovelace"), "GET /api/v1/support/tickets/:id/live shows active typer display name")
+  // Support ticket timeline event markers for take / transfer / close
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/support/tickets/${tk_n_id}/action", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"action\":\"take\"}".bytes), true).status == 200, "staff claims support ticket")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/support/tickets/${tk_n_id}/action", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"action\":\"transfer\",\"to_user_id\":\"${reg_admin.id}\"}".bytes), true).status == 200, "staff transfers support ticket")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/support/tickets/${tk_n_id}/action", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"action\":\"close\"}".bytes), true).status == 200, "staff closes support ticket")
+  r_msgs_ev = api.handle(http.Request.build("GET", "/api/v1/support/tickets/${tk_n_id}/messages", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ]), true)
+  ev_txt = r_msgs_ev.body_text() ?? ""
+  assert_true(r_msgs_ev.status == 200 && ev_txt.contains("Ada Lovelace claimed this ticket") && ev_txt.contains("Ada Lovelace transferred this ticket to") && ev_txt.contains("Ada Lovelace closed this ticket"), "support ticket messages include system timeline markers for claim, transfer, and close")
 
   // Per-node auto-detected unmanaged IP -> cannot assign -> toggle managed=true -> assign -> cannot unmanage while assigned
   _ = cdb.upsert_detected_node_public_ip("cls_hil1", n1.id, "203.0.113.88")

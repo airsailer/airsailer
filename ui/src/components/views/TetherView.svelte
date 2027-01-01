@@ -44,7 +44,6 @@
 <header class="as-page-header">
   <div>
     <h1 class="as-page-title">Airsailer Tether</h1>
-    <p class="as-page-desc">Zero-trust mTLS workstation access. Once enrolled, admin and staff logins are locked exclusively to Tether.</p>
   </div>
   <div>
     <button class="button button-sm" type="button" onclick={() => { enrollResult = null; showEnroll = true; }}>+ Enroll Tether Device</button>

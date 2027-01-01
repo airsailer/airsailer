@@ -104,7 +104,6 @@
 <header class="as-page-header">
   <div>
     <h1 class="as-page-title">Organizations</h1>
-    <p class="as-page-desc">Share projects, servers, and DNS zones across team members with role-based access.</p>
   </div>
   <div>
     <button class="button button-sm" type="button" onclick={() => { showCreate = true; }}>+ New Organization</button>

@@ -5135,6 +5135,19 @@ pub class ControlDb {
     SupportMessageRow { id: mid, ticket_id: ticket_id, sender_user_id: sender_user_id, sender_kind: sender_kind, body: body.strip(), created_at: ts }
   }
 
+  pub fn add_support_system_event(ticket_id: String, actor_user_id: String, body: String): Void | ControlError {
+    mid = "msg_${random_token_hex(8)}"
+    ts = time.now().unix_ms()
+    st = self.prep("INSERT INTO support_messages (id, ticket_id, sender_user_id, sender_kind, body, created_at) VALUES (?1, ?2, ?3, 'system', ?4, ?5)")?
+    defer { _ = st.close() }
+    bind_t(st, 1, mid)?
+    bind_t(st, 2, ticket_id)?
+    bind_t(st, 3, actor_user_id)?
+    bind_t(st, 4, body.strip())?
+    bind_i(st, 5, ts)?
+    _ = step_checked(st)?
+  }
+
   pub fn update_support_ticket_state(ticket_id: String, status: String, holder_user_id: String): Void | ControlError {
     ts = time.now().unix_ms()
     st = self.prep("UPDATE support_tickets SET status = ?1, holder_user_id = ?2, updated_at = ?3 WHERE id = ?4")?

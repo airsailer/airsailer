@@ -13,7 +13,14 @@
   // Collapsible Platform Admin parent menus (native Alumna ShadCN .sidebar-sub)
   let openInfra = $state(true);
   let openServices = $state(true);
+  let openCommercial = $state(false);
   let openAccess = $state(false);
+
+  $effect(() => {
+    const p = route.path;
+    if (p === '/admin/plans') openCommercial = true;
+    if (p === '/admin/users' || p === '/admin/roles' || p === '/admin/tether' || p === '/admin/audit') openAccess = true;
+  });
 
   // Workspace / Project Switcher Popover state
   let wsSearch = $state('');
@@ -320,20 +327,38 @@
           <button
             type="button"
             class="sidebar-link"
+            aria-expanded={openCommercial}
+            onclick={() => { openCommercial = !openCommercial; }}
+            onmouseenter={(e) => rail_enter(e, 'Commercial')}
+            onmouseleave={(e) => rail_leave(e)}
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>
+            <span class="sidebar-text" style="flex: 1; text-align: left">Commercial</span>
+            <span class="sidebar-text" style="font-size: 10px; opacity: 0.7">{openCommercial ? '▾' : '▸'}</span>
+          </button>
+          {#if openCommercial}
+            <div class="sidebar-sub">
+              {@render navLink('/admin/plans', 'Plans & Pricing', '')}
+            </div>
+          {/if}
+
+          <button
+            type="button"
+            class="sidebar-link"
             aria-expanded={openAccess}
             onclick={() => { openAccess = !openAccess; }}
-            onmouseenter={(e) => rail_enter(e, 'Commercial & Access')}
+            onmouseenter={(e) => rail_enter(e, 'Users & Access')}
             onmouseleave={(e) => rail_leave(e)}
           >
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-            <span class="sidebar-text" style="flex: 1; text-align: left">Commercial &amp; Access</span>
+            <span class="sidebar-text" style="flex: 1; text-align: left">Users &amp; Access</span>
             <span class="sidebar-text" style="font-size: 10px; opacity: 0.7">{openAccess ? '▾' : '▸'}</span>
           </button>
           {#if openAccess}
             <div class="sidebar-sub">
-              {@render navLink('/admin/plans', 'Plans & Pricing', '')}
-              {@render navLink('/admin/tether', 'Tether', '')}
               {@render navLink('/admin/users', 'Users', '')}
+              {@render navLink('/admin/roles', 'Roles', '')}
+              {@render navLink('/admin/tether', 'Tether', '')}
               {@render navLink('/admin/audit', 'Audit Log', '')}
             </div>
           {/if}

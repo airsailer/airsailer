@@ -228,7 +228,6 @@
 <header class="as-page-header">
   <div>
     <h1 class="as-page-title">Nodes &amp; Telemetry</h1>
-    <p class="as-page-desc">Monitor cluster hardware capacity, manage regions, and enroll or revoke bare-metal compute hosts.</p>
   </div>
   <div class="cluster" style="--cluster-gap: 0.5rem; align-items: center">
     <select class="select" id="cls_filter" style="width: auto; min-width: 12rem" bind:value={store.data.activeClusterId} aria-label="Filter by region">

@@ -194,7 +194,6 @@
 <header class="as-page-header">
   <div>
     <h1 class="as-page-title">Support</h1>
-    <p class="as-page-desc">Open and manage technical support tickets with platform staff.</p>
   </div>
   <div class="cluster" style="--cluster-gap: 0.5rem">
     {#if activeTicket}
@@ -230,16 +229,23 @@
     <div class="card-content">
       <div class="stack" style="--stack-gap: 0.625rem; margin-bottom: 1rem">
         {#each store.data.supportMessages as m (m.id)}
-          <div style="padding: 0.75rem; border-radius: var(--radius-md); background: var(--muted)">
-            <div class="cluster" style="justify-content: space-between; font-size: var(--text-xs); margin-bottom: 0.25rem">
-              <div class="cluster" style="--cluster-gap: 0.375rem; align-items: center">
-                <strong>{m.sender_name || (m.sender_kind === 'staff' ? 'Staff' : 'Customer')}</strong>
-                <span class="badge badge-outline" style="font-size: 0.65rem">{m.sender_kind}</span>
-              </div>
-              <span class="as-muted">{fmtDate(m.created_at)}</span>
+          {#if m.sender_kind === 'system'}
+            <div class="as-timeline-event">
+              <span>{m.body}</span>
+              <span class="as-muted">· {fmtDate(m.created_at)}</span>
             </div>
-            <div style="font-size: var(--text-sm); white-space: pre-wrap; word-break: break-word">{m.body}</div>
-          </div>
+          {:else}
+            <div style="padding: 0.75rem; border-radius: var(--radius-md); background: var(--muted)">
+              <div class="cluster" style="justify-content: space-between; font-size: var(--text-xs); margin-bottom: 0.25rem">
+                <div class="cluster" style="--cluster-gap: 0.375rem; align-items: center">
+                  <strong>{m.sender_name || (m.sender_kind === 'staff' ? 'Staff' : 'Customer')}</strong>
+                  <span class="badge badge-outline" style="font-size: 0.65rem">{m.sender_kind}</span>
+                </div>
+                <span class="as-muted">{fmtDate(m.created_at)}</span>
+              </div>
+              <div style="font-size: var(--text-sm); white-space: pre-wrap; word-break: break-word">{m.body}</div>
+            </div>
+          {/if}
         {:else}
           <p class="as-muted">No messages yet.</p>
         {/each}

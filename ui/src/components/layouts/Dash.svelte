@@ -27,6 +27,7 @@
     tether: 'Tether Devices',
     orgs: 'Organizations',
     users: 'Users',
+    roles: 'Staff Roles',
     audit: 'Audit Log',
     profile: 'Profile & Security'
   };
@@ -213,7 +214,7 @@
             <div class="alert-title">Bootstrap Mode — No Tether Device Enrolled</div>
             <div class="alert-description">
               Direct Web UI login is temporarily allowed for super_admin only. Enroll your workstation under
-              <a class="button button-link button-sm" href="/admin/tether">Commercial &amp; Access → Tether</a>
+              <a class="button button-link button-sm" href="/admin/tether">Users &amp; Access → Tether</a>
               to automatically lock all admin and staff logins to airsailer-tether mTLS.
             </div>
           </div>

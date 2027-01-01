@@ -111,7 +111,6 @@
 <header class="as-page-header">
   <div>
     <h1 class="as-page-title">OS Templates</h1>
-    <p class="as-page-desc">Sync architecture-compatible images from images.linuxcontainers.org and enable only the releases you want tenants to deploy.</p>
   </div>
   <div class="cluster" style="--cluster-gap: 0.5rem">
     <button class="button button-outline button-sm" type="button" disabled={syncing} onclick={syncCatalog}>

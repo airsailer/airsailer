@@ -233,7 +233,6 @@
 <header class="as-page-header">
   <div>
     <h1 class="as-page-title">Applications</h1>
-    <p class="as-page-desc">Transparent HTTP, HTTPS (Let's Encrypt / Self-Signed), and TCP ingress wired directly to your Cloud Servers.</p>
   </div>
   <div class="cluster" style="--cluster-gap: 0.5rem">
     <button class="button button-outline button-sm" type="button" onclick={async () => { await ensureServersLoaded(); migrateJob = null; mServerId = projectServers[0]?.id || ''; mFilesUrl = ''; mDbUrl = ''; showMigrate = true; }}>Migrate Backup</button>
@@ -300,7 +299,7 @@
   </div>
 </div>
 
-<Dialog open={showGitWizard} title="Deploy Git Application" onclose={() => { showGitWizard = false; }}>
+<Dialog open={showGitWizard} title="Deploy Git Application" maxWidth="44rem" onclose={() => { showGitWizard = false; }}>
   <WizardStepper
     steps={['Repository', 'Compute', 'Ingress & TLS', 'Deploy']}
     active={gitStep}

@@ -81,6 +81,8 @@ const asset_components_views_plansview_js = embed_string("../ui/build/components
 const asset_components_views_plansview_js_gz = embed_bytes("../ui/build/components/views/PlansView.js.gz")
 const asset_components_views_profileview_js = embed_string("../ui/build/components/views/ProfileView.js")
 const asset_components_views_profileview_js_gz = embed_bytes("../ui/build/components/views/ProfileView.js.gz")
+const asset_components_views_rolesview_js = embed_string("../ui/build/components/views/RolesView.js")
+const asset_components_views_rolesview_js_gz = embed_bytes("../ui/build/components/views/RolesView.js.gz")
 const asset_components_views_serversview_js = embed_string("../ui/build/components/views/ServersView.js")
 const asset_components_views_serversview_js_gz = embed_bytes("../ui/build/components/views/ServersView.js.gz")
 const asset_components_views_servicesview_js = embed_string("../ui/build/components/views/ServicesView.js")
@@ -240,6 +242,9 @@ pub fn lookup_ui_asset(path: String): UiAsset? {
   }
   if path == "/components/views/ProfileView.js" {
     return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_views_profileview_js, gzip_body: asset_components_views_profileview_js_gz }
+  }
+  if path == "/components/views/RolesView.js" {
+    return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_views_rolesview_js, gzip_body: asset_components_views_rolesview_js_gz }
   }
   if path == "/components/views/ServersView.js" {
     return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_views_serversview_js, gzip_body: asset_components_views_serversview_js_gz }
