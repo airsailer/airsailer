@@ -10,6 +10,10 @@
   let staffList = $state([]);
   let subj = $state('');
   let firstMsg = $state('');
+  let behalfQuery = $state('');
+  let behalfResults = $state([]);
+  let behalfUser = $state(null);
+  let behalfTimer = null;
   let replyBody = $state('');
   let queueFilter = $state('all');
   let typers = $state([]);
@@ -157,16 +161,39 @@
     goto('/support');
   }
 
+  function onBehalfSearchInput() {
+    if (behalfTimer) clearTimeout(behalfTimer);
+    const q = behalfQuery.trim();
+    if (q.length < 3) {
+      behalfResults = [];
+      return;
+    }
+    behalfTimer = setTimeout(async () => {
+      try {
+        behalfResults = (await api('GET', '/api/v1/support/customers?q=' + encodeURIComponent(q))) || [];
+      } catch {
+        behalfResults = [];
+      }
+    }, 250);
+  }
+
   async function createTicket(e) {
     e.preventDefault();
     try {
-      const r = await api('POST', '/api/v1/support/tickets', {
+      const payload = {
         subject: subj.trim(),
         message: firstMsg.trim()
-      });
+      };
+      if (isStaff() && behalfUser?.id) {
+        payload.on_behalf_of_user_id = behalfUser.id;
+      }
+      const r = await api('POST', '/api/v1/support/tickets', payload);
       showNew = false;
       subj = '';
       firstMsg = '';
+      behalfQuery = '';
+      behalfResults = [];
+      behalfUser = null;
       notify('Support ticket opened');
       await loadTab('support', true);
       goto('/support/' + encodeURIComponent(r.id));
@@ -396,6 +423,40 @@
 <Dialog open={showNew} title="Open Support Ticket" onclose={() => { showNew = false; }}>
   <form onsubmit={createTicket}>
     <div class="field-group">
+      {#if isStaff()}
+        <div class="field">
+          <label class="label" for="st_bhf">On behalf of customer (optional)</label>
+          {#if behalfUser}
+            <div class="cluster" style="justify-content: space-between; padding: 0.45rem 0.65rem; border: 1px solid var(--border); border-radius: var(--radius-md); font-size: var(--text-sm)">
+              <span>{behalfUser.display_name ? `${behalfUser.display_name} (${behalfUser.email})` : behalfUser.email}</span>
+              <button class="button button-ghost button-sm" type="button" onclick={() => { behalfUser = null; behalfQuery = ''; behalfResults = []; }}>Clear</button>
+            </div>
+          {:else}
+            <input
+              class="input"
+              id="st_bhf"
+              type="search"
+              bind:value={behalfQuery}
+              oninput={onBehalfSearchInput}
+              placeholder="Type at least 3 letters of customer name or email…"
+            />
+            {#if behalfResults.length > 0}
+              <div class="as-server-picker" style="margin-top: 0.35rem; max-height: 8rem">
+                {#each behalfResults as u (u.id)}
+                  <button
+                    type="button"
+                    class="as-server-pick-row"
+                    style="background: none; border: 0; width: 100%; text-align: left; font-size: var(--text-xs)"
+                    onclick={() => { behalfUser = u; behalfResults = []; behalfQuery = ''; }}
+                  >
+                    <span><strong>{u.display_name || u.email}</strong>{#if u.display_name} <span class="as-muted">({u.email})</span>{/if}</span>
+                  </button>
+                {/each}
+              </div>
+            {/if}
+          {/if}
+        </div>
+      {/if}
       <div class="field"><label class="label" for="st_sub">Subject</label><input class="input" id="st_sub" bind:value={subj} required /></div>
       <div class="field"><label class="label" for="st_msg">Message</label><textarea class="textarea" id="st_msg" rows="4" bind:value={firstMsg} required></textarea></div>
       <div class="dialog-footer">

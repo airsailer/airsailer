@@ -637,9 +637,9 @@ pub class ControlDb {
     self.exec_sql("CREATE TABLE IF NOT EXISTS password_reset_tokens (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires_at INTEGER NOT NULL, used_at INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);")?
     self.exec_sql("CREATE TABLE IF NOT EXISTS staff_permissions (user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, permissions_csv TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL);")?
     self.exec_sql("CREATE TABLE IF NOT EXISTS staff_roles (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, description TEXT NOT NULL DEFAULT '', permissions_csv TEXT NOT NULL DEFAULT '', is_builtin INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);")?
-    _ = self.exec_sql("INSERT OR IGNORE INTO staff_roles (id, name, description, permissions_csv, is_builtin, created_at, updated_at) VALUES ('role_support_agent', 'Support Agent', 'Handle customer tickets, replies, transfers, and read-only customer lookup.', 'customers.read,support.read,support.reply,support.transfer,support.close', 1, 0, 0);")
-    _ = self.exec_sql("INSERT OR IGNORE INTO staff_roles (id, name, description, permissions_csv, is_builtin, created_at, updated_at) VALUES ('role_auditor', 'Read-Only Auditor', 'Read-only access to customer accounts, support tickets, nodes, and billing.', 'customers.read,support.read,nodes.read,billing.read', 1, 0, 0);")
-    _ = self.exec_sql("INSERT OR IGNORE INTO staff_roles (id, name, description, permissions_csv, is_builtin, created_at, updated_at) VALUES ('role_infra_ops', 'Infrastructure Operator', 'Manage compute nodes, public IP pools, and DNS service.', 'customers.read,nodes.read,nodes.manage,dns.manage', 1, 0, 0);")
+    _ = self.exec_sql("INSERT OR IGNORE INTO staff_roles (id, name, description, permissions_csv, is_builtin, created_at, updated_at) VALUES ('role_support_agent', 'Support Agent', 'Handle customer tickets, replies, transfers, and read-only customer lookup.', 'customers.read,support.read,support.write', 1, 0, 0);")
+    _ = self.exec_sql("INSERT OR IGNORE INTO staff_roles (id, name, description, permissions_csv, is_builtin, created_at, updated_at) VALUES ('role_auditor', 'Read-Only Auditor', 'Read-only access to customer accounts, support tickets, nodes, plans, and audit logs.', 'customers.read,support.read,nodes.read,plans.read,audit.read', 1, 0, 0);")
+    _ = self.exec_sql("INSERT OR IGNORE INTO staff_roles (id, name, description, permissions_csv, is_builtin, created_at, updated_at) VALUES ('role_infra_ops', 'Infrastructure Operator', 'Manage compute nodes, public IP pools, templates, and DNS service.', 'customers.read,nodes.read,nodes.write,ips.read,ips.write,templates.read,templates.write,dns.read,dns.write', 1, 0, 0);")
     self.exec_sql("CREATE TABLE IF NOT EXISTS support_tickets (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, subject TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'unread' CHECK(status IN ('unread', 'open', 'closed')), holder_user_id TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);")?
     _ = self.exec_sql("ALTER TABLE support_tickets ADD COLUMN customer_last_read_at INTEGER NOT NULL DEFAULT 0;")
     _ = self.exec_sql("ALTER TABLE support_tickets ADD COLUMN staff_last_read_at INTEGER NOT NULL DEFAULT 0;")
@@ -4953,10 +4953,67 @@ pub class ControlDb {
       case ControlError { "" }
     }
     if csv.size == 0 { return false }
-    for p in csv.split(",") {
-      if p.strip() == perm { return true }
+    for part in csv.split(",") {
+      p = part.strip()
+      if p == perm { return true }
+      // Uniform resource.write implies legacy granular action aliases
+      if (perm == "support.reply" || perm == "support.transfer" || perm == "support.close") && p == "support.write" { return true }
+      if perm == "support.write" && (p == "support.reply" || p == "support.transfer" || p == "support.close") { return true }
+      if (perm == "nodes.manage" || perm == "ips.write") && (p == "nodes.write" || p == "nodes.manage" || p == "ips.write") { return true }
+      if perm == "dns.manage" && p == "dns.write" { return true }
+      if perm == "billing.read" && p == "plans.read" { return true }
     }
     false
+  }
+
+  pub fn search_customer_users(query: String): Array(Array(String)) | ControlError {
+    pat = "%${query.strip().to_lower()}%"
+    st = self.prep("SELECT id, email, COALESCE(first_name, ''), COALESCE(last_name, '') FROM users WHERE LOWER(email) LIKE ?1 OR LOWER(COALESCE(first_name, '') || ' ' || COALESCE(last_name, '')) LIKE ?1 ORDER BY email ASC LIMIT 20")?
+    defer { _ = st.close() }
+    bind_t(st, 1, pat)?
+    out: Array(Array(String)) = []
+    while step_checked(st)? {
+      dname = format_display_name(st.col_text(2), st.col_text(3), "")
+      out.push([st.col_text(0), st.col_text(1), dname])
+    }
+    out
+  }
+
+  pub fn create_support_ticket_on_behalf(
+    customer_user_id: String,
+    staff_user_id: String,
+    subject: String,
+    first_message: String
+  ): SupportTicketRow | ControlError {
+    tid = "sup_${random_token_hex(8)}"
+    mid = "msg_${random_token_hex(8)}"
+    ts = time.now().unix_ms()
+    self.exec_sql("BEGIN IMMEDIATE;")?
+    committed = false
+    defer {
+      if !committed { _ = self.exec_sql("ROLLBACK;") }
+    }
+    st = self.prep("INSERT INTO support_tickets (id, user_id, subject, status, holder_user_id, created_at, updated_at, customer_last_read_at, staff_last_read_at, last_sender_kind) VALUES (?1, ?2, ?3, 'open', ?4, ?5, ?5, 0, ?5, 'staff')")?
+    defer { _ = st.close() }
+    bind_t(st, 1, tid)?
+    bind_t(st, 2, customer_user_id)?
+    bind_t(st, 3, subject.strip())?
+    bind_t(st, 4, staff_user_id)?
+    bind_i(st, 5, ts)?
+    _ = step_checked(st)?
+
+    st_m = self.prep("INSERT INTO support_messages (id, ticket_id, sender_user_id, sender_kind, body, created_at) VALUES (?1, ?2, ?3, 'staff', ?4, ?5)")?
+    defer { _ = st_m.close() }
+    bind_t(st_m, 1, mid)?
+    bind_t(st_m, 2, tid)?
+    bind_t(st_m, 3, staff_user_id)?
+    bind_t(st_m, 4, first_message.strip())?
+    bind_i(st_m, 5, ts)?
+    _ = step_checked(st_m)?
+
+    self.commit_or_rollback()?
+    committed = true
+    SupportTicketRow { id: tid, user_id: customer_user_id, user_email: "", subject: subject.strip(), status: "open", holder_user_id: staff_user_id, created_at: ts, updated_at: ts }
   }
 
   pub fn create_support_ticket(user_id: String, subject: String, first_message: String): SupportTicketRow | ControlError {

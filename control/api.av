@@ -495,7 +495,7 @@ pub class ControlApi {
     }
 
     // Optional Support System (gated by support_enabled)
-    if path == "/api/v1/support/staff" || path == "/api/v1/support/tickets" || path.starts_with("/api/v1/support/tickets/") {
+    if path == "/api/v1/support/staff" || path == "/api/v1/support/customers" || path == "/api/v1/support/tickets" || path.starts_with("/api/v1/support/tickets/") {
       sup_on = (switch cdb.get_setting("support_enabled", "0") {
         case s: String { s }
         case ControlError { "0" }
@@ -507,6 +507,10 @@ pub class ControlApi {
     if path == "/api/v1/support/staff" && method == "GET" {
       if !self.can_staff_support(cdb, sess, "support.read") { return err_resp(403, "staff support access required") }
       return self.handle_list_support_staff(cdb)
+    }
+    if path == "/api/v1/support/customers" && method == "GET" {
+      if !self.can_staff_support(cdb, sess, "support.write") { return err_resp(403, "staff support write access required") }
+      return self.handle_search_support_customers(cdb, req.query() ?? "")
     }
     if path == "/api/v1/support/tickets" {
       if method == "GET" { return self.handle_list_support_tickets(cdb, sess, req.query()) }
@@ -3090,22 +3094,10 @@ pub class ControlApi {
       case err: json.JsonError { return err_resp(400, "invalid JSON: ${err.message}") }
     }
     raw = (doc.str("permissions") ?? "").strip()
-    allowed = [
-      "customers.read", "support.read", "support.reply", "support.transfer", "support.close",
-      "nodes.read", "nodes.manage", "dns.manage", "billing.read"
-    ]
-    clean: Array(String) = []
-    if raw.size > 0 {
-      for part in raw.split(",") {
-        p = part.strip()
-        if p.size == 0 { continue }
-        if !allowed.has(p) {
-          return err_resp(400, "unknown staff permission '${p}'")
-        }
-        if !clean.has(p) { clean.push(p) }
-      }
+    joined = switch self.sanitize_staff_perms_csv(raw) {
+      case s: String { s }
+      case err: ControlError { return err_resp(400, err.message()) }
     }
-    joined = clean.join(",")
     switch cdb.set_staff_permissions(uid, joined) {
       case err: ControlError { return err_resp(400, err.message()) }
       else { }
@@ -3116,8 +3108,21 @@ pub class ControlApi {
 
   fn sanitize_staff_perms_csv(raw: String): String | ControlError {
     allowed = [
-      "customers.read", "support.read", "support.reply", "support.transfer", "support.close",
-      "nodes.read", "nodes.manage", "dns.manage", "billing.read"
+      "support.read", "support.write", "support.delete",
+      "customers.read", "customers.write", "customers.delete",
+      "servers.read", "servers.write", "servers.delete",
+      "apps.read", "apps.write", "apps.delete",
+      "services.read", "services.write", "services.delete",
+      "dns.read", "dns.write", "dns.delete",
+      "backups.read", "backups.write", "backups.delete",
+      "nodes.read", "nodes.write", "nodes.delete",
+      "ips.read", "ips.write", "ips.delete",
+      "templates.read", "templates.write", "templates.delete",
+      "plans.read", "plans.write", "plans.delete",
+      "roles.read", "roles.write", "roles.delete",
+      "audit.read",
+      // Legacy aliases accepted for smooth upgrades
+      "support.reply", "support.transfer", "support.close", "nodes.manage", "dns.manage", "billing.read"
     ]
     clean: Array(String) = []
     if raw.strip().size > 0 {
@@ -3300,6 +3305,26 @@ pub class ControlApi {
     }
   }
 
+  fn handle_search_support_customers(cdb: ControlDb, query: String): http.Response {
+    q = url_decode_query_component(query_param_value(query, "q")).strip()
+    if q.size < 3 {
+      return ok_json("[]")
+    }
+    rows = switch cdb.search_customer_users(q) {
+      case xs: Array(Array(String)) { xs }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    parts: Array(String) = []
+    for r in rows {
+      b = json.Json.object()
+      b.set("id", r[0])
+      b.set("email", r[1])
+      b.set("display_name", r[2])
+      parts.push(b.end().to_s())
+    }
+    ok_json("[${parts.join(",")}]")
+  }
+
   fn handle_create_support_ticket(cdb: ControlDb, sess: SessionRow, body: String): http.Response {
     doc = switch json.Json.parse(body) {
       case v: json.Json { v }
@@ -3307,8 +3332,32 @@ pub class ControlApi {
     }
     subj = (doc.str("subject") ?? "").strip()
     msg = (doc.str("message") ?? "").strip()
+    behalf_uid = (doc.str("on_behalf_of_user_id") ?? "").strip()
     if subj.size == 0 || subj.size > 160 || msg.size == 0 || msg.size > 4000 {
       return err_resp(400, "subject (1..160 chars) and message (1..4000 chars) are required")
+    }
+    if behalf_uid.size > 0 && behalf_uid != sess.user_id {
+      if !self.can_staff_support(cdb, sess, "support.write") {
+        return err_resp(403, "staff support write permission required to open a ticket on behalf of another user")
+      }
+      switch cdb.get_user_role(behalf_uid) {
+        case nil { return err_resp(404, "target customer user not found") }
+        case err: ControlError { return err_resp(500, err.message()) }
+        else { }
+      }
+      t = switch cdb.create_support_ticket_on_behalf(behalf_uid, sess.user_id, subj, msg) {
+        case row: SupportTicketRow { row }
+        case err: ControlError { return err_resp(500, err.message()) }
+      }
+      actor_name = format_display_name(sess.first_name, sess.last_name, "Staff")
+      _ = cdb.add_support_system_event(t.id, sess.user_id, "${actor_name} opened this ticket for you", "${actor_name} opened this ticket on behalf of the customer")
+      _ = cdb.create_notification(behalf_uid, "support", "New support ticket: '${subj}'", msg)
+      _ = cdb.record_audit(sess.user_id, "support.ticket_create_behalf", "${t.id}:${behalf_uid}")
+      b = json.Json.object()
+      b.set("id", t.id)
+      b.set("subject", t.subject)
+      b.set("status", t.status)
+      return http.Response.json(b.end().to_s(), 201).header("Cache-Control", "no-store")
     }
     t = switch cdb.create_support_ticket(sess.user_id, subj, msg) {
       case row: SupportTicketRow { row }
