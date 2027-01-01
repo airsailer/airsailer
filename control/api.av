@@ -1174,6 +1174,16 @@ pub class ControlApi {
       case err: ControlError { return err_resp(500, err.message()) }
     }
     admin = is_admin(sess)
+    can_staff_region = admin || sess.staff_permissions.size > 0
+    allowed_clusters = Hash(String, Bool).new()
+    if !can_staff_region {
+      switch cdb.list_clusters(false, false) {
+        case cs: Array(ClusterRow) {
+          for c in cs { allowed_clusters[c.id] = true }
+        }
+        case err: ControlError { return err_resp(500, err.message()) }
+      }
+    }
     parts: Array(String) = []
     caps = switch cdb.list_all_node_cpu_capacities() {
       case m: Hash(String, NodeCpuCapacity) { m }
@@ -1190,6 +1200,10 @@ pub class ControlApi {
       }
     }
     for n in nodes {
+      if !can_staff_region {
+        n_cid = if meta = metas.get(n.id) { meta[0] } else { "" }
+        if n_cid.size > 0 && !allowed_clusters.has(n_cid) { continue }
+      }
       b = json.Json.object()
       b.set("id", n.id)
       b.set("name", n.name)
@@ -1366,7 +1380,10 @@ pub class ControlApi {
     req_plan_mode = if plan_id.size > 0 { "preconfigured" } else { "flexible" }
     can_staff_region = is_admin(sess) || sess.staff_permissions.size > 0
     if cluster_id.size > 0 && !can_staff_region {
-      cvis = switch cdb.get_cluster_visibility(cluster_id) { case s: String { s } case ControlError { "public" } }
+      cvis = switch cdb.get_cluster_visibility(cluster_id) {
+        case s: String { s }
+        case err: ControlError { return err_resp(500, err.message()) }
+      }
       if cvis == "staff_only" {
         return err_resp(403, "region '${cluster_id}' is restricted to staff accounts")
       }
@@ -1395,7 +1412,10 @@ pub class ControlApi {
       case err: ControlError { return err_resp(500, err.message()) }
     }
     if !can_staff_region {
-      p_vis = switch cdb.get_cluster_visibility(node_meta[0]) { case s: String { s } case ControlError { "public" } }
+      p_vis = switch cdb.get_cluster_visibility(node_meta[0]) {
+        case s: String { s }
+        case err: ControlError { return err_resp(500, err.message()) }
+      }
       if p_vis == "staff_only" {
         return err_resp(403, "region '${node_meta[0]}' is restricted to staff accounts")
       }
@@ -1887,6 +1907,22 @@ pub class ControlApi {
     }
     if node.status == "revoked" || is_node_revoked(cdb, node.id) {
       return err_resp(403, "node '${node.name}' certificate has been revoked")
+    }
+    clone_meta = switch cdb.get_node_cluster_and_cordon(node.id) {
+      case m: Array(String) { m }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    if !(is_admin(sess) || sess.staff_permissions.size > 0) {
+      c_vis = switch cdb.get_cluster_visibility(clone_meta[0]) {
+        case s: String { s }
+        case err: ControlError { return err_resp(500, err.message()) }
+      }
+      if c_vis == "staff_only" {
+        return err_resp(403, "region '${clone_meta[0]}' is restricted to staff accounts")
+      }
+    }
+    if clone_meta.size > 1 && clone_meta[1] == "1" {
+      return err_resp(409, "node '${node.name}' is cordoned for maintenance")
     }
     init_state = if node.agent_url.size > 0 { "CREATING" } else { "STOPPED" }
     // Clones always start with a fresh 250m shared CPU allocation on the agent so they never
@@ -3240,6 +3276,43 @@ pub class ControlApi {
 
   // --- Regions / Clusters, Placement, Server Plans, & Flexible Pricing ---
 
+  fn filter_schedulable_nodes(
+    cdb: ControlDb,
+    raw_nodes: Array(NodeRow),
+    cluster_id: String,
+    plan_mode: String,
+    include_staff_only: Bool,
+    require_agent_url: Bool = false
+  ): Array(NodeRow) {
+    enabled_cls = Hash(String, Bool).new()
+    switch cdb.list_clusters(true, include_staff_only) {
+      case cs: Array(ClusterRow) {
+        for c in cs { enabled_cls[c.id] = true }
+      }
+      case ControlError { return [] }
+    }
+    metas = switch cdb.list_all_node_cluster_meta() {
+      case m: Hash(String, Array(String)) { m }
+      case ControlError { return [] }
+    }
+    out: Array(NodeRow) = []
+    for nd in raw_nodes {
+      if nd.status != "online" || is_node_revoked(cdb, nd.id) { continue }
+      if require_agent_url && nd.agent_url.size == 0 { continue }
+      meta = switch metas.get(nd.id) {
+        case m: Array(String) { m }
+        case nil { continue }
+      }
+      if !enabled_cls.has(meta[0]) { continue }
+      if cluster_id.size > 0 && meta[0] != cluster_id { continue }
+      if meta.size > 1 && meta[1] == "1" { continue }
+      npm = if meta.size > 5 && meta[5].size > 0 { meta[5] } else { "all" }
+      if plan_mode.size > 0 && plan_mode != "all" && npm != "all" && npm != plan_mode { continue }
+      out.push(nd)
+    }
+    out
+  }
+
   fn build_scheduler_candidates(
     cdb: ControlDb,
     cluster_id: String,
@@ -3269,7 +3342,7 @@ pub class ControlApi {
       if !enabled_cls.has(meta[0]) { continue }
       if cluster_id.size > 0 && meta[0] != cluster_id { continue }
       npm = if meta.size > 5 && meta[5].size > 0 { meta[5] } else { "all" }
-      if plan_mode.size > 0 && npm != "all" && npm != plan_mode { continue }
+      if plan_mode.size > 0 && plan_mode != "all" && npm != "all" && npm != plan_mode { continue }
       cap = switch cdb.get_node_cpu_capacity(t.node_id) {
         case c: NodeCpuCapacity { c }
         case ControlError {
@@ -4662,8 +4735,19 @@ pub class ControlApi {
       case xs: Array(Array(String)) { xs }
       case err: ControlError { return err_resp(500, err.message()) }
     }
+    can_staff_region = include_all || is_admin(sess) || sess.staff_permissions.size > 0
+    allowed_clusters = Hash(String, Bool).new()
+    if !can_staff_region {
+      switch cdb.list_clusters(false, false) {
+        case cs: Array(ClusterRow) {
+          for c in cs { allowed_clusters[c.id] = true }
+        }
+        case err: ControlError { return err_resp(500, err.message()) }
+      }
+    }
     parts: Array(String) = []
     for r in rows {
+      if !can_staff_region && r[1].size > 0 && !allowed_clusters.has(r[1]) { continue }
       b = json.Json.object()
       b.set("id", r[0])
       b.set("cluster_id", r[1])
@@ -5015,39 +5099,16 @@ pub class ControlApi {
     cluster_id = (doc.str("cluster_id") ?? "").strip()
     can_staff_region = is_admin(sess) || sess.staff_permissions.size > 0
     if cluster_id.size > 0 && !can_staff_region {
-      cvis = switch cdb.get_cluster_visibility(cluster_id) { case s: String { s } case ControlError { "public" } }
+      cvis = switch cdb.get_cluster_visibility(cluster_id) {
+        case s: String { s }
+        case err: ControlError { return err_resp(500, err.message()) }
+      }
       if cvis == "staff_only" {
         return err_resp(403, "this region is restricted to platform staff")
       }
     }
-    // Collect live online nodes with an agent_url for real provisioning (respecting region visibility).
-    allowed_clusters: Hash(String, Bool) = Hash(String, Bool).new()
-    if !can_staff_region {
-      switch cdb.list_clusters(false, false) {
-        case cs: Array(ClusterRow) {
-          for c in cs { allowed_clusters[c.id] = true }
-        }
-        case ControlError { }
-      }
-    }
-    node_meta_map: Hash(String, Array(String)) = if !can_staff_region {
-      switch cdb.list_all_node_cluster_meta() {
-        case m: Hash(String, Array(String)) { m }
-        case ControlError { Hash(String, Array(String)).new() }
-      }
-    } else {
-      Hash(String, Array(String)).new()
-    }
-    live_nodes: Array(NodeRow) = []
-    for nd in nodes {
-      if nd.status == "online" && nd.agent_url.size > 0 && !is_node_revoked(cdb, nd.id) {
-        if !can_staff_region {
-          nm = node_meta_map[nd.id] ?? ["", "0", "all"]
-          if nm[0].size > 0 && !(allowed_clusters[nm[0]] ?? false) { continue }
-        }
-        live_nodes.push(nd)
-      }
-    }
+    // Collect live online, uncordoned nodes with an agent_url in enabled & visible clusters.
+    live_nodes = self.filter_schedulable_nodes(cdb, nodes, cluster_id, "", can_staff_region, true)
     want_live = !dry_run && live_nodes.size > 0 && (doc.bool("provision") ?? true)
     init_status = if want_live { "PROVISIONING" } else { "PLANNED" }
     svc = switch cdb.create_service(pid, plan.category, plan.recipe_id, plan.service_name, plan.topology, plan_json, init_status) {
@@ -5625,6 +5686,11 @@ pub class ControlApi {
       }
     }
     proto_tier = switch cdb.get_container_storage_tier(proto.id) { case s: String { s } case ControlError { "ssd" } }
+    proto_cluster_id = switch cdb.get_node_cluster_and_cordon(proto.node_id) {
+      case xs: Array(String) { if xs.size > 0 { xs[0] } else { "" } }
+      case ControlError { "" }
+    }
+    can_staff_region = is_admin(sess) || sess.staff_permissions.size > 0
     all_nodes = switch cdb.list_active_nodes() {
       case xs: Array(NodeRow) { xs }
       case ControlError {
@@ -5632,12 +5698,7 @@ pub class ControlApi {
         return err_resp(500, "failed to list cluster nodes")
       }
     }
-    nodes: Array(NodeRow) = []
-    for cand in all_nodes {
-      ca = switch cdb.get_node_cluster_and_cordon(cand.id) { case xs: Array(String) { xs } case ControlError { ["cls_hil1", "0"] } }
-      if ca.size > 1 && ca[1] == "1" { continue }
-      nodes.push(cand)
-    }
+    nodes = self.filter_schedulable_nodes(cdb, all_nodes, proto_cluster_id, "", can_staff_region, false)
     if nodes.size == 0 {
       if jid.size > 0 {
         _ = cdb.update_operation_step(jid, 1, "failed", "no schedulable active nodes")
@@ -5787,6 +5848,21 @@ pub class ControlApi {
     }
     if jid.size > 0 { _ = cdb.update_operation_step(jid, 0, "done", "webhook secret issued") }
     webhook_secret = random_token_hex(24)
+    can_staff_region = is_admin(sess) || sess.staff_permissions.size > 0
+    req_cluster_id = (doc.str("cluster_id") ?? "").strip()
+    if req_cluster_id.size > 0 && !can_staff_region {
+      cvis = switch cdb.get_cluster_visibility(req_cluster_id) {
+        case s: String { s }
+        case err: ControlError {
+          if jid.size > 0 { _ = cdb.finish_operation_job(jid, "failed", err.message()) }
+          return err_resp(500, err.message())
+        }
+      }
+      if cvis == "staff_only" {
+        if jid.size > 0 { _ = cdb.finish_operation_job(jid, "failed", "region is restricted to staff accounts") }
+        return err_resp(403, "region '${req_cluster_id}' is restricted to staff accounts")
+      }
+    }
     all_nodes = switch cdb.list_active_nodes() {
       case xs: Array(NodeRow) { xs }
       case ControlError {
@@ -5794,12 +5870,7 @@ pub class ControlApi {
         return err_resp(500, "failed to list nodes")
       }
     }
-    nodes: Array(NodeRow) = []
-    for cand in all_nodes {
-      ca = switch cdb.get_node_cluster_and_cordon(cand.id) { case xs: Array(String) { xs } case ControlError { ["cls_hil1", "0"] } }
-      if ca.size > 1 && ca[1] == "1" { continue }
-      nodes.push(cand)
-    }
+    nodes = self.filter_schedulable_nodes(cdb, all_nodes, req_cluster_id, "flexible", can_staff_region, false)
     if nodes.size == 0 {
       if jid.size > 0 { _ = cdb.finish_operation_job(jid, "failed", "no schedulable active nodes") }
       return err_resp(400, "no schedulable (uncordoned) active cluster nodes available")

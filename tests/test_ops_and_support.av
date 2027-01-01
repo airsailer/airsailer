@@ -691,9 +691,27 @@ fn test_isolation_sync_monitor_loop_and_fw_cache {
     http.Header { name: "Authorization", value: "Bearer ${tok}" }
   ], "{\"node_id\":\"${n1.id}\",\"name\":\"reject-flex\",\"vcpus\":1,\"ram_mb\":512,\"disk_gb\":10}".bytes), true)
   assert_true(r_plan_rej2.status == 400 && (r_plan_rej2.body_text() ?? "").contains("only accepts 'preconfigured' plans"), "preconfigured-only node rejects flexible plan (400)")
+  // Git deploy creates flexible containers, so it skips preconfigured-only nodes (400) and blocks staff_only regions (403)
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/apps/deploy-git", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"name\":\"skip-preconf\",\"repo_url\":\"https://github.com/acme/web.git\"}".bytes), true).status == 400, "POST /api/v1/apps/deploy-git skips preconfigured-only nodes")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/apps/deploy-git", [
+    http.Header { name: "Authorization", value: "Bearer ${norm_tok}" }
+  ], "{\"project_id\":\"${norm_pid}\",\"cluster_id\":\"${cls_m_id}\",\"name\":\"blocked-git\",\"repo_url\":\"https://github.com/acme/web.git\"}".bytes), true).status == 403, "POST /api/v1/apps/deploy-git blocks regular user from staff_only region (403)")
+  // Moving n1 into staff_only cluster hides it from GET /api/v1/nodes for regular users, and cordoning blocks clone (409)
   assert_true(api.handle(http.Request.build("POST", "/api/v1/nodes/${n1.id}/cordon", [
     http.Header { name: "Authorization", value: "Bearer ${tok}" }
-  ], "{\"allowed_plan_modes\":\"all\"}".bytes), true).status == 200, "POST /api/v1/nodes/:id/cordon resets allowed_plan_modes=all")
+  ], "{\"cluster_id\":\"${cls_m_id}\",\"cordoned\":true,\"allowed_plan_modes\":\"all\"}".bytes), true).status == 200, "move n1 to staff_only region and cordon")
+  r_nd_norm = api.handle(http.Request.build("GET", "/api/v1/nodes", [
+    http.Header { name: "Authorization", value: "Bearer ${norm_tok}" }
+  ]), true)
+  assert_true(r_nd_norm.status == 200 && !(r_nd_norm.body_text() ?? "").contains(n1.id), "GET /api/v1/nodes hides nodes in staff_only region from regular users")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/containers/${cid}/clone", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"target_name\":\"clone-cordoned\"}".bytes), true).status == 409, "POST /api/v1/containers/:id/clone rejects cordoned node (409)")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/nodes/${n1.id}/cordon", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"cluster_id\":\"cls_hil1\",\"cordoned\":false,\"allowed_plan_modes\":\"all\"}".bytes), true).status == 200, "restore n1 to cls_hil1 uncordoned all-plans")
 
   // Deleting the container pushes /v1/firewall/isolation with targeted flush_ips
   r_d = api.handle(http.Request.build("DELETE", "/api/v1/containers/${cid}", [
