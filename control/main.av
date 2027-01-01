@@ -419,14 +419,20 @@ fn main {
         switch ControlDb.open(hb_db, false) {
           case hdb: ControlDb {
             defer hdb.close()
+            next_tpl_retry_ms = 0
             while true {
               now_sync = time.now().unix_ms()
-              last_sync = (switch hdb.get_setting("templates_last_sync_ms", "0") {
-                case s: String { s.to_i() ?? 0 }
-                case ControlError { 0 }
-              })
-              if last_sync <= 0 || (now_sync - last_sync) >= 86400000 {
-                _ = sync_lxc_template_catalog(hdb)
+              if now_sync >= next_tpl_retry_ms {
+                last_sync = (switch hdb.get_setting("templates_last_sync_ms", "0") {
+                  case s: String { s.to_i() ?? 0 }
+                  case ControlError { 0 }
+                })
+                if last_sync <= 0 || (now_sync - last_sync) >= 86400000 {
+                  switch sync_lxc_template_catalog(hdb) {
+                    case ControlError { next_tpl_retry_ms = now_sync + 1800000 }
+                    else { next_tpl_retry_ms = 0 }
+                  }
+                }
               }
               time.sleep_ms(hb_ms)
               _ = poll_all_nodes_once(hdb, hb_client, hb_tok)

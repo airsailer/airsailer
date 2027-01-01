@@ -702,9 +702,11 @@ pub class ControlApi {
       if method == "GET" { return self.handle_list_proxies(cdb, sess) }
       if method == "POST" { return self.handle_create_proxy(cdb, sess, body) }
     }
-    if method == "GET" && path.starts_with("/api/v1/proxies/") && path.ends_with("/dns-recommendations") {
+    if method == "GET" && path.size > 36 && path.starts_with("/api/v1/proxies/") && path.ends_with("/dns-recommendations") {
       pid = path.slice(16, path.size - 20)
-      return self.handle_proxy_dns_recommendations(cdb, sess, pid)
+      if !pid.contains("/") && pid.size > 0 {
+        return self.handle_proxy_dns_recommendations(cdb, sess, pid)
+      }
     }
     if method == "DELETE" && path.starts_with("/api/v1/proxies/") {
       pid = path.slice(16, path.size)
@@ -1979,45 +1981,6 @@ pub class ControlApi {
     if raw_kind == "https" && cert_id.size == 0 && tls_mode.size == 0 {
       tls_mode = "letsencrypt"
     }
-    // Inline TLS certificate creation when Applications unified modal selects HTTPS (Let's Encrypt / Self-Signed / Custom).
-    if cert_id.size == 0 && proxy_kind == "http" && tls_mode.size > 0 && tls_mode != "none" && domains_list.size > 0 {
-      if tls_mode != "self_signed" && tls_mode != "letsencrypt" && tls_mode != "custom_origin" {
-        return err_resp(400, "tls_mode must be 'letsencrypt', 'self_signed', or 'custom_origin'")
-      }
-      c_name = "${(doc.str("name") ?? "app").strip()}-tls"
-      bundle = if tls_mode == "custom_origin" {
-        cpem = doc.str("cert_pem") ?? ""
-        kpem = doc.str("key_pem") ?? ""
-        switch import_origin_certificate(self.enc_key32, cpem, kpem, project_id) {
-          case b: CertBundle { b }
-          case err: ControlError { return err_resp(400, err.message()) }
-        }
-      } else {
-        switch generate_self_signed(self.enc_key32, domains_list[0], 365, project_id) {
-          case b: CertBundle { b }
-          case err: ControlError { return err_resp(500, err.message()) }
-        }
-      }
-      db_mode = if tls_mode == "letsencrypt" { "acme_http01" } else if tls_mode == "custom_origin" { "cloudflare_origin" } else { "self_signed" }
-      exp_ms = time.now().unix_ms() + (365 * 86400 * 1000)
-      crt_row = switch cdb.create_certificate(project_id, c_name, db_mode, domains_canon, bundle.fullchain_pem, bundle.privkey_enc, exp_ms) {
-        case r: CertificateRow { r }
-        case err: ControlError { return err_resp(500, err.message()) }
-      }
-      // Sync newly generated cert to all active cluster nodes so Nginx can load it immediately.
-      if all_n = cdb.list_active_nodes() {
-        sync_nodes: Array(NodeRow) = []
-        for n in all_n {
-          if n.agent_url.size > 0 { sync_nodes.push(n) }
-        }
-        if sync_nodes.size > 0 {
-          if plain_k = decrypt_secret(self.enc_key32, crt_row.privkey_enc, project_id) {
-            _ = self.agent.fanout_sync_certificate(sync_nodes, crt_row.id, crt_row.fullchain_pem, plain_k, self.agent_auth_token)
-          }
-        }
-      }
-      cert_id = crt_row.id
-    }
     proxy_vis = doc.str("visibility") ?? "public"
     proxy_port = doc.int("listen_port") ?? 80
 
@@ -2065,6 +2028,48 @@ pub class ControlApi {
       }
     }
 
+    // Inline TLS certificate creation runs ONLY after all validation & authorization checks pass,
+    // and rolls back cleanly if proxy persistence or agent fanout fails.
+    inline_cert_id = ""
+    inline_cert_nodes: Array(NodeRow) = []
+    if cert_id.size == 0 && proxy_kind == "http" && tls_mode.size > 0 && tls_mode != "none" && domains_list.size > 0 {
+      if tls_mode != "self_signed" && tls_mode != "letsencrypt" && tls_mode != "custom_origin" {
+        return err_resp(400, "tls_mode must be 'letsencrypt', 'self_signed', or 'custom_origin'")
+      }
+      c_name = "${(doc.str("name") ?? "app").strip()}-tls"
+      bundle = if tls_mode == "custom_origin" {
+        cpem = doc.str("cert_pem") ?? ""
+        kpem = doc.str("key_pem") ?? ""
+        switch import_origin_certificate(self.enc_key32, cpem, kpem, project_id) {
+          case b: CertBundle { b }
+          case err: ControlError { return err_resp(400, err.message()) }
+        }
+      } else {
+        switch generate_self_signed(self.enc_key32, domains_list[0], 365, project_id) {
+          case b: CertBundle { b }
+          case err: ControlError { return err_resp(400, err.message()) }
+        }
+      }
+      db_mode = if tls_mode == "letsencrypt" { "acme_http01" } else if tls_mode == "custom_origin" { "cloudflare_origin" } else { "self_signed" }
+      exp_ms = time.now().unix_ms() + (365 * 86400 * 1000)
+      crt_row = switch cdb.create_certificate(project_id, c_name, db_mode, domains_canon, bundle.fullchain_pem, bundle.privkey_enc, exp_ms) {
+        case r: CertificateRow { r }
+        case err: ControlError { return err_resp(500, err.message()) }
+      }
+      inline_cert_id = crt_row.id
+      if all_n = cdb.list_active_nodes() {
+        for n in all_n {
+          if n.agent_url.size > 0 { inline_cert_nodes.push(n) }
+        }
+        if inline_cert_nodes.size > 0 {
+          if plain_k = decrypt_secret(self.enc_key32, crt_row.privkey_enc, project_id) {
+            _ = self.agent.fanout_sync_certificate(inline_cert_nodes, crt_row.id, crt_row.fullchain_pem, plain_k, self.agent_auth_token)
+          }
+        }
+      }
+      cert_id = crt_row.id
+    }
+
     // Enforce cluster-wide uniqueness, cert existence, and tenant ownership atomically
     // inside create_proxy (BEGIN IMMEDIATE).
     row = switch cdb.create_proxy(
@@ -2080,6 +2085,12 @@ pub class ControlApi {
     ) {
       case r: ProxyRow { r }
       case err: ControlError {
+        if inline_cert_id.size > 0 {
+          if inline_cert_nodes.size > 0 {
+            _ = self.agent.fanout_remove_certificate(inline_cert_nodes, inline_cert_id, self.agent_auth_token)
+          }
+          _ = cdb.delete_certificate(inline_cert_id)
+        }
         msg = err.message()
         if msg.starts_with("conflict: ") {
           return err_resp(409, msg.slice(10, msg.size))
@@ -2099,6 +2110,12 @@ pub class ControlApi {
       case xs: Array(NodeRow) { xs }
       case err: ControlError {
         _ = cdb.delete_proxy(row.id)
+        if inline_cert_id.size > 0 {
+          if inline_cert_nodes.size > 0 {
+            _ = self.agent.fanout_remove_certificate(inline_cert_nodes, inline_cert_id, self.agent_auth_token)
+          }
+          _ = cdb.delete_certificate(inline_cert_id)
+        }
         return err_resp(500, err.message())
       }
     }
@@ -2130,6 +2147,12 @@ pub class ControlApi {
       switch self.agent.fanout_reconcile_proxy(active, pb.end().to_s(), self.agent_auth_token) {
         case err: ControlError {
           _ = cdb.delete_proxy(row.id)
+          if inline_cert_id.size > 0 {
+            if inline_cert_nodes.size > 0 {
+              _ = self.agent.fanout_remove_certificate(inline_cert_nodes, inline_cert_id, self.agent_auth_token)
+            }
+            _ = cdb.delete_certificate(inline_cert_id)
+          }
           return err_resp(502, err.message())
         }
         else { }
@@ -4412,7 +4435,8 @@ pub class ControlApi {
       if prov_err.size == 0 {
         for i in 0..created_cids.size {
           if ct_row = cdb.get_container(created_cids[i]) {
-            tune_sh = render_service_tuning_script(plan.recipe_id, ct_row.vcpus, ct_row.ram_mb, ct_row.disk_gb, "ssd")
+            ct_tier = switch cdb.get_container_storage_tier(ct_row.id) { case s: String { s } case ControlError { "ssd" } }
+            tune_sh = render_service_tuning_script(plan.recipe_id, ct_row.vcpus, ct_row.ram_mb, ct_row.disk_gb, ct_tier)
             if tune_sh != "true" {
               _ = self.agent.exec_container(created_nodes[i], created_names[i], "/bin/sh", ["-c", tune_sh], self.agent_auth_token)
             }
@@ -4693,7 +4717,8 @@ pub class ControlApi {
           case c: ContainerRow { c }
           else { continue }
         }
-        tune_sh = render_service_tuning_script(svc.recipe, ct.vcpus, ram_mb, disk_gb, "ssd")
+        ct_tier = switch cdb.get_container_storage_tier(ct.id) { case s: String { s } case ControlError { "ssd" } }
+        tune_sh = render_service_tuning_script(svc.recipe, ct.vcpus, ram_mb, disk_gb, ct_tier)
         if tune_sh != "true" {
           if nd = cdb.get_node(ct.node_id) {
             if nd.agent_url.size > 0 {
@@ -4760,34 +4785,90 @@ pub class ControlApi {
       _ = cdb.update_operation_step(jid, 0, "done", "validated ${svc.recipe} quorum for ${target} member(s)")
       _ = cdb.update_operation_step(jid, 1, "running", "scaling ${cids.size} -> ${target}")
     }
-    // Scale-in: drain and destroy trailing members cleanly.
+    prev_conn_summary = ""
+    prev_port = 0
+    if cdoc = json.Json.parse(svc.config_json) {
+      prev_conn_summary = cdoc.str("connection_summary") ?? ""
+      if eps = cdoc.arr("endpoints") {
+        for ep in eps {
+          if p = ep.int("port") {
+            if prev_port == 0 { prev_port = p }
+          }
+        }
+      }
+    }
+    build_scaled_cfg = (member_cids: Array(String)): String {
+      nb = json.Json.object()
+      if prev_conn_summary.size > 0 { nb.set("connection_summary", prev_conn_summary) }
+      _ = nb.key("container_ids").arr()
+      for k in member_cids { _ = nb.add(k) }
+      _ = nb.end()
+      if prev_port > 0 {
+        _ = nb.key("endpoints").arr()
+        for k in member_cids {
+          if mct = cdb.get_container(k) {
+            if mct.primary_ip.size > 0 {
+              _ = nb.obj()
+              nb.set("ip", mct.primary_ip)
+              nb.set("port", prev_port)
+              _ = nb.end()
+            }
+          }
+        }
+        _ = nb.end()
+      }
+      nb.end().to_s()
+    }
+    // Scale-in: drain and destroy trailing members cleanly (only freeing DB row on confirmed destroy/404).
     if target < cids.size {
       kept: Array(String) = []
       removed_ips: Array(String) = []
-      rem_cid_cluster = "cls_hil1"
+      rem_cid_cluster = ""
+      scale_in_err = ""
       for i in 0..cids.size {
         if i < target {
           kept.push(cids[i])
         } else {
           if ct = cdb.get_container(cids[i]) {
+            can_del = true
             if nd = cdb.get_node(ct.node_id) {
+              if rem_cid_cluster.size == 0 {
+                nattrs = switch cdb.get_node_cluster_and_cordon(nd.id) { case xs: Array(String) { xs } case ControlError { ["cls_hil1"] } }
+                rem_cid_cluster = if nattrs.size > 0 && nattrs[0].size > 0 { nattrs[0] } else { "cls_hil1" }
+              }
               if nd.agent_url.size > 0 {
-                _ = self.agent.destroy_container(nd, ct.name, self.agent_auth_token)
+                switch self.agent.destroy_container(nd, ct.name, self.agent_auth_token) {
+                  case err: ControlError {
+                    if !err.message().contains("HTTP 404") {
+                      can_del = false
+                      scale_in_err = err.message()
+                    }
+                  }
+                  else { }
+                }
               }
             }
-            if ct.primary_ip.size > 0 { removed_ips.push(ct.primary_ip) }
-            _ = cdb.delete_container(ct.id)
+            if can_del {
+              if ct.primary_ip.size > 0 { removed_ips.push(ct.primary_ip) }
+              _ = cdb.delete_container(ct.id)
+            } else {
+              _ = cdb.update_container_state(ct.id, "ERROR")
+              kept.push(ct.id)
+            }
           }
         }
       }
       if removed_ips.size > 0 {
-        self.sync_cluster_isolation_policies(cdb, rem_cid_cluster, removed_ips)
+        self.sync_cluster_isolation_policies(cdb, if rem_cid_cluster.size > 0 { rem_cid_cluster } else { "cls_hil1" }, removed_ips)
       }
-      nb = json.Json.object()
-      _ = nb.key("container_ids").arr()
-      for k in kept { _ = nb.add(k) }
-      _ = nb.end()
-      _ = cdb.update_service_status_and_config(svc.id, "RUNNING", nb.end().to_s())
+      _ = cdb.update_service_status_and_config(svc.id, if scale_in_err.size > 0 { "ERROR" } else { "RUNNING" }, build_scaled_cfg(kept))
+      if scale_in_err.size > 0 {
+        if jid.size > 0 {
+          _ = cdb.update_operation_step(jid, 1, "failed", scale_in_err)
+          _ = cdb.finish_operation_job(jid, "failed", scale_in_err)
+        }
+        return err_resp(502, "scale-in destroy failed: ${scale_in_err}")
+      }
       if jid.size > 0 {
         _ = cdb.update_operation_step(jid, 1, "done", "drained ${cids.size - target} member(s)")
         _ = cdb.update_operation_step(jid, 2, "done", "isolation & conntrack flushed")
@@ -4800,33 +4881,44 @@ pub class ControlApi {
       out.set("instances", target)
       return ok_json(out.end().to_s())
     }
-    // Scale-out: clone hardware profile from member 0 and place new members on active nodes.
+    // Scale-out: clone hardware profile from member 0 and place new members on uncordoned active nodes.
     proto = switch cdb.get_container(cids[0]) {
       case c: ContainerRow { c }
       else { return err_resp(500, "primary member container not found") }
     }
-    nodes = switch cdb.list_active_nodes() {
+    proto_tier = switch cdb.get_container_storage_tier(proto.id) { case s: String { s } case ControlError { "ssd" } }
+    all_nodes = switch cdb.list_active_nodes() {
       case xs: Array(NodeRow) { xs }
       case ControlError { return err_resp(500, "failed to list cluster nodes") }
     }
+    nodes: Array(NodeRow) = []
+    for cand in all_nodes {
+      ca = switch cdb.get_node_cluster_and_cordon(cand.id) { case xs: Array(String) { xs } case ControlError { ["cls_hil1", "0"] } }
+      if ca.size > 1 && ca[1] == "1" { continue }
+      nodes.push(cand)
+    }
     if nodes.size == 0 {
-      return err_resp(400, "no active cluster nodes available")
+      return err_resp(400, "no schedulable (uncordoned) active cluster nodes available")
     }
     new_cids: Array(String) = []
     for x in cids { new_cids.push(x) }
+    added_cids: Array(String) = []
+    added_nodes: Array(NodeRow) = []
+    added_names: Array(String) = []
     delta = target - cids.size
+    scale_out_err = ""
     for idx in 0..delta {
       member_num = cids.size + idx + 1
       nd = nodes[member_num % nodes.size]
       cname = "${svc.name}-${member_num}"
       ncid = switch cdb.record_container(
         svc.project_id, nd.id, cname, proto.template, proto.distro_release,
-        proto.vcpus, 1000, false, proto.ram_mb, proto.disk_gb, "", "CREATING", "ssd", ""
+        proto.vcpus, proto.millicores, proto.shared_cpu, proto.ram_mb, proto.disk_gb, "", "CREATING", proto_tier, ""
       ) {
         case id: String { id }
         case err: ControlError {
-          if jid.size > 0 { _ = cdb.finish_operation_job(jid, "failed", err.message()) }
-          return err_resp(400, err.message())
+          scale_out_err = err.message()
+          break
         }
       }
       eff_ip = if nct = cdb.get_container(ncid) { nct.primary_ip } else { "" }
@@ -4836,6 +4928,8 @@ pub class ControlApi {
         cb.set("template", proto.template)
         cb.set("distro_release", proto.distro_release)
         cb.set("vcpus", proto.vcpus)
+        cb.set("millicores", proto.millicores)
+        cb.set("shared_cpu", proto.shared_cpu)
         cb.set("ram_mb", proto.ram_mb)
         cb.set("disk_gb", proto.disk_gb)
         cb.set("autostart", true)
@@ -4850,22 +4944,36 @@ pub class ControlApi {
         switch self.agent.create_container(nd, cb.end().to_s(), self.agent_auth_token) {
           case err: ControlError {
             _ = cdb.delete_container(ncid)
-            if jid.size > 0 { _ = cdb.finish_operation_job(jid, "failed", err.message()) }
-            return err_resp(502, err.message())
+            scale_out_err = err.message()
+            break
           }
           case String { _ = cdb.update_container_state(ncid, "RUNNING") }
         }
       } else {
         _ = cdb.update_container_state(ncid, "RUNNING")
       }
+      added_cids.push(ncid)
+      added_nodes.push(nd)
+      added_names.push(cname)
       new_cids.push(ncid)
     }
-    self.sync_cluster_isolation_policies(cdb, "cls_hil1")
-    nb = json.Json.object()
-    _ = nb.key("container_ids").arr()
-    for k in new_cids { _ = nb.add(k) }
-    _ = nb.end()
-    _ = cdb.update_service_status_and_config(svc.id, "RUNNING", nb.end().to_s())
+    if scale_out_err.size > 0 {
+      for i in 0..added_cids.size {
+        if added_nodes[i].agent_url.size > 0 {
+          _ = self.agent.destroy_container(added_nodes[i], added_names[i], self.agent_auth_token)
+        }
+        _ = cdb.delete_container(added_cids[i])
+      }
+      if jid.size > 0 {
+        _ = cdb.update_operation_step(jid, 1, "failed", scale_out_err)
+        _ = cdb.finish_operation_job(jid, "failed", scale_out_err)
+      }
+      return err_resp(502, "scale-out failed and rolled back: ${scale_out_err}")
+    }
+    so_attrs = switch cdb.get_node_cluster_and_cordon(nodes[0].id) { case xs: Array(String) { xs } case ControlError { ["cls_hil1"] } }
+    so_cid = if so_attrs.size > 0 && so_attrs[0].size > 0 { so_attrs[0] } else { "cls_hil1" }
+    self.sync_cluster_isolation_policies(cdb, so_cid)
+    _ = cdb.update_service_status_and_config(svc.id, "RUNNING", build_scaled_cfg(new_cids))
     if jid.size > 0 {
       _ = cdb.update_operation_step(jid, 1, "done", "added ${delta} member(s)")
       _ = cdb.update_operation_step(jid, 2, "done", "per-project isolation synced")
@@ -4906,14 +5014,23 @@ pub class ControlApi {
     ram_mb = doc.int("ram_mb") ?? 1024
     disk_gb = doc.int("disk_gb") ?? 20
     vcpus = doc.int("vcpus") ?? 1
-    if !is_valid_agent_segment(app_name) {
-      return err_resp(400, "invalid application name '${app_name}'")
+    if !is_valid_agent_segment(app_name) || is_reserved_identifier(app_name) {
+      return err_resp(400, "invalid or reserved application name '${app_name}'")
     }
     if repo_url.size == 0 || (!repo_url.starts_with("https://") && !repo_url.starts_with("git@")) {
       return err_resp(400, "repo_url must start with https:// or git@")
     }
     if instances < 1 || instances > 10 {
       return err_resp(400, "instances must be between 1 and 10")
+    }
+    if vcpus < 1 || vcpus > 256 || ram_mb < 256 || ram_mb > 1048576 || disk_gb < 1 || disk_gb > 65536 {
+      return err_resp(400, "invalid compute resources (vcpus 1..256, ram_mb 256..1048576, disk_gb 1..65536)")
+    }
+    if app_port < 1 || app_port > 65535 {
+      return err_resp(400, "app_port must be in 1..65535")
+    }
+    if domain.size > 0 && !is_valid_cert_domain(domain) {
+      return err_resp(400, "invalid domain '${domain}'")
     }
     jid = switch cdb.create_operation_job(
       project_id, sess.user_id, "app.deploy_git",
@@ -4925,26 +5042,35 @@ pub class ControlApi {
     }
     if jid.size > 0 { _ = cdb.update_operation_step(jid, 0, "done", "webhook secret issued") }
     webhook_secret = random_token_hex(24)
-    nodes = switch cdb.list_active_nodes() {
+    all_nodes = switch cdb.list_active_nodes() {
       case xs: Array(NodeRow) { xs }
       case ControlError { return err_resp(500, "failed to list nodes") }
     }
+    nodes: Array(NodeRow) = []
+    for cand in all_nodes {
+      ca = switch cdb.get_node_cluster_and_cordon(cand.id) { case xs: Array(String) { xs } case ControlError { ["cls_hil1", "0"] } }
+      if ca.size > 1 && ca[1] == "1" { continue }
+      nodes.push(cand)
+    }
     if nodes.size == 0 {
-      if jid.size > 0 { _ = cdb.finish_operation_job(jid, "failed", "no active nodes") }
-      return err_resp(400, "no active cluster nodes available")
+      if jid.size > 0 { _ = cdb.finish_operation_job(jid, "failed", "no schedulable active nodes") }
+      return err_resp(400, "no schedulable (uncordoned) active cluster nodes available")
     }
     if jid.size > 0 { _ = cdb.update_operation_step(jid, 1, "running", "creating ${instances} Cloud Server(s)") }
     cids: Array(String) = []
+    c_nodes: Array(NodeRow) = []
+    c_names: Array(String) = []
+    deploy_err = ""
     for i in 0..instances {
       nd = nodes[i % nodes.size]
       cname = if instances == 1 { app_name } else { "${app_name}-${i + 1}" }
       cid = switch cdb.record_container(
-        project_id, nd.id, cname, "debian", "trixie", vcpus, 1000, false, ram_mb, disk_gb, "", "CREATING", "ssd", ""
+        project_id, nd.id, cname, "debian", "trixie", vcpus, vcpus * 1000, false, ram_mb, disk_gb, "", "CREATING", "ssd", ""
       ) {
         case id: String { id }
         case err: ControlError {
-          if jid.size > 0 { _ = cdb.finish_operation_job(jid, "failed", err.message()) }
-          return err_resp(400, err.message())
+          deploy_err = err.message()
+          break
         }
       }
       eff_ip = if nct = cdb.get_container(cid) { nct.primary_ip } else { "" }
@@ -4954,6 +5080,8 @@ pub class ControlApi {
         cb.set("template", "debian")
         cb.set("distro_release", "trixie")
         cb.set("vcpus", vcpus)
+        cb.set("millicores", vcpus * 1000)
+        cb.set("shared_cpu", false)
         cb.set("ram_mb", ram_mb)
         cb.set("disk_gb", disk_gb)
         cb.set("autostart", true)
@@ -4968,8 +5096,8 @@ pub class ControlApi {
         switch self.agent.create_container(nd, cb.end().to_s(), self.agent_auth_token) {
           case err: ControlError {
             _ = cdb.delete_container(cid)
-            if jid.size > 0 { _ = cdb.finish_operation_job(jid, "failed", err.message()) }
-            return err_resp(502, err.message())
+            deploy_err = err.message()
+            break
           }
           case String { _ = cdb.update_container_state(cid, "RUNNING") }
         }
@@ -4977,21 +5105,39 @@ pub class ControlApi {
         _ = cdb.update_container_state(cid, "RUNNING")
       }
       cids.push(cid)
+      c_nodes.push(nd)
+      c_names.push(cname)
     }
-    self.sync_cluster_isolation_policies(cdb, "cls_hil1")
+    if deploy_err.size > 0 {
+      for i in 0..cids.size {
+        if c_nodes[i].agent_url.size > 0 {
+          _ = self.agent.destroy_container(c_nodes[i], c_names[i], self.agent_auth_token)
+        }
+        _ = cdb.delete_container(cids[i])
+      }
+      if jid.size > 0 {
+        _ = cdb.update_operation_step(jid, 1, "failed", deploy_err)
+        _ = cdb.finish_operation_job(jid, "failed", deploy_err)
+      }
+      return err_resp(502, "deploy failed and rolled back: ${deploy_err}")
+    }
+    dg_attrs = switch cdb.get_node_cluster_and_cordon(nodes[0].id) { case xs: Array(String) { xs } case ControlError { ["cls_hil1"] } }
+    dg_cid = if dg_attrs.size > 0 && dg_attrs[0].size > 0 { dg_attrs[0] } else { "cls_hil1" }
+    self.sync_cluster_isolation_policies(cdb, dg_cid)
     if jid.size > 0 {
       _ = cdb.update_operation_step(jid, 1, "done", "provisioned ${cids.size} server(s)")
       _ = cdb.update_operation_step(jid, 2, "running", "wiring ingress")
     }
     proxy_id = ""
     if domain.size > 0 {
+      dom_arr = json.Json.array().value(domain).end().to_s()
       pb = json.Json.object()
       pb.set("project_id", project_id)
       pb.set("name", app_name)
       pb.set("kind", if tls_mode == "none" { "http" } else { "https" })
       pb.set("tls_mode", tls_mode)
       pb.set("visibility", "public")
-      pb.set("domains_json", "[\"${domain}\"]")
+      pb.set("domains_json", dom_arr)
       pb.set("target_port", app_port)
       _ = pb.key("container_ids").arr()
       for c in cids { _ = pb.add(c) }
@@ -5001,6 +5147,13 @@ pub class ControlApi {
         if pd = json.Json.parse(pr.body_text() ?? "") {
           proxy_id = pd.str("id") ?? ""
         }
+      } else {
+        perr = pr.body_text() ?? "ingress proxy creation failed (HTTP ${pr.status})"
+        if jid.size > 0 {
+          _ = cdb.update_operation_step(jid, 2, "failed", perr)
+          _ = cdb.finish_operation_job(jid, "failed", perr)
+        }
+        return err_resp(pr.status, perr)
       }
     }
     if jid.size > 0 {

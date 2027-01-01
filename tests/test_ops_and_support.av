@@ -558,6 +558,19 @@ fn test_isolation_sync_monitor_loop_and_fw_cache {
   ], "{\"container_id\":\"${cid}\",\"files_url\":\"https://s3.example.com/wp-files.tar.gz\",\"db_dump_url\":\"https://s3.example.com/wp.sql.gz\"}".bytes), true)
   assert_true(r_mig.status == 200 && (r_mig.body_text() ?? "").contains("job_id"), "POST /api/v1/apps/migrate-backup creates multi-step migration job")
 
+  // Regression tests for audit findings:
+  // 1) Overlapping prefix/suffix path /api/v1/proxies/dns-recommendations returns 404 (no slice trap)
+  assert_true(api.handle(http.Request.build("GET", "/api/v1/proxies/dns-recommendations", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ]), true).status == 404, "GET /api/v1/proxies/dns-recommendations returns 404 without slice crash")
+  // 2) handle_deploy_git_app rejects JSON-injected domain & out-of-range vcpus
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/apps/deploy-git", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"name\":\"bad-dom\",\"repo_url\":\"https://github.com/acme/web.git\",\"domain\":\"a.io\\\",\\\"b.io\"}".bytes), true).status == 400, "POST /api/v1/apps/deploy-git rejects domain injection (400)")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/apps/deploy-git", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"name\":\"bad-cpu\",\"repo_url\":\"https://github.com/acme/web.git\",\"vcpus\":0}".bytes), true).status == 400, "POST /api/v1/apps/deploy-git rejects vcpus=0 (400)")
+
   // Deleting the container pushes /v1/firewall/isolation with targeted flush_ips
   r_d = api.handle(http.Request.build("DELETE", "/api/v1/containers/${cid}", [
     http.Header { name: "Authorization", value: "Bearer ${tok}" }
