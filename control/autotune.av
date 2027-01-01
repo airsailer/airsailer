@@ -1,0 +1,82 @@
+// Hardware-aware database/cache auto-tuning engine and quorum-safe cluster scaling validator.
+// Generates deterministic configuration tuning scripts applied on initial creation and re-run
+// automatically after every vertical hardware resize (`POST /api/v1/services/:id/resize`).
+
+import control.crypto { ControlError }
+
+// Validates target instance counts against each recipe's consensus / quorum prerequisites.
+pub fn validate_service_scale_count(recipe_id: String, target_instances: Int): Void | ControlError {
+  if target_instances < 1 || target_instances > 15 {
+    return ControlError.new_err("target_instances must be between 1 and 15")
+  }
+  r = recipe_id.strip().to_lower()
+  if r == "mariadb" || r == "mongodb" || r == "nats" || r == "garage" {
+    if target_instances == 2 || (target_instances > 1 && (target_instances % 2) == 0) {
+      return ControlError.new_err("recipe '${r}' requires an odd quorum count (1, 3, 5, ...) to prevent split-brain")
+    }
+  }
+  if r == "valkey" || r == "garnet" {
+    if target_instances == 2 {
+      return ControlError.new_err("recipe '${r}' cluster mode requires 1 (standalone) or at least 3 members")
+    }
+  }
+}
+
+// Renders an idempotent shell script that writes hardware-tuned configuration for a managed
+// database/cache container and reloads/restarts the service cleanly.
+pub fn render_service_tuning_script(
+  recipe_id: String,
+  vcpus: Int,
+  ram_mb: Int,
+  disk_gb: Int,
+  storage_tier: String = "ssd"
+): String {
+  r = recipe_id.strip().to_lower()
+  eff_cpu = if vcpus > 0 { vcpus } else { 1 }
+  eff_ram = if ram_mb >= 256 { ram_mb } else { 512 }
+  _ = disk_gb
+  is_ssd = storage_tier.strip().to_lower() != "hdd"
+
+  if r == "mariadb" {
+    bp_mb = (eff_ram * 65) / 100
+    if bp_mb < 128 { bp_mb = 128 }
+    io_cap = if is_ssd { 2000 } else { 200 }
+    io_max = if is_ssd { 4000 } else { 400 }
+    max_conn = if eff_ram >= 8192 { 500 } else if eff_ram >= 2048 { 250 } else { 100 }
+    bp_inst = if bp_mb >= 1024 && eff_cpu >= 2 { if eff_cpu > 8 { 8 } else { eff_cpu } } else { 1 }
+    return "cat <<'EOF' > /etc/mysql/mariadb.conf.d/99-airsailer-autotune.cnf\n[mysqld]\ninnodb_buffer_pool_size = ${bp_mb}M\ninnodb_buffer_pool_instances = ${bp_inst}\ninnodb_io_capacity = ${io_cap}\ninnodb_io_capacity_max = ${io_max}\ninnodb_flush_method = O_DIRECT\nmax_connections = ${max_conn}\nEOF\nsystemctl reload-or-restart mariadb || true"
+  }
+
+  if r == "postgresql" {
+    sb_mb = (eff_ram * 25) / 100
+    if sb_mb < 64 { sb_mb = 64 }
+    ecs_mb = (eff_ram * 70) / 100
+    wm_mb = if eff_ram >= 4096 { 16 } else { 4 }
+    mwm_mb = if eff_ram >= 4096 { 256 } else { 64 }
+    rpc = if is_ssd { "1.1" } else { "4.0" }
+    eio = if is_ssd { 200 } else { 2 }
+    return "PGCONF=$(find /etc/postgresql -name postgresql.conf 2>/dev/null | head -n1)\nif [ -n \"$PGCONF\" ]; then\n  DIR=$(dirname \"$PGCONF\")/conf.d\n  mkdir -p \"$DIR\"\n  cat <<'EOF' > \"$DIR/99-airsailer-autotune.conf\"\nshared_buffers = '${sb_mb}MB'\neffective_cache_size = '${ecs_mb}MB'\nwork_mem = '${wm_mb}MB'\nmaintenance_work_mem = '${mwm_mb}MB'\nrandom_page_cost = ${rpc}\neffective_io_concurrency = ${eio}\nmax_worker_processes = ${eff_cpu}\nEOF\n  systemctl reload-or-restart postgresql || true\nfi"
+  }
+
+  if r == "valkey" {
+    mm_mb = (eff_ram * 75) / 100
+    if mm_mb < 64 { mm_mb = 64 }
+    io_th = if eff_cpu >= 4 { 4 } else if eff_cpu >= 2 { 2 } else { 1 }
+    return "mkdir -p /etc/valkey/conf.d\ncat <<'EOF' > /etc/valkey/conf.d/99-airsailer-autotune.conf\nmaxmemory ${mm_mb}mb\nmaxmemory-policy allkeys-lru\nio-threads ${io_th}\nEOF\nsystemctl restart valkey-server || true"
+  }
+
+  if r == "garnet" {
+    mm_mb = (eff_ram * 75) / 100
+    if mm_mb < 128 { mm_mb = 128 }
+    return "mkdir -p /etc/airsailer\necho \"GARNET_MEMORY=${mm_mb}m\" > /etc/airsailer/garnet-tune.env\nsystemctl restart garnet || true"
+  }
+
+  if r == "mongodb" {
+    wt_mb = ((eff_ram - 512) * 50) / 100
+    if wt_mb < 256 { wt_mb = 256 }
+    wt_gb = (wt_mb.to_f() / 1024.0)
+    return "mkdir -p /etc/airsailer\ncat <<'EOF' > /etc/airsailer/mongodb-tune.yaml\nstorage:\n  wiredTiger:\n    engineConfig:\n      cacheSizeGB: ${wt_gb}\nEOF\nsystemctl restart mongod || true"
+  }
+
+  "true"
+}

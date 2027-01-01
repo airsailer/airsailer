@@ -12,6 +12,8 @@ import control.crypto { ControlError, derive_master_key, random_token_hex }
 import control.db { ContainerTemplateRow, ControlDb, DnsZoneRow, NodeRow, NotificationRow, ProjectRow, ServerMonitorRow, SessionRow, UserRow }
 import control.join_firewall { JoinFirewall, NftExecResult }
 import control.join_service { JoinService }
+import control.autotune { render_service_tuning_script, validate_service_scale_count }
+import control.manifest { AirsailerManifest, parse_airsailer_manifest }
 import control.ops_engine {
   AbusePolicy,
   AbuseState,
@@ -524,6 +526,37 @@ fn test_isolation_sync_monitor_loop_and_fw_cache {
     if tp.distro == "ubuntu" && tp.distro_release == "resolute" && tp.version_prefix == "26.04" { saw_2604 = true }
   }
   assert_true(saw_2604, "upsert_synced_template auto-populates 26.04 version_prefix for Ubuntu resolute")
+
+  // Hardware-aware auto_tune engine + quorum validation
+  maria_ssd = render_service_tuning_script("mariadb", 4, 8192, 100, "ssd")
+  maria_hdd = render_service_tuning_script("mariadb", 4, 8192, 100, "hdd")
+  assert_true(maria_ssd.contains("innodb_io_capacity = 2000") && maria_hdd.contains("innodb_io_capacity = 200"), "mariadb auto_tune adapts IO capacity for SSD vs HDD")
+  pg_ssd = render_service_tuning_script("postgresql", 2, 4096, 50, "ssd")
+  assert_true(pg_ssd.contains("shared_buffers = '1024MB'") && pg_ssd.contains("random_page_cost = 1.1"), "postgresql auto_tune calculates shared_buffers and SSD random_page_cost")
+  quorum_err = switch validate_service_scale_count("mongodb", 2) { case ControlError { true } else { false } }
+  assert_true(quorum_err, "validate_service_scale_count rejects even quorum count 2 for MongoDB")
+  quorum_ok = switch validate_service_scale_count("garage", 3) { case ControlError { false } else { true } }
+  assert_true(quorum_ok, "validate_service_scale_count allows 3-node Garage cluster")
+
+  // Declarative airsailer.toml manifest parser + POST /api/v1/manifest/plan
+  sample_toml = "[project]\nname = \"acme-rails\"\nregion = \"hil1\"\n\n[services.db]\nrecipe = \"postgresql\"\ninstances = 1\nram_mb = 4096\nauto_tune = true\n\n[apps.web]\nruntime = \"rails\"\nrepo_url = \"https://github.com/acme/web.git\"\nbranch = \"main\"\ninstances = 2\ndomains = [\"shop.example.com\"]\ntls = \"letsencrypt\"\n"
+  r_plan = api.handle(http.Request.build("POST", "/api/v1/manifest/plan", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], json.Json.object().set("toml", sample_toml).end().to_s().bytes), true)
+  ptxt = r_plan.body_text() ?? ""
+  assert_true(r_plan.status == 200 && ptxt.contains("\"name\":\"db\"") && ptxt.contains("\"action\":\"create\"") && ptxt.contains("\"runtime\":\"rails\""), "POST /api/v1/manifest/plan parses airsailer.toml and computes diff plan")
+
+  // Git onboarding & backup migration endpoints
+  r_git = api.handle(http.Request.build("POST", "/api/v1/apps/deploy-git", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"name\":\"rails-prod\",\"repo_url\":\"https://github.com/acme/web.git\",\"branch\":\"main\",\"runtime\":\"rails\",\"domain\":\"rails.external.io\",\"tls_mode\":\"self_signed\",\"instances\":1,\"app_port\":3000}".bytes), true)
+  gtxt = r_git.body_text() ?? ""
+  assert_true(r_git.status == 200 && gtxt.contains("webhook_secret") && gtxt.contains("job_id"), "POST /api/v1/apps/deploy-git provisions app, HTTPS ingress, and operation job")
+
+  r_mig = api.handle(http.Request.build("POST", "/api/v1/apps/migrate-backup", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"container_id\":\"${cid}\",\"files_url\":\"https://s3.example.com/wp-files.tar.gz\",\"db_dump_url\":\"https://s3.example.com/wp.sql.gz\"}".bytes), true)
+  assert_true(r_mig.status == 200 && (r_mig.body_text() ?? "").contains("job_id"), "POST /api/v1/apps/migrate-backup creates multi-step migration job")
 
   // Deleting the container pushes /v1/firewall/isolation with targeted flush_ips
   r_d = api.handle(http.Request.build("DELETE", "/api/v1/containers/${cid}", [

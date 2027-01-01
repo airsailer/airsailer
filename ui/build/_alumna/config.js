@@ -339,6 +339,8 @@ export default {
 			"ui/Dialog",
 			"layouts/Dash",
 			"Sidebar",
+			"WizardStepper",
+			"LiveOperationStepper",
 			"views/AppsView"
 		],
 		"/databases": [
@@ -347,6 +349,7 @@ export default {
 			"ui/Dialog",
 			"layouts/Dash",
 			"Sidebar",
+			"LiveOperationStepper",
 			"views/ServicesView"
 		],
 		"/cache": [
@@ -355,6 +358,7 @@ export default {
 			"ui/Dialog",
 			"layouts/Dash",
 			"Sidebar",
+			"LiveOperationStepper",
 			"views/ServicesView"
 		],
 		"/storage": [
@@ -363,6 +367,7 @@ export default {
 			"ui/Dialog",
 			"layouts/Dash",
 			"Sidebar",
+			"LiveOperationStepper",
 			"views/ServicesView"
 		],
 		"/certificates": [

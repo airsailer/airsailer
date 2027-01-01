@@ -1,0 +1,235 @@
+// Declarative single-file `airsailer.toml` parser and diff planner for CI/CD.
+// Combines desired infrastructure topology ([project], [services.*], [apps.*]) with
+// idempotent application configuration in one clean TOML file.
+
+import std.json
+import control.agent_client { is_valid_agent_segment }
+import control.autotune { validate_service_scale_count }
+import control.crypto { ControlError }
+
+pub struct ManifestServiceSpec {
+  pub name: String
+  pub recipe: String
+  pub instances: Int
+  pub ram_mb: Int
+  pub disk_gb: Int
+  pub storage_tier: String
+  pub auto_tune: Bool
+}
+
+pub struct ManifestAppSpec {
+  pub name: String
+  pub runtime: String
+  pub repo_url: String
+  pub branch: String
+  pub instances: Int
+  pub domains: Array(String)
+  pub tls: String
+  pub port: Int
+  pub ram_mb: Int
+  pub disk_gb: Int
+}
+
+pub struct AirsailerManifest {
+  pub project_name: String
+  pub region: String
+  pub services: Array(ManifestServiceSpec)
+  pub apps: Array(ManifestAppSpec)
+}
+
+fn unquote_toml_val(raw: String): String {
+  s = raw.strip()
+  if s.size >= 2 && ((s.starts_with("\"") && s.ends_with("\"")) || (s.starts_with("'") && s.ends_with("'"))) {
+    return s.slice(1, s.size - 1)
+  }
+  s
+}
+
+fn parse_toml_string_array(raw: String): Array(String) {
+  s = raw.strip()
+  if s.starts_with("[") && s.ends_with("]") {
+    s = s.slice(1, s.size - 1)
+  }
+  out: Array(String) = []
+  for part in s.split(",") {
+    v = unquote_toml_val(part).strip()
+    if v.size > 0 { out.push(v) }
+  }
+  out
+}
+
+// Parses and validates an `airsailer.toml` declarative manifest.
+pub fn parse_airsailer_manifest(toml_text: String): AirsailerManifest | ControlError {
+  proj_name = "default"
+  region = "hil1"
+  svc_order: Array(String) = []
+  svc_map: Hash(String, Hash(String, String)) = [:]
+  app_order: Array(String) = []
+  app_map: Hash(String, Hash(String, String)) = [:]
+
+  cur_kind = ""
+  cur_name = ""
+
+  for raw_line in toml_text.split("\n") {
+    line = raw_line.strip()
+    if line.size == 0 || line.starts_with("#") { continue }
+    if line.starts_with("[") && line.ends_with("]") {
+      sec = line.slice(1, line.size - 1).strip()
+      if sec == "project" {
+        cur_kind = "project"
+        cur_name = ""
+      } else if sec.starts_with("services.") {
+        nm = sec.slice(9, sec.size).strip()
+        if !is_valid_agent_segment(nm) {
+          return ControlError.new_err("invalid service name '${nm}' in airsailer.toml")
+        }
+        cur_kind = "service"
+        cur_name = nm
+        if !svc_map.has(nm) {
+          svc_order.push(nm)
+          m: Hash(String, String) = [:]
+          svc_map[nm] = m
+        }
+      } else if sec.starts_with("apps.") {
+        rest = sec.slice(5, sec.size).strip()
+        nm = if idx = rest.index_of(".") { rest.slice(0, idx).strip() } else { rest }
+        if !is_valid_agent_segment(nm) {
+          return ControlError.new_err("invalid app name '${nm}' in airsailer.toml")
+        }
+        cur_kind = "app"
+        cur_name = nm
+        if !app_map.has(nm) {
+          app_order.push(nm)
+          m: Hash(String, String) = [:]
+          app_map[nm] = m
+        }
+      } else {
+        cur_kind = ""
+        cur_name = ""
+      }
+      continue
+    }
+    eq = switch line.index_of("=") {
+      case i: Int { i }
+      case nil { continue }
+    }
+    k = line.slice(0, eq).strip().to_lower()
+    v_raw = line.slice(eq + 1, line.size).strip()
+    // Strip trailing inline comment when not inside quotes
+    if !v_raw.starts_with("\"") && !v_raw.starts_with("'") {
+      if ci = v_raw.index_of("#") {
+        v_raw = v_raw.slice(0, ci).strip()
+      }
+    }
+    if cur_kind == "project" {
+      if k == "name" { proj_name = unquote_toml_val(v_raw) }
+      if k == "region" { region = unquote_toml_val(v_raw) }
+    } else if cur_kind == "service" {
+      if m = svc_map.get(cur_name) { m[k] = v_raw }
+    } else if cur_kind == "app" {
+      if m = app_map.get(cur_name) { m[k] = v_raw }
+    }
+  }
+
+  services: Array(ManifestServiceSpec) = []
+  for sn in svc_order {
+    if m = svc_map.get(sn) {
+      rec = unquote_toml_val(m.get("recipe") ?? "").to_lower()
+      if rec.size == 0 {
+        return ControlError.new_err("service '${sn}' requires a 'recipe' field")
+      }
+      inst = (m.get("instances") ?? "1").to_i() ?? 1
+      validate_service_scale_count(rec, inst)?
+      ram = (m.get("ram_mb") ?? "1024").to_i() ?? 1024
+      disk = (m.get("disk_gb") ?? "20").to_i() ?? 20
+      tier = unquote_toml_val(m.get("storage_tier") ?? "ssd").to_lower()
+      if tier != "ssd" && tier != "hdd" { tier = "ssd" }
+      at_raw = (m.get("auto_tune") ?? "true").strip().to_lower()
+      services.push(ManifestServiceSpec {
+        name: sn,
+        recipe: rec,
+        instances: inst,
+        ram_mb: ram,
+        disk_gb: disk,
+        storage_tier: tier,
+        auto_tune: at_raw != "false"
+      })
+    }
+  }
+
+  apps: Array(ManifestAppSpec) = []
+  for an in app_order {
+    if m = app_map.get(an) {
+      rt = unquote_toml_val(m.get("runtime") ?? m.get("recipe") ?? "custom").to_lower()
+      repo = unquote_toml_val(m.get("repo_url") ?? m.get("repo") ?? "")
+      br = unquote_toml_val(m.get("branch") ?? "main")
+      inst = (m.get("instances") ?? "1").to_i() ?? 1
+      if inst < 1 || inst > 10 {
+        return ControlError.new_err("app '${an}' instances must be 1..10")
+      }
+      doms = parse_toml_string_array(m.get("domains") ?? "[]")
+      tls_m = unquote_toml_val(m.get("tls") ?? "letsencrypt").to_lower()
+      port = (m.get("port") ?? "3000").to_i() ?? 3000
+      ram = (m.get("ram_mb") ?? "1024").to_i() ?? 1024
+      disk = (m.get("disk_gb") ?? "20").to_i() ?? 20
+      apps.push(ManifestAppSpec {
+        name: an,
+        runtime: rt,
+        repo_url: repo,
+        branch: br,
+        instances: inst,
+        domains: doms,
+        tls: tls_m,
+        port: port,
+        ram_mb: ram,
+        disk_gb: disk
+      })
+    }
+  }
+
+  AirsailerManifest {
+    project_name: proj_name,
+    region: region,
+    services: services,
+    apps: apps
+  }
+}
+
+pub fn render_manifest_plan_json(
+  m: AirsailerManifest,
+  existing_services: Hash(String, Int),
+  existing_proxies: Hash(String, Bool)
+): String {
+  b = json.Json.object()
+  b.set("project", m.project_name)
+  b.set("region", m.region)
+  _ = b.key("actions").arr()
+  for s in m.services {
+    _ = b.obj()
+    b.set("kind", "service")
+    b.set("name", s.name)
+    b.set("recipe", s.recipe)
+    b.set("instances", s.instances)
+    b.set("auto_tune", s.auto_tune)
+    if cur = existing_services.get(s.name) {
+      b.set("action", if cur == s.instances { "unchanged" } else { "scale" })
+      b.set("current_instances", cur)
+    } else {
+      b.set("action", "create")
+      b.set("current_instances", 0)
+    }
+    _ = b.end()
+  }
+  for a in m.apps {
+    _ = b.obj()
+    b.set("kind", "app")
+    b.set("name", a.name)
+    b.set("runtime", a.runtime)
+    b.set("instances", a.instances)
+    b.set("tls", a.tls)
+    b.set("action", if existing_proxies.has(a.name) { "update" } else { "create" })
+    _ = b.end()
+  }
+  _ = b.end()
+  b.end().to_s()
+}

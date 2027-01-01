@@ -2,8 +2,32 @@
   import { store, api, notify, openConfirm, loadTab, copyText } from '../store.svelte';
   import { on_menu_toggle, menu_keydown, choose_item } from '../ui/Place.svelte';
   import Dialog from '../ui/Dialog.svelte';
+  import WizardStepper from '../WizardStepper.svelte';
+  import LiveOperationStepper from '../LiveOperationStepper.svelte';
 
   let showCreate = $state(false);
+  // 4-Step Git App Onboarding Wizard
+  let showGitWizard = $state(false);
+  let gitStep = $state(0);
+  let gName = $state('');
+  let gRepo = $state('');
+  let gBranch = $state('main');
+  let gRuntime = $state('rails');
+  let gDomain = $state('');
+  let gTls = $state('letsencrypt');
+  let gInstances = $state(1);
+  let gPort = $state(3000);
+  let gRam = $state(1024);
+  let gDisk = $state(20);
+  let gitJob = $state(null);
+  let gitResult = $state(null);
+
+  // Classical Backup Migration modal
+  let showMigrate = $state(false);
+  let mServerId = $state('');
+  let mFilesUrl = $state('');
+  let mDbUrl = $state('');
+  let migrateJob = $state(null);
   let pName = $state('');
   let pProtocol = $state('https'); // 'https' | 'http' | 'tcp'
   let pTlsMode = $state('letsencrypt'); // 'letsencrypt' | 'self_signed' | 'custom_origin'
@@ -118,6 +142,69 @@
     }
   }
 
+  function openGitWizard() {
+    gitStep = 0;
+    gName = '';
+    gRepo = '';
+    gBranch = 'main';
+    gRuntime = 'rails';
+    gDomain = '';
+    gTls = 'letsencrypt';
+    gInstances = 1;
+    gPort = 3000;
+    gRam = 1024;
+    gDisk = 20;
+    gitJob = null;
+    gitResult = null;
+    showGitWizard = true;
+  }
+
+  async function submitGitDeploy(e) {
+    e.preventDefault();
+    try {
+      const r = await api('POST', '/api/v1/apps/deploy-git', {
+        project_id: store.activeProject,
+        name: gName.trim(),
+        repo_url: gRepo.trim(),
+        branch: gBranch.trim() || 'main',
+        runtime: gRuntime,
+        domain: gDomain.trim(),
+        tls_mode: gTls,
+        instances: Number(gInstances),
+        app_port: Number(gPort),
+        ram_mb: Number(gRam),
+        disk_gb: Number(gDisk)
+      });
+      gitResult = r;
+      gitStep = 3;
+      if (r.job_id) {
+        gitJob = await api('GET', `/api/v1/jobs/${encodeURIComponent(r.job_id)}`).catch(() => null);
+      }
+      notify(`Git application '${gName.trim()}' deployed`);
+      await loadTab('applications', true);
+    } catch (err) {
+      notify(err.message, true);
+    }
+  }
+
+  async function submitBackupMigrate(e) {
+    e.preventDefault();
+    try {
+      const r = await api('POST', '/api/v1/apps/migrate-backup', {
+        project_id: store.activeProject,
+        container_id: mServerId,
+        files_url: mFilesUrl.trim(),
+        db_dump_url: mDbUrl.trim()
+      });
+      if (r.job_id) {
+        migrateJob = await api('GET', `/api/v1/jobs/${encodeURIComponent(r.job_id)}`).catch(() => null);
+      }
+      notify('Backup migration pipeline completed');
+    } catch (err) {
+      notify(err.message, true);
+    }
+  }
+
   function deleteProxy(p) {
     openConfirm(
       `Delete application '${p.name}'?`,
@@ -141,7 +228,9 @@
     <h1 class="as-page-title">Applications</h1>
     <p class="as-page-desc">Transparent HTTP, HTTPS (Let's Encrypt / Self-Signed), and TCP ingress wired directly to your Cloud Servers.</p>
   </div>
-  <div>
+  <div class="cluster" style="--cluster-gap: 0.5rem">
+    <button class="button button-outline button-sm" type="button" onclick={() => { migrateJob = null; mServerId = projectServers[0]?.id || ''; mFilesUrl = ''; mDbUrl = ''; showMigrate = true; }}>Migrate Backup</button>
+    <button class="button button-outline button-sm" type="button" onclick={openGitWizard}>Deploy Git App</button>
     <button class="button button-sm" type="button" onclick={openCreate}>+ New Application</button>
   </div>
 </header>
@@ -203,6 +292,112 @@
     </div>
   </div>
 </div>
+
+<Dialog open={showGitWizard} title="Deploy Git Application" onclose={() => { showGitWizard = false; }}>
+  <WizardStepper
+    steps={['Repository', 'Compute', 'Ingress & TLS', 'Deploy']}
+    active={gitStep}
+    onselect={(idx) => { if (idx < 3) gitStep = idx; }}
+  />
+  <form onsubmit={submitGitDeploy}>
+    <div class="field-group">
+      {#if gitStep === 0}
+        <div class="field"><label class="label" for="gw_n">Application Name</label><input class="input" id="gw_n" bind:value={gName} placeholder="my-rails-app" required /></div>
+        <div class="field"><label class="label" for="gw_r">GitHub / GitLab Repository URL</label><input class="input as-mono" id="gw_r" bind:value={gRepo} placeholder="https://github.com/org/repo.git" required /></div>
+        <div class="section" style="--gap: 0.75rem">
+          <div class="col col-1-2"><div class="field"><label class="label" for="gw_b">Branch</label><input class="input as-mono" id="gw_b" bind:value={gBranch} /></div></div>
+          <div class="col col-1-2">
+            <div class="field">
+              <label class="label" for="gw_rt">Runtime Preset</label>
+              <select class="select" id="gw_rt" bind:value={gRuntime}>
+                <option value="rails">Ruby on Rails</option>
+                <option value="laravel">Laravel (PHP)</option>
+                <option value="node">Node.js</option>
+                <option value="avant">Avant</option>
+                <option value="go">Go</option>
+                <option value="custom">Custom</option>
+              </select>
+            </div>
+          </div>
+        </div>
+        <div class="dialog-footer">
+          <button class="button button-outline" type="button" onclick={() => { showGitWizard = false; }}>Cancel</button>
+          <button class="button" type="button" onclick={() => { if (gName.trim() && gRepo.trim()) gitStep = 1; else notify('Enter application name and Git URL', true); }}>Next →</button>
+        </div>
+      {:else if gitStep === 1}
+        <div class="section" style="--gap: 0.75rem">
+          <div class="col col-1-3"><div class="field"><label class="label" for="gw_i">Instances</label><input class="input" id="gw_i" type="number" min="1" max="10" bind:value={gInstances} /></div></div>
+          <div class="col col-1-3"><div class="field"><label class="label" for="gw_m">RAM (MB)</label><input class="input" id="gw_m" type="number" min="512" step="512" bind:value={gRam} /></div></div>
+          <div class="col col-1-3"><div class="field"><label class="label" for="gw_d">Disk (GB)</label><input class="input" id="gw_d" type="number" min="10" step="10" bind:value={gDisk} /></div></div>
+        </div>
+        <div class="dialog-footer">
+          <button class="button button-outline" type="button" onclick={() => { gitStep = 0; }}>← Back</button>
+          <button class="button" type="button" onclick={() => { gitStep = 2; }}>Next →</button>
+        </div>
+      {:else if gitStep === 2}
+        <div class="section" style="--gap: 0.75rem">
+          <div class="col col-2-3"><div class="field"><label class="label" for="gw_dom">Public Domain</label><input class="input as-mono" id="gw_dom" bind:value={gDomain} placeholder="app.example.com" /></div></div>
+          <div class="col col-1-3"><div class="field"><label class="label" for="gw_p">App Port</label><input class="input" id="gw_p" type="number" min="1" max="65535" bind:value={gPort} /></div></div>
+        </div>
+        <div class="field">
+          <label class="label" for="gw_tls">TLS Mode</label>
+          <select class="select" id="gw_tls" bind:value={gTls}>
+            <option value="letsencrypt">Let's Encrypt (Automatic)</option>
+            <option value="self_signed">Self-Signed</option>
+            <option value="none">HTTP Only</option>
+          </select>
+        </div>
+        <div class="dialog-footer">
+          <button class="button button-outline" type="button" onclick={() => { gitStep = 1; }}>← Back</button>
+          <button class="button" type="submit">Deploy Application</button>
+        </div>
+      {:else}
+        {#if gitJob}
+          <LiveOperationStepper title={gitJob.title} status={gitJob.status} steps={gitJob.steps || []} />
+        {/if}
+        {#if gitResult?.webhook_secret}
+          <div class="field" style="margin-top: 0.75rem">
+            <div class="label">Git Webhook Secret</div>
+            <div class="cluster" style="--cluster-gap: 0.5rem">
+              <code class="as-mono" style="font-size: var(--text-xs)">{gitResult.webhook_secret}</code>
+              <button class="button button-outline button-sm" type="button" onclick={() => copyText(gitResult.webhook_secret, 'Webhook secret')}>Copy</button>
+            </div>
+          </div>
+        {/if}
+        <div class="dialog-footer">
+          {#if gitResult?.proxy_id}
+            <button class="button button-outline" type="button" onclick={() => { showGitWizard = false; openDnsRecommendations(gitResult.proxy_id); }}>View DNS Records</button>
+          {/if}
+          <button class="button" type="button" onclick={() => { showGitWizard = false; }}>Done</button>
+        </div>
+      {/if}
+    </div>
+  </form>
+</Dialog>
+
+<Dialog open={showMigrate} title="Migrate Classical App from Backup" description="Stream files (.tar.gz/.zip) and SQL database dump from temporary staging or S3." onclose={() => { showMigrate = false; }}>
+  <form onsubmit={submitBackupMigrate}>
+    <div class="field-group">
+      <div class="field">
+        <label class="label" for="mg_srv">Target Cloud Server</label>
+        <select class="select" id="mg_srv" bind:value={mServerId} required>
+          {#each projectServers as srv (srv.id)}
+            <option value={srv.id}>{srv.name} ({srv.primary_ip})</option>
+          {/each}
+        </select>
+      </div>
+      <div class="field"><label class="label" for="mg_f">Files Backup URL (S3 / HTTPS .tar.gz or .zip)</label><input class="input as-mono" id="mg_f" bind:value={mFilesUrl} placeholder="https://s3.example.com/staging/files.tar.gz" required /></div>
+      <div class="field"><label class="label" for="mg_db">Database Dump URL (optional .sql / .sql.gz)</label><input class="input as-mono" id="mg_db" bind:value={mDbUrl} placeholder="https://s3.example.com/staging/db.sql.gz" /></div>
+      {#if migrateJob}
+        <LiveOperationStepper title={migrateJob.title} status={migrateJob.status} steps={migrateJob.steps || []} />
+      {/if}
+      <div class="dialog-footer">
+        <button class="button button-outline" type="button" onclick={() => { showMigrate = false; }}>Close</button>
+        <button class="button" type="submit">Start Migration</button>
+      </div>
+    </div>
+  </form>
+</Dialog>
 
 <Dialog open={showCreate} title="Create Application" onclose={() => { showCreate = false; }}>
   <form onsubmit={createProxy}>

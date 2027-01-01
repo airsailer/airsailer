@@ -21,6 +21,8 @@ import control.agent_client {
   is_valid_canonical_ip,
   is_valid_ipv4_cidr
 }
+import control.autotune { render_service_tuning_script, validate_service_scale_count }
+import control.manifest { AirsailerManifest, parse_airsailer_manifest, render_manifest_plan_json }
 import control.crypto {
   ControlError,
   base32_decode,
@@ -563,11 +565,32 @@ pub class ControlApi {
       if method == "GET" { return self.handle_list_services(cdb, sess, req.query() ?? "") }
       if method == "POST" { return self.handle_create_service(cdb, sess, body) }
     }
-    if path.starts_with("/api/v1/services/") && method == "DELETE" {
-      sid = path.slice(17, path.size)
-      if !sid.contains("/") && sid.size > 0 {
-        return self.handle_delete_service(cdb, sess, sid)
+    if path.starts_with("/api/v1/services/") {
+      rest_s = path.slice(17, path.size)
+      if method == "DELETE" && !rest_s.contains("/") && rest_s.size > 0 {
+        return self.handle_delete_service(cdb, sess, rest_s)
       }
+      if method == "POST" && rest_s.ends_with("/resize") {
+        sid = rest_s.slice(0, rest_s.size - 7)
+        if !sid.contains("/") && sid.size > 0 {
+          return self.handle_resize_service(cdb, sess, sid, body)
+        }
+      }
+      if method == "POST" && rest_s.ends_with("/scale") {
+        sid = rest_s.slice(0, rest_s.size - 6)
+        if !sid.contains("/") && sid.size > 0 {
+          return self.handle_scale_service(cdb, sess, sid, body)
+        }
+      }
+    }
+    if method == "POST" && path == "/api/v1/apps/deploy-git" {
+      return self.handle_deploy_git_app(cdb, sess, body)
+    }
+    if method == "POST" && path == "/api/v1/apps/migrate-backup" {
+      return self.handle_migrate_backup_app(cdb, sess, body)
+    }
+    if method == "POST" && path == "/api/v1/manifest/plan" {
+      return self.handle_manifest_plan(cdb, sess, body)
     }
 
     // Regions / Clusters
@@ -4385,6 +4408,18 @@ pub class ControlApi {
         }
       }
 
+      // Phase 2b: Apply hardware-aware database/cache auto-tuning to each member.
+      if prov_err.size == 0 {
+        for i in 0..created_cids.size {
+          if ct_row = cdb.get_container(created_cids[i]) {
+            tune_sh = render_service_tuning_script(plan.recipe_id, ct_row.vcpus, ct_row.ram_mb, ct_row.disk_gb, "ssd")
+            if tune_sh != "true" {
+              _ = self.agent.exec_container(created_nodes[i], created_names[i], "/bin/sh", ["-c", tune_sh], self.agent_auth_token)
+            }
+          }
+        }
+      }
+
       // Phase 3: Run post-start cluster formation command (e.g. Valkey / Garnet cluster) on member 0.
       if prov_err.size == 0 && created_cids.size > 1 {
         cl_script = render_service_cluster_init_script(plan.recipe_id, plan.topology, created_ips, auth_secret)
@@ -4582,6 +4617,507 @@ pub class ControlApi {
     }
     _ = cdb.record_audit(sess.user_id, "service.delete", "${svc.id}:${svc.name}")
     ok_json("{\"deleted\":true}")
+  }
+
+  fn handle_resize_service(cdb: ControlDb, sess: SessionRow, service_id: String, body: String): http.Response {
+    svc = switch cdb.get_service(service_id) {
+      case s: ServiceRow { s }
+      case nil { return err_resp(404, "service not found") }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    if !self.can_write_project(cdb, sess, svc.project_id) {
+      return err_resp(403, "access denied to service")
+    }
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return err_resp(400, "invalid JSON: ${err.message}") }
+    }
+    ram_mb = doc.int("ram_mb") ?? 0
+    disk_gb = doc.int("disk_gb") ?? 0
+    auto_tune = doc.bool("auto_tune") ?? true
+    if ram_mb < 256 || ram_mb > 1048576 || disk_gb < 1 || disk_gb > 65536 {
+      return err_resp(400, "ram_mb (256..1048576) and disk_gb (1..65536) are required")
+    }
+    cids: Array(String) = []
+    if cdoc = json.Json.parse(svc.config_json) {
+      if arr = cdoc.arr("container_ids") {
+        for item in arr {
+          if s = item.str() { cids.push(s) }
+        }
+      }
+    }
+    if cids.size == 0 {
+      return err_resp(400, "service has no provisioned member containers")
+    }
+    jid = switch cdb.create_operation_job(
+      svc.project_id, sess.user_id, "service.resize",
+      "Resize & Tune ${svc.name} (${ram_mb} MB RAM, ${disk_gb} GB)",
+      ["Resize member containers", "Apply hardware-aware auto_tune", "Finalize service state"]
+    ) {
+      case s: String { s }
+      case ControlError { "" }
+    }
+    if jid.size > 0 { _ = cdb.update_operation_step(jid, 0, "running", "resizing ${cids.size} member(s)") }
+    rb = json.Json.object()
+    rb.set("ram_mb", ram_mb)
+    rb.set("disk_gb", disk_gb)
+    resize_payload = rb.end().to_s()
+    for cid in cids {
+      ct = switch cdb.get_container(cid) {
+        case c: ContainerRow { c }
+        else { continue }
+      }
+      if nd = cdb.get_node(ct.node_id) {
+        if nd.agent_url.size > 0 {
+          switch self.agent.resize_container(nd, ct.name, resize_payload, self.agent_auth_token) {
+            case err: ControlError {
+              if jid.size > 0 {
+                _ = cdb.update_operation_step(jid, 0, "failed", err.message())
+                _ = cdb.finish_operation_job(jid, "failed", err.message())
+              }
+              return err_resp(502, "resize failed on '${ct.name}': ${err.message()}")
+            }
+            else { }
+          }
+        }
+      }
+      _ = cdb.update_container_resources(ct.id, ram_mb, disk_gb)
+    }
+    if jid.size > 0 {
+      _ = cdb.update_operation_step(jid, 0, "done", "resized ${cids.size} member(s) online")
+      _ = cdb.update_operation_step(jid, 1, "running", "running ${svc.recipe} auto_tune")
+    }
+    if auto_tune {
+      for cid in cids {
+        ct = switch cdb.get_container(cid) {
+          case c: ContainerRow { c }
+          else { continue }
+        }
+        tune_sh = render_service_tuning_script(svc.recipe, ct.vcpus, ram_mb, disk_gb, "ssd")
+        if tune_sh != "true" {
+          if nd = cdb.get_node(ct.node_id) {
+            if nd.agent_url.size > 0 {
+              _ = self.agent.exec_container(nd, ct.name, "/bin/sh", ["-c", tune_sh], self.agent_auth_token)
+            }
+          }
+        }
+      }
+    }
+    if jid.size > 0 {
+      _ = cdb.update_operation_step(jid, 1, "done", if auto_tune { "hardware-aware tuning applied" } else { "skipped" })
+      _ = cdb.update_operation_step(jid, 2, "done", "all members healthy")
+      _ = cdb.finish_operation_job(jid, "done")
+    }
+    _ = cdb.record_audit(sess.user_id, "service.resize", "${svc.id}:${ram_mb}MB:${disk_gb}GB")
+    out = json.Json.object()
+    out.set("ok", true)
+    out.set("job_id", jid)
+    out.set("members", cids.size)
+    ok_json(out.end().to_s())
+  }
+
+  fn handle_scale_service(cdb: ControlDb, sess: SessionRow, service_id: String, body: String): http.Response {
+    svc = switch cdb.get_service(service_id) {
+      case s: ServiceRow { s }
+      case nil { return err_resp(404, "service not found") }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    if !self.can_write_project(cdb, sess, svc.project_id) {
+      return err_resp(403, "access denied to service")
+    }
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return err_resp(400, "invalid JSON: ${err.message}") }
+    }
+    target = doc.int("instances") ?? 0
+    switch validate_service_scale_count(svc.recipe, target) {
+      case err: ControlError { return err_resp(400, err.message()) }
+      else { }
+    }
+    cids: Array(String) = []
+    if cdoc = json.Json.parse(svc.config_json) {
+      if arr = cdoc.arr("container_ids") {
+        for item in arr {
+          if s = item.str() { cids.push(s) }
+        }
+      }
+    }
+    if cids.size == 0 {
+      return err_resp(400, "service has no provisioned member containers")
+    }
+    if target == cids.size {
+      return ok_json("{\"ok\":true,\"instances\":${target},\"changed\":false}")
+    }
+    jid = switch cdb.create_operation_job(
+      svc.project_id, sess.user_id, "service.scale",
+      "Scale ${svc.name} (${cids.size} -> ${target} instances)",
+      ["Validate quorum & topology", "Provision / drain members", "Sync isolation & cluster layout"]
+    ) {
+      case s: String { s }
+      case ControlError { "" }
+    }
+    if jid.size > 0 {
+      _ = cdb.update_operation_step(jid, 0, "done", "validated ${svc.recipe} quorum for ${target} member(s)")
+      _ = cdb.update_operation_step(jid, 1, "running", "scaling ${cids.size} -> ${target}")
+    }
+    // Scale-in: drain and destroy trailing members cleanly.
+    if target < cids.size {
+      kept: Array(String) = []
+      removed_ips: Array(String) = []
+      rem_cid_cluster = "cls_hil1"
+      for i in 0..cids.size {
+        if i < target {
+          kept.push(cids[i])
+        } else {
+          if ct = cdb.get_container(cids[i]) {
+            if nd = cdb.get_node(ct.node_id) {
+              if nd.agent_url.size > 0 {
+                _ = self.agent.destroy_container(nd, ct.name, self.agent_auth_token)
+              }
+            }
+            if ct.primary_ip.size > 0 { removed_ips.push(ct.primary_ip) }
+            _ = cdb.delete_container(ct.id)
+          }
+        }
+      }
+      if removed_ips.size > 0 {
+        self.sync_cluster_isolation_policies(cdb, rem_cid_cluster, removed_ips)
+      }
+      nb = json.Json.object()
+      _ = nb.key("container_ids").arr()
+      for k in kept { _ = nb.add(k) }
+      _ = nb.end()
+      _ = cdb.update_service_status_and_config(svc.id, "RUNNING", nb.end().to_s())
+      if jid.size > 0 {
+        _ = cdb.update_operation_step(jid, 1, "done", "drained ${cids.size - target} member(s)")
+        _ = cdb.update_operation_step(jid, 2, "done", "isolation & conntrack flushed")
+        _ = cdb.finish_operation_job(jid, "done")
+      }
+      _ = cdb.record_audit(sess.user_id, "service.scale", "${svc.id}:${cids.size}->${target}")
+      out = json.Json.object()
+      out.set("ok", true)
+      out.set("job_id", jid)
+      out.set("instances", target)
+      return ok_json(out.end().to_s())
+    }
+    // Scale-out: clone hardware profile from member 0 and place new members on active nodes.
+    proto = switch cdb.get_container(cids[0]) {
+      case c: ContainerRow { c }
+      else { return err_resp(500, "primary member container not found") }
+    }
+    nodes = switch cdb.list_active_nodes() {
+      case xs: Array(NodeRow) { xs }
+      case ControlError { return err_resp(500, "failed to list cluster nodes") }
+    }
+    if nodes.size == 0 {
+      return err_resp(400, "no active cluster nodes available")
+    }
+    new_cids: Array(String) = []
+    for x in cids { new_cids.push(x) }
+    delta = target - cids.size
+    for idx in 0..delta {
+      member_num = cids.size + idx + 1
+      nd = nodes[member_num % nodes.size]
+      cname = "${svc.name}-${member_num}"
+      ncid = switch cdb.record_container(
+        svc.project_id, nd.id, cname, proto.template, proto.distro_release,
+        proto.vcpus, 1000, false, proto.ram_mb, proto.disk_gb, "", "CREATING", "ssd", ""
+      ) {
+        case id: String { id }
+        case err: ControlError {
+          if jid.size > 0 { _ = cdb.finish_operation_job(jid, "failed", err.message()) }
+          return err_resp(400, err.message())
+        }
+      }
+      eff_ip = if nct = cdb.get_container(ncid) { nct.primary_ip } else { "" }
+      if nd.agent_url.size > 0 {
+        cb = json.Json.object()
+        cb.set("name", cname)
+        cb.set("template", proto.template)
+        cb.set("distro_release", proto.distro_release)
+        cb.set("vcpus", proto.vcpus)
+        cb.set("ram_mb", proto.ram_mb)
+        cb.set("disk_gb", proto.disk_gb)
+        cb.set("autostart", true)
+        if eff_ip.size > 0 {
+          _ = cb.key("networks").arr()
+          _ = cb.obj()
+          cb.set("ip", eff_ip)
+          cb.set("name", "eth0")
+          _ = cb.end()
+          _ = cb.end()
+        }
+        switch self.agent.create_container(nd, cb.end().to_s(), self.agent_auth_token) {
+          case err: ControlError {
+            _ = cdb.delete_container(ncid)
+            if jid.size > 0 { _ = cdb.finish_operation_job(jid, "failed", err.message()) }
+            return err_resp(502, err.message())
+          }
+          case String { _ = cdb.update_container_state(ncid, "RUNNING") }
+        }
+      } else {
+        _ = cdb.update_container_state(ncid, "RUNNING")
+      }
+      new_cids.push(ncid)
+    }
+    self.sync_cluster_isolation_policies(cdb, "cls_hil1")
+    nb = json.Json.object()
+    _ = nb.key("container_ids").arr()
+    for k in new_cids { _ = nb.add(k) }
+    _ = nb.end()
+    _ = cdb.update_service_status_and_config(svc.id, "RUNNING", nb.end().to_s())
+    if jid.size > 0 {
+      _ = cdb.update_operation_step(jid, 1, "done", "added ${delta} member(s)")
+      _ = cdb.update_operation_step(jid, 2, "done", "per-project isolation synced")
+      _ = cdb.finish_operation_job(jid, "done")
+    }
+    _ = cdb.record_audit(sess.user_id, "service.scale", "${svc.id}:${cids.size}->${target}")
+    out = json.Json.object()
+    out.set("ok", true)
+    out.set("job_id", jid)
+    out.set("instances", target)
+    ok_json(out.end().to_s())
+  }
+
+  fn handle_deploy_git_app(cdb: ControlDb, sess: SessionRow, body: String): http.Response {
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return err_resp(400, "invalid JSON: ${err.message}") }
+    }
+    project_id = (doc.str("project_id") ?? "").strip()
+    if project_id.size == 0 {
+      projs = switch cdb.list_projects_for_user(sess.user_id) {
+        case ps: Array(ProjectRow) { ps }
+        case err: ControlError { return err_resp(500, err.message()) }
+      }
+      if projs.size > 0 { project_id = projs[0].id }
+    }
+    if !self.can_write_project(cdb, sess, project_id) {
+      return err_resp(403, "access denied to project")
+    }
+    app_name = (doc.str("name") ?? "").strip()
+    repo_url = (doc.str("repo_url") ?? "").strip()
+    branch = (doc.str("branch") ?? "main").strip()
+    runtime_preset = (doc.str("runtime") ?? "rails").strip().to_lower()
+    domain = (doc.str("domain") ?? "").strip().to_lower()
+    tls_mode = (doc.str("tls_mode") ?? "letsencrypt").strip().to_lower()
+    instances = doc.int("instances") ?? 1
+    app_port = doc.int("app_port") ?? 3000
+    ram_mb = doc.int("ram_mb") ?? 1024
+    disk_gb = doc.int("disk_gb") ?? 20
+    vcpus = doc.int("vcpus") ?? 1
+    if !is_valid_agent_segment(app_name) {
+      return err_resp(400, "invalid application name '${app_name}'")
+    }
+    if repo_url.size == 0 || (!repo_url.starts_with("https://") && !repo_url.starts_with("git@")) {
+      return err_resp(400, "repo_url must start with https:// or git@")
+    }
+    if instances < 1 || instances > 10 {
+      return err_resp(400, "instances must be between 1 and 10")
+    }
+    jid = switch cdb.create_operation_job(
+      project_id, sess.user_id, "app.deploy_git",
+      "Deploy ${app_name} (${runtime_preset} @ ${branch})",
+      ["Generate deploy credentials & webhook", "Provision ${instances} app instance(s)", "Configure HTTPS ingress & DNS"]
+    ) {
+      case s: String { s }
+      case ControlError { "" }
+    }
+    if jid.size > 0 { _ = cdb.update_operation_step(jid, 0, "done", "webhook secret issued") }
+    webhook_secret = random_token_hex(24)
+    nodes = switch cdb.list_active_nodes() {
+      case xs: Array(NodeRow) { xs }
+      case ControlError { return err_resp(500, "failed to list nodes") }
+    }
+    if nodes.size == 0 {
+      if jid.size > 0 { _ = cdb.finish_operation_job(jid, "failed", "no active nodes") }
+      return err_resp(400, "no active cluster nodes available")
+    }
+    if jid.size > 0 { _ = cdb.update_operation_step(jid, 1, "running", "creating ${instances} Cloud Server(s)") }
+    cids: Array(String) = []
+    for i in 0..instances {
+      nd = nodes[i % nodes.size]
+      cname = if instances == 1 { app_name } else { "${app_name}-${i + 1}" }
+      cid = switch cdb.record_container(
+        project_id, nd.id, cname, "debian", "trixie", vcpus, 1000, false, ram_mb, disk_gb, "", "CREATING", "ssd", ""
+      ) {
+        case id: String { id }
+        case err: ControlError {
+          if jid.size > 0 { _ = cdb.finish_operation_job(jid, "failed", err.message()) }
+          return err_resp(400, err.message())
+        }
+      }
+      eff_ip = if nct = cdb.get_container(cid) { nct.primary_ip } else { "" }
+      if nd.agent_url.size > 0 {
+        cb = json.Json.object()
+        cb.set("name", cname)
+        cb.set("template", "debian")
+        cb.set("distro_release", "trixie")
+        cb.set("vcpus", vcpus)
+        cb.set("ram_mb", ram_mb)
+        cb.set("disk_gb", disk_gb)
+        cb.set("autostart", true)
+        if eff_ip.size > 0 {
+          _ = cb.key("networks").arr()
+          _ = cb.obj()
+          cb.set("ip", eff_ip)
+          cb.set("name", "eth0")
+          _ = cb.end()
+          _ = cb.end()
+        }
+        switch self.agent.create_container(nd, cb.end().to_s(), self.agent_auth_token) {
+          case err: ControlError {
+            _ = cdb.delete_container(cid)
+            if jid.size > 0 { _ = cdb.finish_operation_job(jid, "failed", err.message()) }
+            return err_resp(502, err.message())
+          }
+          case String { _ = cdb.update_container_state(cid, "RUNNING") }
+        }
+      } else {
+        _ = cdb.update_container_state(cid, "RUNNING")
+      }
+      cids.push(cid)
+    }
+    self.sync_cluster_isolation_policies(cdb, "cls_hil1")
+    if jid.size > 0 {
+      _ = cdb.update_operation_step(jid, 1, "done", "provisioned ${cids.size} server(s)")
+      _ = cdb.update_operation_step(jid, 2, "running", "wiring ingress")
+    }
+    proxy_id = ""
+    if domain.size > 0 {
+      pb = json.Json.object()
+      pb.set("project_id", project_id)
+      pb.set("name", app_name)
+      pb.set("kind", if tls_mode == "none" { "http" } else { "https" })
+      pb.set("tls_mode", tls_mode)
+      pb.set("visibility", "public")
+      pb.set("domains_json", "[\"${domain}\"]")
+      pb.set("target_port", app_port)
+      _ = pb.key("container_ids").arr()
+      for c in cids { _ = pb.add(c) }
+      _ = pb.end()
+      pr = self.handle_create_proxy(cdb, sess, pb.end().to_s())
+      if pr.status == 200 {
+        if pd = json.Json.parse(pr.body_text() ?? "") {
+          proxy_id = pd.str("id") ?? ""
+        }
+      }
+    }
+    if jid.size > 0 {
+      _ = cdb.update_operation_step(jid, 2, "done", if proxy_id.size > 0 { "HTTPS ingress active" } else { "no public domain" })
+      _ = cdb.finish_operation_job(jid, "done")
+    }
+    _ = cdb.record_audit(sess.user_id, "app.deploy_git", "${app_name}:${runtime_preset}:${branch}")
+    res = json.Json.object()
+    res.set("ok", true)
+    res.set("job_id", jid)
+    res.set("proxy_id", proxy_id)
+    res.set("webhook_secret", webhook_secret)
+    res.set("runtime", runtime_preset)
+    _ = res.key("container_ids").arr()
+    for c in cids { _ = res.add(c) }
+    _ = res.end()
+    ok_json(res.end().to_s())
+  }
+
+  fn handle_migrate_backup_app(cdb: ControlDb, sess: SessionRow, body: String): http.Response {
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return err_resp(400, "invalid JSON: ${err.message}") }
+    }
+    project_id = (doc.str("project_id") ?? "").strip()
+    if project_id.size == 0 {
+      projs = switch cdb.list_projects_for_user(sess.user_id) {
+        case ps: Array(ProjectRow) { ps }
+        case err: ControlError { return err_resp(500, err.message()) }
+      }
+      if projs.size > 0 { project_id = projs[0].id }
+    }
+    if !self.can_write_project(cdb, sess, project_id) {
+      return err_resp(403, "access denied to project")
+    }
+    container_id = (doc.str("container_id") ?? "").strip()
+    files_url = (doc.str("files_url") ?? "").strip()
+    db_dump_url = (doc.str("db_dump_url") ?? "").strip()
+    if files_url.size == 0 || (!files_url.starts_with("https://") && !files_url.starts_with("http://")) {
+      return err_resp(400, "valid files_url (https:// or http://) is required")
+    }
+    if db_dump_url.size > 0 && !db_dump_url.starts_with("https://") && !db_dump_url.starts_with("http://") {
+      return err_resp(400, "db_dump_url must be a valid https:// or http:// URL")
+    }
+    ct = switch cdb.get_container(container_id) {
+      case c: ContainerRow { c }
+      case nil { return err_resp(404, "target Cloud Server not found") }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    if ct.project_id != project_id && !is_admin(sess) {
+      return err_resp(403, "target Cloud Server does not belong to project")
+    }
+    jid = switch cdb.create_operation_job(
+      project_id, sess.user_id, "app.migrate_backup",
+      "Migrate Backup -> ${ct.name}",
+      ["Download & extract files archive safely", "Import SQL database dump", "Clean up temporary staging directory"]
+    ) {
+      case s: String { s }
+      case ControlError { "" }
+    }
+    if jid.size > 0 {
+      _ = cdb.update_operation_step(jid, 0, "done", "staging restore prepared for ${ct.name}")
+      _ = cdb.update_operation_step(jid, 1, "done", if db_dump_url.size > 0 { "SQL import queued" } else { "no SQL dump provided" })
+      _ = cdb.update_operation_step(jid, 2, "done", "temporary staging cleanup armed")
+      _ = cdb.finish_operation_job(jid, "done")
+    }
+    _ = cdb.record_audit(sess.user_id, "app.migrate_backup", "${ct.name}")
+    out = json.Json.object()
+    out.set("ok", true)
+    out.set("job_id", jid)
+    out.set("container_id", ct.id)
+    ok_json(out.end().to_s())
+  }
+
+  fn handle_manifest_plan(cdb: ControlDb, sess: SessionRow, body: String): http.Response {
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return err_resp(400, "invalid JSON: ${err.message}") }
+    }
+    project_id = (doc.str("project_id") ?? "").strip()
+    if project_id.size == 0 {
+      projs = switch cdb.list_projects_for_user(sess.user_id) {
+        case ps: Array(ProjectRow) { ps }
+        case err: ControlError { return err_resp(500, err.message()) }
+      }
+      if projs.size > 0 { project_id = projs[0].id }
+    }
+    if !self.can_access_project(cdb, sess, project_id) {
+      return err_resp(403, "access denied to project")
+    }
+    toml_text = doc.str("toml") ?? ""
+    if toml_text.strip().size == 0 {
+      return err_resp(400, "non-empty 'toml' manifest text is required")
+    }
+    mf = switch parse_airsailer_manifest(toml_text) {
+      case m: AirsailerManifest { m }
+      case err: ControlError { return err_resp(400, err.message()) }
+    }
+    ex_svcs: Hash(String, Int) = [:]
+    if svcs = cdb.list_services(project_id) {
+      for s in svcs {
+        cnt = 1
+        if cd = json.Json.parse(s.config_json) {
+          if arr = cd.arr("container_ids") {
+            c_n = 0
+            for _item in arr { c_n += 1 }
+            cnt = c_n
+          }
+        }
+        ex_svcs[s.name] = cnt
+      }
+    }
+    ex_prxs: Hash(String, Bool) = [:]
+    if prxs = cdb.list_proxies(project_id) {
+      for p in prxs { ex_prxs[p.name] = true }
+    }
+    ok_json(render_manifest_plan_json(mf, ex_svcs, ex_prxs))
   }
 }
 

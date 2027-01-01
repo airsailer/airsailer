@@ -2,12 +2,20 @@
   import { route } from 'alumna';
   import { store, api, notify, openConfirm, loadTab } from '../store.svelte';
   import Dialog from '../ui/Dialog.svelte';
+  import LiveOperationStepper from '../LiveOperationStepper.svelte';
 
   let kind = $derived(route.path === '/cache' ? 'cache' : route.path === '/storage' ? 'storage' : 'databases');
 
   let showCreate = $state(false);
   let deploying = $state(false);
   let detailSvc = $state(null);
+  let resizeSvc = $state(null);
+  let rsRam = $state(2048);
+  let rsDisk = $state(20);
+  let rsAutoTune = $state(true);
+  let scaleSvc = $state(null);
+  let scInstances = $state(3);
+  let activeJob = $state(null);
   let sName = $state('');
   let sRecipe = $state('');
   let sTopo = $state('single');
@@ -75,6 +83,44 @@
     }
   }
 
+  async function submitResizeSvc(e) {
+    e.preventDefault();
+    if (!resizeSvc) return;
+    try {
+      const r = await api('POST', `/api/v1/services/${encodeURIComponent(resizeSvc.id)}/resize`, {
+        ram_mb: Number(rsRam),
+        disk_gb: Number(rsDisk),
+        auto_tune: Boolean(rsAutoTune)
+      });
+      resizeSvc = null;
+      notify('Service resized & hardware-tuned');
+      if (r.job_id) {
+        activeJob = await api('GET', `/api/v1/jobs/${encodeURIComponent(r.job_id)}`).catch(() => null);
+      }
+      await loadTab(kind, true);
+    } catch (err) {
+      notify(err.message, true);
+    }
+  }
+
+  async function submitScaleSvc(e) {
+    e.preventDefault();
+    if (!scaleSvc) return;
+    try {
+      const r = await api('POST', `/api/v1/services/${encodeURIComponent(scaleSvc.id)}/scale`, {
+        instances: Number(scInstances)
+      });
+      scaleSvc = null;
+      notify(`Service scaled to ${r.instances} instance(s)`);
+      if (r.job_id) {
+        activeJob = await api('GET', `/api/v1/jobs/${encodeURIComponent(r.job_id)}`).catch(() => null);
+      }
+      await loadTab(kind, true);
+    } catch (err) {
+      notify(err.message, true);
+    }
+  }
+
   function deleteService(s) {
     openConfirm(
       `Delete service '${s.name}'?`,
@@ -125,6 +171,8 @@
                   {#if cfg.connection_summary}
                     <button class="button button-outline button-sm" type="button" onclick={() => { detailSvc = s; }}>Connect</button>
                   {/if}
+                  <button class="button button-outline button-sm" type="button" onclick={() => { resizeSvc = s; rsRam = 2048; rsDisk = 20; rsAutoTune = true; }}>Resize &amp; Tune</button>
+                  <button class="button button-outline button-sm" type="button" onclick={() => { scaleSvc = s; scInstances = Math.max(1, (cfg.container_ids || []).length); }}>Scale</button>
                   <button class="button button-destructive button-sm" type="button" onclick={() => deleteService(s)}>Delete</button>
                 </div>
               </td>
@@ -137,6 +185,51 @@
     </div>
   </div>
 </div>
+
+{#if activeJob}
+  <div style="margin-top: 1rem">
+    <LiveOperationStepper title={activeJob.title} status={activeJob.status} steps={activeJob.steps || []} />
+  </div>
+{/if}
+
+<Dialog open={Boolean(resizeSvc)} title={resizeSvc ? `Resize & Auto-Tune — ${resizeSvc.name}` : 'Resize Service'} onclose={() => { resizeSvc = null; }}>
+  {#if resizeSvc}
+    <form onsubmit={submitResizeSvc}>
+      <div class="field-group">
+        <div class="section" style="--gap: 0.75rem">
+          <div class="col col-1-2"><div class="field"><label class="label" for="sv_ram">RAM per Member (MB)</label><input class="input" id="sv_ram" type="number" min="256" step="256" bind:value={rsRam} required /></div></div>
+          <div class="col col-1-2"><div class="field"><label class="label" for="sv_disk">Disk per Member (GB)</label><input class="input" id="sv_disk" type="number" min="1" bind:value={rsDisk} required /></div></div>
+        </div>
+        <label class="cluster" style="--cluster-gap: 0.45rem; align-items: center; cursor: pointer">
+          <input type="checkbox" bind:checked={rsAutoTune} />
+          <span style="font-size: var(--text-sm)">Re-run hardware-aware database/cache auto-tuning after resize</span>
+        </label>
+        <div class="dialog-footer">
+          <button class="button button-outline" type="button" onclick={() => { resizeSvc = null; }}>Cancel</button>
+          <button class="button" type="submit">Apply Resize &amp; Tune</button>
+        </div>
+      </div>
+    </form>
+  {/if}
+</Dialog>
+
+<Dialog open={Boolean(scaleSvc)} title={scaleSvc ? `Scale Cluster — ${scaleSvc.name}` : 'Scale Cluster'} onclose={() => { scaleSvc = null; }}>
+  {#if scaleSvc}
+    <form onsubmit={submitScaleSvc}>
+      <div class="field-group">
+        <div class="field">
+          <label class="label" for="sv_inst">Target Instances</label>
+          <input class="input" id="sv_inst" type="number" min="1" max="15" bind:value={scInstances} required />
+          <div class="as-muted" style="font-size: var(--text-xs)">Quorum-based recipes (MongoDB, MariaDB Galera, NATS, Garage) enforce odd counts (1, 3, 5…).</div>
+        </div>
+        <div class="dialog-footer">
+          <button class="button button-outline" type="button" onclick={() => { scaleSvc = null; }}>Cancel</button>
+          <button class="button" type="submit">Scale Service</button>
+        </div>
+      </div>
+    </form>
+  {/if}
+</Dialog>
 
 <Dialog open={showCreate} title={`Deploy ${title}`} onclose={() => { showCreate = false; }}>
   <form onsubmit={createService}>
