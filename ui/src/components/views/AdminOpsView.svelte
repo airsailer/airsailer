@@ -1,5 +1,28 @@
 <script>
+  import { route } from 'alumna';
   import { store, api, notify, loadTab, fmtUsd } from '../store.svelte';
+
+  let section = $derived(
+    route.path === '/admin/email' ? 'email'
+      : route.path === '/admin/support' ? 'support'
+      : route.path === '/admin/backups' ? 'backups'
+      : route.path === '/admin/ips' ? 'ips'
+      : 'all'
+  );
+  let pageTitle = $derived(
+    section === 'email' ? 'Email (SMTP)'
+      : section === 'support' ? 'Support Desk'
+      : section === 'backups' ? 'Backup Service (Garage S3)'
+      : section === 'ips' ? 'Public IP Pools'
+      : 'Platform Services'
+  );
+  let pageDesc = $derived(
+    section === 'email' ? 'Configure encrypted outbound SMTP relay for password recovery and alert emails.'
+      : section === 'support' ? 'Enable customer ticketing and manage granular staff permissions.'
+      : section === 'backups' ? 'Configure optional full-backup storage backed by an Airsailer Garage S3 cluster or S3-compatible bucket.'
+      : section === 'ips' ? 'Manage regional pools of dedicated and floating public IPv4 addresses with optional pricing.'
+      : 'Configure outbound SMTP, customer support desk, full backups, and public IP pools.'
+  );
 
   let bkpEnabled = $state(false);
   let bkpEndpoint = $state('');
@@ -160,12 +183,13 @@
 
 <header class="as-page-header">
   <div>
-    <h1 class="as-page-title">Email &amp; Support</h1>
-    <p class="as-page-desc">Configure encrypted SMTP email relay, optional customer ticketing, and granular staff permissions.</p>
+    <h1 class="as-page-title">{pageTitle}</h1>
+    <p class="as-page-desc">{pageDesc}</p>
   </div>
 </header>
 
 <div class="stack" style="--stack-gap: 1rem">
+  {#if section === 'all' || section === 'email'}
   <div class="card">
     <div class="card-header">
       <div class="card-title">SMTP Email Relay</div>
@@ -202,7 +226,9 @@
       </form>
     </div>
   </div>
+  {/if}
 
+  {#if section === 'all' || section === 'support'}
   <div class="section" style="--gap: 1rem">
     <div class="col col-1-2">
       <div class="card">
@@ -253,9 +279,12 @@
       </div>
     </div>
   </div>
+  {/if}
 
+  {#if section === 'all' || section === 'backups' || section === 'ips'}
   <div class="section" style="--gap: 1rem">
-    <div class="col col-1-2">
+    {#if section === 'all' || section === 'backups'}
+    <div class="{section === 'backups' ? 'col col-1-1' : 'col col-1-2'}">
       <div class="card">
         <div class="card-header">
           <div class="card-title">Full-Backup Service (Garage S3)</div>
@@ -284,8 +313,10 @@
         </div>
       </div>
     </div>
+    {/if}
 
-    <div class="col col-1-2">
+    {#if section === 'all' || section === 'ips'}
+    <div class="{section === 'ips' ? 'col col-1-1' : 'col col-1-2'}">
       <div class="card">
         <div class="card-header">
           <div class="card-title">Dedicated &amp; Floating Public IP Pools</div>
@@ -326,5 +357,7 @@
         </div>
       </div>
     </div>
+    {/if}
   </div>
+  {/if}
 </div>

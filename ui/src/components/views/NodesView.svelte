@@ -19,10 +19,12 @@
   let clsWgCidr = $state('100.64.0.0/16');
   let clsCtCidr = $state('10.100.0.0/16');
   let clsEnabled = $state(true);
+  let clsVisibility = $state('public');
 
   let editNodeTarget = $state(null);
   let editNodeCluster = $state('');
   let editNodeTiers = $state('ssd');
+  let editNodePlans = $state('all');
   let editNodeCordoned = $state(false);
 
   let pendingTickets = $derived(store.data.tickets.filter(t => t.status === 'pending'));
@@ -82,7 +84,7 @@
   function openNewCluster() {
     editingClusterId = '';
     clsCode = ''; clsName = ''; clsCountry = ''; clsCity = '';
-    clsWgCidr = '100.64.0.0/16'; clsCtCidr = '10.100.0.0/16'; clsEnabled = true;
+    clsWgCidr = '100.64.0.0/16'; clsCtCidr = '10.100.0.0/16'; clsEnabled = true; clsVisibility = 'public';
     showClusterModal = true;
   }
 
@@ -95,6 +97,7 @@
     clsWgCidr = c.wg_cidr || '100.64.0.0/16';
     clsCtCidr = c.container_cidr || '10.100.0.0/16';
     clsEnabled = c.enabled !== false;
+    clsVisibility = c.visibility || 'public';
     showClusterModal = true;
   }
 
@@ -107,7 +110,8 @@
       city: clsCity.trim(),
       wg_cidr: clsWgCidr.trim() || '100.64.0.0/16',
       container_cidr: clsCtCidr.trim() || '10.100.0.0/16',
-      enabled: Boolean(clsEnabled)
+      enabled: Boolean(clsEnabled),
+      visibility: clsVisibility
     };
     try {
       if (editingClusterId) {
@@ -147,6 +151,7 @@
     editNodeTarget = n;
     editNodeCluster = nd?.cluster_id || store.data.clusters[0]?.id || 'cls_hil1';
     editNodeTiers = nd?.storage_tiers || 'ssd';
+    editNodePlans = nd?.allowed_plan_modes || 'all';
     editNodeCordoned = Boolean(nd?.cordoned);
   }
 
@@ -157,6 +162,7 @@
       await api('POST', `/api/v1/nodes/${encodeURIComponent(editNodeTarget.node_id)}/cordon`, {
         cluster_id: editNodeCluster,
         storage_tiers: editNodeTiers,
+        allowed_plan_modes: editNodePlans,
         cordoned: Boolean(editNodeCordoned)
       });
       editNodeTarget = null;
@@ -371,6 +377,7 @@
                       {#if nd?.public_ip}<div><strong>Public IPv4:</strong> <span class="as-mono">{nd.public_ip}</span></div>{/if}
                       {#if nd?.public_ipv6}<div><strong>Public IPv6:</strong> <span class="as-mono">{nd.public_ipv6}</span></div>{/if}
                       {#if nd?.private_ip}<div><strong>Private IP:</strong> <span class="as-mono">{nd.private_ip}</span></div>{/if}
+                      <div><strong>Allowed Plans:</strong> <span class="badge badge-outline">{nd?.allowed_plan_modes || 'all'}</span></div>
                     </div>
                     <hr class="menu-sep" />
                     <button class="menu-item" type="button" role="menuitem" onclick={() => openEditNode(n, nd)}>
@@ -405,7 +412,7 @@
     <div class="card-content">
       <div class="table-wrap">
         <table class="table">
-          <thead><tr><th>Code</th><th>Display Name</th><th>Location</th><th>Networks</th><th>Nodes</th><th>Status</th><th>Actions</th></tr></thead>
+          <thead><tr><th>Code</th><th>Display Name</th><th>Location</th><th>Networks</th><th>Nodes</th><th>Visibility</th><th>Status</th><th>Actions</th></tr></thead>
           <tbody>
             {#each store.data.clusters as c (c.id)}
               {@const cnt = store.data.nodes.filter(nd => (nd.cluster_id || 'cls_hil1') === c.id).length}
@@ -415,6 +422,7 @@
                 <td class="as-muted">{[c.city, c.country].filter(Boolean).join(', ') || '—'}</td>
                 <td class="as-mono" style="font-size: var(--text-xs)">{c.container_cidr}</td>
                 <td class="as-mono">{cnt}</td>
+                <td><span class="badge {c.visibility === 'staff_only' ? 'badge-outline' : 'badge-secondary'}">{c.visibility === 'staff_only' ? 'Staff Only' : 'Public'}</span></td>
                 <td><span class="badge {c.enabled ? 'badge-secondary' : 'badge-outline'}">{c.enabled ? 'Enabled' : 'Disabled'}</span></td>
                 <td>
                   <div class="cluster" style="--cluster-gap: 0.375rem">
@@ -562,9 +570,16 @@
       {#if editingClusterId}
         <label class="cluster" style="--cluster-gap: 0.5rem; cursor: pointer">
           <input type="checkbox" class="checkbox" bind:checked={clsEnabled} />
-          <span>Region Enabled (visible to customers)</span>
+          <span>Region Enabled</span>
         </label>
       {/if}
+      <div class="field">
+        <label class="label" for="cl_vis">Region Visibility</label>
+        <select class="select" id="cl_vis" bind:value={clsVisibility}>
+          <option value="public">Public (available to all customers)</option>
+          <option value="staff_only">Managed / Staff Only (hidden from regular users)</option>
+        </select>
+      </div>
       <div class="dialog-footer">
         <button class="button button-outline" type="button" onclick={() => { showClusterModal = false; }}>Cancel</button>
         <button class="button" type="submit">{editingClusterId ? 'Save Region' : 'Create Region'}</button>
@@ -596,6 +611,14 @@
           <option value="ssd">Fast SSD / NVMe Only</option>
           <option value="hdd">Budget HDD Only</option>
           <option value="ssd,hdd">Both SSD &amp; HDD</option>
+        </select>
+      </div>
+      <div class="field">
+        <label class="label" for="en_pm">Allowed Plan Modes</label>
+        <select class="select" id="en_pm" bind:value={editNodePlans}>
+          <option value="all">All Plans (Hybrid)</option>
+          <option value="preconfigured">Pre-Configured Plans Only</option>
+          <option value="flexible">Flexible (Exclusive) Plans Only</option>
         </select>
       </div>
       <label class="cluster" style="--cluster-gap: 0.5rem; cursor: pointer">

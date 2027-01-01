@@ -38,7 +38,7 @@ app.group[ '/admin' ] = {
   '/templates': { layout: 'dash', sidebar: 'Sidebar', content: 'views/TemplatesView', middleware: [ 'auth', 'admin' ] },
   '/plans': { layout: 'dash', sidebar: 'Sidebar', content: 'views/PlansView', middleware: [ 'auth', 'admin' ] },
   '/dns': { layout: 'dash', sidebar: 'Sidebar', content: 'views/AdminDnsView', middleware: [ 'auth', 'admin' ] },
-  '/ops': { layout: 'dash', sidebar: 'Sidebar', content: 'views/AdminOpsView', middleware: [ 'auth', 'admin' ] },
+  '/ops, /ips, /backups, /email, /support': { layout: 'dash', sidebar: 'Sidebar', content: 'views/AdminOpsView', middleware: [ 'auth', 'admin' ] },
   '/tether': { layout: 'dash', sidebar: 'Sidebar', content: 'views/TetherView', middleware: [ 'auth', 'admin' ] },
   '/users': { layout: 'dash', sidebar: 'Sidebar', content: 'views/UsersView', middleware: [ 'auth', 'admin' ] },
   '/audit': { layout: 'dash', sidebar: 'Sidebar', content: 'views/AuditView', middleware: [ 'auth', 'admin' ] }

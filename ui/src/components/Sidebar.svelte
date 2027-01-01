@@ -10,6 +10,11 @@
   let rail_tip = $state(null);
   let rail_label = $state('');
 
+  // Collapsible Platform Admin parent menus (native Alumna ShadCN .sidebar-sub)
+  let openInfra = $state(true);
+  let openServices = $state(true);
+  let openAccess = $state(false);
+
   // Workspace / Project Switcher Popover state
   let wsSearch = $state('');
   let wsOrgDrill = $state('');
@@ -243,23 +248,14 @@
   </div>
 
   <div class="sidebar-content">
-    {#if isAdmin()}
-      <div class="sidebar-group">
-        <div class="sidebar-label">Platform Admin</div>
-        <nav class="sidebar-menu" aria-label="Platform Admin">
-          {@render navLink('/nodes', 'Nodes & Telemetry', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="2" y="3" width="20" height="7" rx="1"/><rect x="2" y="14" width="20" height="7" rx="1"/></svg>')}
-          {@render navLink('/admin/templates', 'OS Templates', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>')}
-          {@render navLink('/admin/plans', 'Plans & Pricing', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" x2="22" y1="10" y2="10"/></svg>')}
-          {@render navLink('/admin/dns', 'DNS Service', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/></svg>')}
-          {@render navLink('/admin/ops', 'Email & Support', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>')}
-        </nav>
-      </div>
-    {/if}
-
     <div class="sidebar-group">
-      <div class="sidebar-label">Infrastructure</div>
-      <nav class="sidebar-menu" aria-label="Infrastructure">
+      <div class="sidebar-label">Workspace</div>
+      <nav class="sidebar-menu" aria-label="Workspace">
         {@render navLink('/servers', 'Cloud Servers', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/></svg>')}
+        {@render navLink('/apps', 'Applications', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18"/></svg>')}
+        {@render navLink('/databases', 'Databases', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4.03 3 9 3s9-1.34 9-3V5"/></svg>')}
+        {@render navLink('/cache', 'Cache & Events', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>')}
+        {@render navLink('/storage', 'Object Storage', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/></svg>')}
         {#if store.features.dns_enabled || isAdmin()}
           {@render navLink('/dns', 'DNS', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/></svg>')}
         {/if}
@@ -267,29 +263,83 @@
     </div>
 
     <div class="sidebar-group">
-      <div class="sidebar-label">Platform</div>
-      <nav class="sidebar-menu" aria-label="Platform">
-        {@render navLink('/apps', 'Applications', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18"/></svg>')}
-        {@render navLink('/databases', 'Databases', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4.03 3 9 3s9-1.34 9-3V5"/></svg>')}
-        {@render navLink('/cache', 'Cache & Events', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>')}
-        {@render navLink('/storage', 'Object Storage', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/></svg>')}
-      </nav>
-    </div>
-
-    <div class="sidebar-group">
-      <div class="sidebar-label">Access & System</div>
-      <nav class="sidebar-menu" aria-label="Access and System">
+      <div class="sidebar-label">Account</div>
+      <nav class="sidebar-menu" aria-label="Account">
+        {@render navLink('/orgs', 'Organizations', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg>')}
         {#if store.features.support_enabled || isStaff()}
           {@render navLink('/support', 'Support', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>')}
         {/if}
-        {@render navLink('/orgs', 'Organizations', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg>')}
-        {#if isAdmin()}
-          {@render navLink('/admin/tether', 'Tether', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>')}
-          {@render navLink('/admin/users', 'Users', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="8" r="3"/><path d="M5 20c1.5-4 4.5-6 7-6s5.5 2 7 6"/></svg>')}
-          {@render navLink('/admin/audit', 'Audit Log', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/></svg>')}
-        {/if}
       </nav>
     </div>
+
+    {#if isAdmin()}
+      <div class="sidebar-group">
+        <div class="sidebar-label">Platform Admin</div>
+        <nav class="sidebar-menu" aria-label="Platform Admin">
+          <button
+            type="button"
+            class="sidebar-link"
+            aria-expanded={openInfra}
+            onclick={() => { openInfra = !openInfra; }}
+            onmouseenter={(e) => rail_enter(e, 'Infrastructure', true)}
+            onmouseleave={(e) => rail_leave(e, true)}
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="2" y="3" width="20" height="7" rx="1"/><rect x="2" y="14" width="20" height="7" rx="1"/></svg>
+            <span class="sidebar-text" style="flex: 1; text-align: left">Infrastructure</span>
+            <span class="sidebar-text" style="font-size: 10px; opacity: 0.7">{openInfra ? '▾' : '▸'}</span>
+          </button>
+          {#if openInfra}
+            <div class="sidebar-sub">
+              {@render navLink('/nodes', 'Nodes & Telemetry', '')}
+              {@render navLink('/admin/templates', 'OS Templates', '')}
+              {@render navLink('/admin/ips', 'Public IP Pools', '')}
+            </div>
+          {/if}
+
+          <button
+            type="button"
+            class="sidebar-link"
+            aria-expanded={openServices}
+            onclick={() => { openServices = !openServices; }}
+            onmouseenter={(e) => rail_enter(e, 'Platform Services', true)}
+            onmouseleave={(e) => rail_leave(e, true)}
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.93 4.93l2.12 2.12M16.95 16.95l2.12 2.12M2 12h3M19 12h3M4.93 19.07l2.12-2.12M16.95 7.05l2.12-2.12"/></svg>
+            <span class="sidebar-text" style="flex: 1; text-align: left">Platform Services</span>
+            <span class="sidebar-text" style="font-size: 10px; opacity: 0.7">{openServices ? '▾' : '▸'}</span>
+          </button>
+          {#if openServices}
+            <div class="sidebar-sub">
+              {@render navLink('/admin/dns', 'DNS Service', '')}
+              {@render navLink('/admin/backups', 'Backup Service', '')}
+              {@render navLink('/admin/email', 'Email (SMTP)', '')}
+              {@render navLink('/admin/support', 'Support Desk', '')}
+            </div>
+          {/if}
+
+          <button
+            type="button"
+            class="sidebar-link"
+            aria-expanded={openAccess}
+            onclick={() => { openAccess = !openAccess; }}
+            onmouseenter={(e) => rail_enter(e, 'Commercial & Access', true)}
+            onmouseleave={(e) => rail_leave(e, true)}
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+            <span class="sidebar-text" style="flex: 1; text-align: left">Commercial &amp; Access</span>
+            <span class="sidebar-text" style="font-size: 10px; opacity: 0.7">{openAccess ? '▾' : '▸'}</span>
+          </button>
+          {#if openAccess}
+            <div class="sidebar-sub">
+              {@render navLink('/admin/plans', 'Plans & Pricing', '')}
+              {@render navLink('/admin/tether', 'Tether', '')}
+              {@render navLink('/admin/users', 'Users', '')}
+              {@render navLink('/admin/audit', 'Audit Log', '')}
+            </div>
+          {/if}
+        </nav>
+      </div>
+    {/if}
   </div>
 
   <div class="sidebar-footer">

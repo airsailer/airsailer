@@ -215,7 +215,7 @@ export function tabForPath(p) {
   if (path === '/admin/templates') return 'templates';
   if (path === '/admin/plans') return 'plans';
   if (path === '/admin/dns') return 'admin_dns';
-  if (path === '/admin/ops') return 'admin_ops';
+  if (path === '/admin/ops' || path === '/admin/ips' || path === '/admin/backups' || path === '/admin/email' || path === '/admin/support') return 'admin_ops';
   if (path === '/admin/tether') return 'tether';
   if (path === '/admin/users') return 'users';
   if (path === '/admin/audit') return 'audit';

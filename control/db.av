@@ -285,6 +285,7 @@ pub struct ClusterRow {
   pub container_cidr: String
   pub enabled: Bool
   pub created_at: Int
+  pub visibility: String = "public"
 }
 
 pub struct ServerPlanRow {
@@ -578,6 +579,8 @@ pub class ControlDb {
     _ = self.exec_sql("ALTER TABLE nodes ADD COLUMN hdd_used_gb INTEGER NOT NULL DEFAULT 0;")
     _ = self.exec_sql("ALTER TABLE nodes ADD COLUMN arch TEXT NOT NULL DEFAULT 'amd64';")
     _ = self.exec_sql("ALTER TABLE nodes ADD COLUMN public_ipv6 TEXT NOT NULL DEFAULT '';")
+    _ = self.exec_sql("ALTER TABLE nodes ADD COLUMN allowed_plan_modes TEXT NOT NULL DEFAULT 'all';")
+    _ = self.exec_sql("ALTER TABLE clusters ADD COLUMN visibility TEXT NOT NULL DEFAULT 'public';")
     _ = self.exec_sql("ALTER TABLE container_templates ADD COLUMN arch TEXT NOT NULL DEFAULT 'amd64';")
     _ = self.exec_sql("ALTER TABLE containers ADD COLUMN storage_tier TEXT NOT NULL DEFAULT 'ssd';")
     _ = self.exec_sql("ALTER TABLE containers ADD COLUMN plan_id TEXT NOT NULL DEFAULT '';")
@@ -4021,10 +4024,10 @@ pub class ControlDb {
 
   pub fn list_all_node_cluster_meta: Hash(String, Array(String)) | ControlError {
     out: Hash(String, Array(String)) = [:]
-    st = self.prep("SELECT id, cluster_id, cordoned, storage_tiers, public_ipv6, arch FROM nodes")?
+    st = self.prep("SELECT id, cluster_id, cordoned, storage_tiers, public_ipv6, arch, allowed_plan_modes FROM nodes")?
     defer { _ = st.close() }
     while step_checked(st)? {
-      out[st.col_text(0)] = [st.col_text(1), st.col_int(2).to_s(), st.col_text(3), st.col_text(4), st.col_text(5)]
+      out[st.col_text(0)] = [st.col_text(1), st.col_int(2).to_s(), st.col_text(3), st.col_text(4), st.col_text(5), st.col_text(6)]
     }
     out
   }
@@ -4073,11 +4076,15 @@ pub class ControlDb {
     self.set_setting("flex_hdd_gb_cents_mo", "${p.hdd_gb_cents_mo}")?
   }
 
-  pub fn list_clusters(only_enabled: Bool = true): Array(ClusterRow) | ControlError {
-    sql = if only_enabled {
-      "SELECT id, code, display_name, country, city, wg_cidr, container_cidr, enabled, created_at FROM clusters WHERE enabled = 1 ORDER BY code ASC"
+  pub fn list_clusters(only_enabled: Bool = true, include_staff_only: Bool = true): Array(ClusterRow) | ControlError {
+    sql = if only_enabled && !include_staff_only {
+      "SELECT id, code, display_name, country, city, wg_cidr, container_cidr, enabled, created_at, visibility FROM clusters WHERE enabled = 1 AND visibility = 'public' ORDER BY code ASC"
+    } else if only_enabled {
+      "SELECT id, code, display_name, country, city, wg_cidr, container_cidr, enabled, created_at, visibility FROM clusters WHERE enabled = 1 ORDER BY code ASC"
+    } else if !include_staff_only {
+      "SELECT id, code, display_name, country, city, wg_cidr, container_cidr, enabled, created_at, visibility FROM clusters WHERE visibility = 'public' ORDER BY code ASC"
     } else {
-      "SELECT id, code, display_name, country, city, wg_cidr, container_cidr, enabled, created_at FROM clusters ORDER BY code ASC"
+      "SELECT id, code, display_name, country, city, wg_cidr, container_cidr, enabled, created_at, visibility FROM clusters ORDER BY code ASC"
     }
     st = self.prep(sql)?
     defer { _ = st.close() }
@@ -4092,10 +4099,19 @@ pub class ControlDb {
         wg_cidr: st.col_text(5),
         container_cidr: st.col_text(6),
         enabled: st.col_int(7) == 1,
-        created_at: st.col_int(8)
+        created_at: st.col_int(8),
+        visibility: st.col_text(9)
       })
     }
     out
+  }
+
+  pub fn get_cluster_visibility(cluster_id: String): String | ControlError {
+    st = self.prep("SELECT visibility FROM clusters WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, cluster_id)?
+    if step_checked(st)? { return st.col_text(0) }
+    "public"
   }
 
   pub fn create_cluster(
@@ -4104,13 +4120,15 @@ pub class ControlDb {
     country: String = "",
     city: String = "",
     wg_cidr: String = "100.64.0.0/16",
-    container_cidr: String = "10.100.0.0/16"
+    container_cidr: String = "10.100.0.0/16",
+    visibility: String = "public"
   ): ClusterRow | ControlError {
     c = code.strip().to_lower()
     dn = display_name.strip()
+    vis = if visibility.strip().to_lower() == "staff_only" { "staff_only" } else { "public" }
     cid = "cls_${c}"
     ts = time.now().unix_ms()
-    st = self.prep("INSERT INTO clusters (id, code, display_name, country, city, wg_cidr, container_cidr, enabled, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8)")?
+    st = self.prep("INSERT INTO clusters (id, code, display_name, country, city, wg_cidr, container_cidr, enabled, created_at, visibility) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8, ?9)")?
     defer { _ = st.close() }
     bind_t(st, 1, cid)?
     bind_t(st, 2, c)?
@@ -4120,10 +4138,11 @@ pub class ControlDb {
     bind_t(st, 6, wg_cidr.strip())?
     bind_t(st, 7, container_cidr.strip())?
     bind_i(st, 8, ts)?
+    bind_t(st, 9, vis)?
     _ = step_checked(st)?
     ClusterRow {
       id: cid, code: c, display_name: dn, country: country.strip(), city: city.strip(),
-      wg_cidr: wg_cidr.strip(), container_cidr: container_cidr.strip(), enabled: true, created_at: ts
+      wg_cidr: wg_cidr.strip(), container_cidr: container_cidr.strip(), enabled: true, created_at: ts, visibility: vis
     }
   }
 
@@ -4135,13 +4154,15 @@ pub class ControlDb {
     city: String,
     wg_cidr: String,
     container_cidr: String,
-    enabled: Bool
+    enabled: Bool,
+    visibility: String = "public"
   ): Bool | ControlError {
     st_chk = self.prep("SELECT 1 FROM clusters WHERE id = ?1")?
     defer { _ = st_chk.close() }
     bind_t(st_chk, 1, id)?
     if !step_checked(st_chk)? { return false }
-    st = self.prep("UPDATE clusters SET code = ?1, display_name = ?2, country = ?3, city = ?4, wg_cidr = ?5, container_cidr = ?6, enabled = ?7 WHERE id = ?8")?
+    vis = if visibility.strip().to_lower() == "staff_only" { "staff_only" } else { "public" }
+    st = self.prep("UPDATE clusters SET code = ?1, display_name = ?2, country = ?3, city = ?4, wg_cidr = ?5, container_cidr = ?6, enabled = ?7, visibility = ?8 WHERE id = ?9")?
     defer { _ = st.close() }
     bind_t(st, 1, code.strip().to_lower())?
     bind_t(st, 2, display_name.strip())?
@@ -4150,7 +4171,8 @@ pub class ControlDb {
     bind_t(st, 5, wg_cidr.strip())?
     bind_t(st, 6, container_cidr.strip())?
     bind_i(st, 7, if enabled { 1 } else { 0 })?
-    bind_t(st, 8, id)?
+    bind_t(st, 8, vis)?
+    bind_t(st, 9, id)?
     _ = step_checked(st)?
     true
   }
@@ -4343,7 +4365,13 @@ pub class ControlDb {
     true
   }
 
-  pub fn update_node_admin_attrs(node_id: String, cluster_id: String, cordoned: Bool, storage_tiers: String): Bool | ControlError {
+  pub fn update_node_admin_attrs(
+    node_id: String,
+    cluster_id: String,
+    cordoned: Bool,
+    storage_tiers: String,
+    allowed_plan_modes: String = ""
+  ): Bool | ControlError {
     cid = cluster_id.strip()
     if cid.size > 0 {
       st_cl = self.prep("SELECT 1 FROM clusters WHERE id = ?1")?
@@ -4357,18 +4385,20 @@ pub class ControlDb {
     defer { _ = st_chk.close() }
     bind_t(st_chk, 1, node_id)?
     if !step_checked(st_chk)? { return false }
-    st = self.prep("UPDATE nodes SET cluster_id = CASE WHEN ?1 != '' THEN ?1 ELSE cluster_id END, cordoned = ?2, storage_tiers = CASE WHEN ?3 != '' THEN ?3 ELSE storage_tiers END WHERE id = ?4")?
+    pm = allowed_plan_modes.strip().to_lower()
+    st = self.prep("UPDATE nodes SET cluster_id = CASE WHEN ?1 != '' THEN ?1 ELSE cluster_id END, cordoned = ?2, storage_tiers = CASE WHEN ?3 != '' THEN ?3 ELSE storage_tiers END, allowed_plan_modes = CASE WHEN ?4 != '' THEN ?4 ELSE allowed_plan_modes END WHERE id = ?5")?
     defer { _ = st.close() }
     bind_t(st, 1, cid)?
     bind_i(st, 2, if cordoned { 1 } else { 0 })?
     bind_t(st, 3, storage_tiers.strip().to_lower())?
-    bind_t(st, 4, node_id)?
+    bind_t(st, 4, pm)?
+    bind_t(st, 5, node_id)?
     _ = step_checked(st)?
     true
   }
 
   pub fn get_node_cluster_and_cordon(node_id: String): Array(String) | ControlError {
-    st = self.prep("SELECT cluster_id, cordoned, storage_tiers, hdd_total_gb, hdd_used_gb FROM nodes WHERE id = ?1")?
+    st = self.prep("SELECT cluster_id, cordoned, storage_tiers, hdd_total_gb, hdd_used_gb, allowed_plan_modes FROM nodes WHERE id = ?1")?
     defer { _ = st.close() }
     bind_t(st, 1, node_id)?
     if step_checked(st)? {
@@ -4377,10 +4407,11 @@ pub class ControlDb {
         "${st.col_int(1)}",
         st.col_text(2),
         "${st.col_int(3)}",
-        "${st.col_int(4)}"
+        "${st.col_int(4)}",
+        st.col_text(5)
       ]
     }
-    ["cls_hil1", "0", "ssd", "0", "0"]
+    ["cls_hil1", "0", "ssd", "0", "0", "all"]
   }
 
   pub fn list_server_plans(only_enabled: Bool = true): Array(ServerPlanRow) | ControlError {

@@ -646,6 +646,55 @@ fn test_isolation_sync_monitor_loop_and_fw_cache {
   ], "{\"name\":\"lean-debian\",\"arch\":\"amd64\",\"artifact_url\":\"s3://airsailer-tpl/lean-debian-v2.tar.zst\",\"sha256\":\"ef567890\"}".bytes), true)
   assert_true(r_ct1.status == 201 && r_ct2.status == 201 && (r_ct2.body_text() ?? "").contains("\"version\":2"), "POST /api/v1/admin/custom-templates auto-increments template version v1 -> v2")
 
+  // Region visibility (staff_only) and per-node allowed_plan_modes enforcement
+  r_cls_m = api.handle(http.Request.build("POST", "/api/v1/clusters", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"code\":\"mng1\",\"display_name\":\"Managed Private\",\"city\":\"Hillsboro\",\"country\":\"US\",\"visibility\":\"staff_only\"}".bytes), true)
+  cls_m_id = if doc = json.Json.parse(r_cls_m.body_text() ?? "") { doc.str("id") ?? "" } else { "" }
+  assert_true(r_cls_m.status == 201 && cls_m_id.size > 0, "POST /api/v1/clusters creates staff_only region")
+  r_cls_user = api.handle(http.Request.build("GET", "/api/v1/clusters", [
+    http.Header { name: "Authorization", value: "Bearer ${norm_tok}" }
+  ]), true)
+  r_cls_adm = api.handle(http.Request.build("GET", "/api/v1/clusters", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ]), true)
+  assert_true(r_cls_user.status == 200 && !(r_cls_user.body_text() ?? "").contains("Managed Private"), "GET /api/v1/clusters hides staff_only regions from regular users")
+  assert_true(r_cls_adm.status == 200 && (r_cls_adm.body_text() ?? "").contains("Managed Private"), "GET /api/v1/clusters shows staff_only regions to admins")
+  r_norm_proj = api.handle(http.Request.build("POST", "/api/v1/projects", [
+    http.Header { name: "Authorization", value: "Bearer ${norm_tok}" }
+  ], "{\"name\":\"norm-vis-proj\"}".bytes), true)
+  norm_pid = if doc = json.Json.parse(r_norm_proj.body_text() ?? "") { doc.str("id") ?? "" } else { "" }
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/containers", [
+    http.Header { name: "Authorization", value: "Bearer ${norm_tok}" }
+  ], "{\"project_id\":\"${norm_pid}\",\"cluster_id\":\"${cls_m_id}\",\"name\":\"blocked-ct\",\"vcpus\":1,\"ram_mb\":512,\"disk_gb\":10}".bytes), true).status == 403, "regular user cannot create container in staff_only region (403)")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/services", [
+    http.Header { name: "Authorization", value: "Bearer ${norm_tok}" }
+  ], "{\"project_id\":\"${norm_pid}\",\"cluster_id\":\"${cls_m_id}\",\"recipe\":\"valkey\",\"name\":\"blocked-cache\",\"topology\":\"single\"}".bytes), true).status == 403, "regular user cannot create managed service in staff_only region (403)")
+
+  // Per-node plan eligibility: flexible-only rejects preconfigured plan; preconfigured-only rejects flexible plan
+  r_plan_def = api.handle(http.Request.build("POST", "/api/v1/plans", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"name\":\"cs.tiny-test\",\"storage_tier\":\"ssd\",\"vcpus\":1,\"cpu_mode\":\"shared\",\"cpu_share_pct\":25,\"ram_mb\":512,\"disk_gb\":10,\"price_cents_mo\":500}".bytes), true)
+  plan_def_id = if doc = json.Json.parse(r_plan_def.body_text() ?? "") { doc.str("id") ?? "" } else { "" }
+  assert_true(r_plan_def.status == 201 && plan_def_id.size > 0, "POST /api/v1/plans creates test preconfigured plan")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/nodes/${n1.id}/cordon", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"allowed_plan_modes\":\"flexible\"}".bytes), true).status == 200, "POST /api/v1/nodes/:id/cordon sets allowed_plan_modes=flexible")
+  r_plan_rej1 = api.handle(http.Request.build("POST", "/api/v1/containers", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"node_id\":\"${n1.id}\",\"plan_id\":\"${plan_def_id}\",\"name\":\"reject-preconf\",\"vcpus\":1,\"ram_mb\":512,\"disk_gb\":10}".bytes), true)
+  assert_true(r_plan_rej1.status == 400 && (r_plan_rej1.body_text() ?? "").contains("only accepts 'flexible' plans"), "flexible-only node rejects preconfigured plan (400)")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/nodes/${n1.id}/cordon", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"allowed_plan_modes\":\"preconfigured\"}".bytes), true).status == 200, "POST /api/v1/nodes/:id/cordon sets allowed_plan_modes=preconfigured")
+  r_plan_rej2 = api.handle(http.Request.build("POST", "/api/v1/containers", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"node_id\":\"${n1.id}\",\"name\":\"reject-flex\",\"vcpus\":1,\"ram_mb\":512,\"disk_gb\":10}".bytes), true)
+  assert_true(r_plan_rej2.status == 400 && (r_plan_rej2.body_text() ?? "").contains("only accepts 'preconfigured' plans"), "preconfigured-only node rejects flexible plan (400)")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/nodes/${n1.id}/cordon", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"allowed_plan_modes\":\"all\"}".bytes), true).status == 200, "POST /api/v1/nodes/:id/cordon resets allowed_plan_modes=all")
+
   // Deleting the container pushes /v1/firewall/isolation with targeted flush_ips
   r_d = api.handle(http.Request.build("DELETE", "/api/v1/containers/${cid}", [
     http.Header { name: "Authorization", value: "Bearer ${tok}" }
