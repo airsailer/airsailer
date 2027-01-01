@@ -87,11 +87,11 @@ const asset_middlewares_guest_js = embed_string("../ui/build/middlewares/guest.j
 const asset_middlewares_guest_js_gz = embed_bytes("../ui/build/middlewares/guest.js.gz")
 
 pub fn ui_csp_header: String {
-  "default-src 'self'; script-src 'self' 'sha256-sGnmi3CqntPtrNhSYKDg2Fj1WY2+yji2l3U+WQHsnd0=' 'sha256-DlPvjexaBOYnz7VUeAMNf+lzbL00yvht6IJHQvfkCkg='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'"
+  "default-src 'self'; script-src 'self' 'sha256-sGnmi3CqntPtrNhSYKDg2Fj1WY2+yji2l3U+WQHsnd0=' 'sha256-tt4YNzA5kP1ncs1M35TXObhAXyS62nSe53pWJv/IlMY='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'"
 }
 
 pub fn ui_login_csp_header: String {
-  "default-src 'self'; script-src 'self' 'sha256-sGnmi3CqntPtrNhSYKDg2Fj1WY2+yji2l3U+WQHsnd0=' 'sha256-DlPvjexaBOYnz7VUeAMNf+lzbL00yvht6IJHQvfkCkg='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'"
+  "default-src 'self'; script-src 'self' 'sha256-sGnmi3CqntPtrNhSYKDg2Fj1WY2+yji2l3U+WQHsnd0=' 'sha256-tt4YNzA5kP1ncs1M35TXObhAXyS62nSe53pWJv/IlMY='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'"
 }
 
 pub fn render_dashboard_html: String {

@@ -63,17 +63,25 @@
       : store.data.computing
   );
 
+  let createModalSeq = 0;
+
   async function openCreateModal() {
+    const seq = ++createModalSeq;
     cName = '';
     cCluster = store.data.clusters[0]?.id || 'cls_hil1';
     cTier = 'ssd';
+    cDistro = distros[0] || 'debian';
     cCustomNode = '';
     cCustomIp = '';
     showAdvanced = false;
+    createMode = store.data.plans.length ? 'plan' : 'flexible';
     showCreate = true;
     await ensureServerCatalogs();
-    cDistro = distros[0] || 'debian';
-    createMode = store.data.plans.length ? 'plan' : 'flexible';
+    if (!showCreate || seq !== createModalSeq) return;
+    if (!distros.includes(cDistro)) cDistro = distros[0] || 'debian';
+    if (createMode === 'flexible' && store.data.plans.length && !cPlanId) {
+      createMode = 'plan';
+    }
   }
 
   async function submitCreate(e) {

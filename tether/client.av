@@ -325,7 +325,7 @@ pub fn build_tether_http_response(
   } else {
     "no-store"
   }
-  if rep.content_encoding == "gzip" && rep.raw_body.size > 0 {
+  if rep.content_encoding == "gzip" && rep.raw_body.size > 0 && !rep.content_type.starts_with("text/html") {
     if accept_gzip {
       return http.Response.bytes(rep.raw_body, rep.status)
         .header("Content-Type", rep.content_type)
@@ -336,7 +336,10 @@ pub fn build_tether_http_response(
     }
     plain = switch rep.raw_body.gzip_uncompress() {
       case bs: Bytes { bs }
-      case zlib.ZlibError { rep.raw_body }
+      case zlib.ZlibError {
+        return http.Response.json("{\"error\":\"tether upstream decompression failed\"}", 502)
+          .header("Cache-Control", "no-store")
+      }
     }
     return http.Response.bytes(plain, rep.status)
       .header("Content-Type", rep.content_type)

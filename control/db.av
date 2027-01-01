@@ -466,6 +466,18 @@ pub class ControlDb {
     }
   }
 
+  // Commits the active transaction, issuing ROLLBACK on failure so persistent
+  // per-worker ControlDb handles never retain a dangling open transaction.
+  fn commit_or_rollback: Void | ControlError {
+    switch self.exec_sql("COMMIT;") {
+      case err: ControlError {
+        _ = self.exec_sql("ROLLBACK;")
+        err
+      }
+      else { }
+    }
+  }
+
   fn prep(sql: String): sqlite.Stmt | ControlError {
     switch self.db.prepare(sql) {
       case s: sqlite.Stmt { s }
@@ -612,7 +624,7 @@ pub class ControlDb {
     self.exec_sql("INSERT INTO dns_zones_v2 (id, project_id, domain, provider, serial, status, assigned_ns_json, created_at) SELECT id, project_id, domain, provider, serial, status, assigned_ns_json, created_at FROM dns_zones;")?
     self.exec_sql("DROP TABLE dns_zones;")?
     self.exec_sql("ALTER TABLE dns_zones_v2 RENAME TO dns_zones;")?
-    self.exec_sql("COMMIT;")?
+    self.commit_or_rollback()?
     ok = true
   }
 
@@ -739,7 +751,7 @@ pub class ControlDb {
     res = self.insert_user_tx(norm_email, pw_hash, role)
     switch res {
       case u: UserRow {
-        self.exec_sql("COMMIT;")?
+        self.commit_or_rollback()?
         u
       }
       case err: ControlError {
@@ -791,7 +803,7 @@ pub class ControlDb {
         err
       }
       else {
-        self.exec_sql("COMMIT;")?
+        self.commit_or_rollback()?
       }
     }
   }
@@ -834,7 +846,7 @@ pub class ControlDb {
         err
       }
       else {
-        self.exec_sql("COMMIT;")?
+        self.commit_or_rollback()?
       }
     }
   }
@@ -898,7 +910,7 @@ pub class ControlDb {
     res = self.consume_totp_and_rotate_session_tx(old_raw_token, user_id, step, ttl_ms)
     switch res {
       case tok: String {
-        self.exec_sql("COMMIT;")?
+        self.commit_or_rollback()?
         tok
       }
       case err: ControlError {
@@ -972,7 +984,7 @@ pub class ControlDb {
         err
       }
       else {
-        self.exec_sql("COMMIT;")?
+        self.commit_or_rollback()?
       }
     }
   }
@@ -1041,7 +1053,7 @@ pub class ControlDb {
     res = self.rotate_session_tx(old_raw_token, user_id, revoke_all_user_sessions, ttl_ms)
     switch res {
       case tok: String {
-        self.exec_sql("COMMIT;")?
+        self.commit_or_rollback()?
         tok
       }
       case err: ControlError {
@@ -1088,7 +1100,7 @@ pub class ControlDb {
     res = self.record_totp_failure_tx(raw_token, user_id)
     switch res {
       case attempts: Int {
-        self.exec_sql("COMMIT;")?
+        self.commit_or_rollback()?
         attempts
       }
       case err: ControlError {
@@ -1216,7 +1228,7 @@ pub class ControlDb {
         err
       }
       else {
-        self.exec_sql("COMMIT;")?
+        self.commit_or_rollback()?
       }
     }
   }
@@ -1259,7 +1271,7 @@ pub class ControlDb {
     res = self.reset_superadmin_tx(norm_email, pw_hash)
     switch res {
       case u: UserRow {
-        self.exec_sql("COMMIT;")?
+        self.commit_or_rollback()?
         u
       }
       case err: ControlError {
@@ -1448,7 +1460,7 @@ pub class ControlDb {
     )
     switch res {
       case cid: String {
-        self.exec_sql("COMMIT;")?
+        self.commit_or_rollback()?
         cid
       }
       case err: ControlError {
@@ -1628,7 +1640,7 @@ pub class ControlDb {
     res = self.begin_delete_container_tx(id)
     switch res {
       case prev_state: String {
-        self.exec_sql("COMMIT;")?
+        self.commit_or_rollback()?
         prev_state
       }
       case err: ControlError {
@@ -1739,7 +1751,7 @@ pub class ControlDb {
         err
       }
       else {
-        self.exec_sql("COMMIT;")?
+        self.commit_or_rollback()?
       }
     }
   }
@@ -1933,7 +1945,7 @@ pub class ControlDb {
     )
     switch res {
       case r: ProxyRow {
-        self.exec_sql("COMMIT;")?
+        self.commit_or_rollback()?
         r
       }
       case err: ControlError {
@@ -2200,7 +2212,7 @@ pub class ControlDb {
       if !committed { _ = self.exec_sql("ROLLBACK;") }
     }
     if existing = self.get_cluster_ca()? {
-      self.exec_sql("COMMIT;")?
+      self.commit_or_rollback()?
       committed = true
       return existing
     }
@@ -2212,7 +2224,7 @@ pub class ControlDb {
     bind_t(st, 3, ca_fingerprint)?
     bind_i(st, 4, ts)?
     _ = step_checked(st)?
-    self.exec_sql("COMMIT;")?
+    self.commit_or_rollback()?
     committed = true
     ClusterCaRow {
       ca_cert_pem: ca_cert_pem,
@@ -2324,7 +2336,7 @@ pub class ControlDb {
     bind_i(st, 10, exp)?
     _ = step_checked(st)?
 
-    self.exec_sql("COMMIT;")?
+    self.commit_or_rollback()?
     committed = true
     JoinTicketIssued {
       ticket: JoinTicketRow {
@@ -2403,7 +2415,7 @@ pub class ControlDb {
     bind_t(st_chk, 1, id)?
     found = step_checked(st_chk)?
     if !found {
-      self.exec_sql("COMMIT;")?
+      self.commit_or_rollback()?
       committed = true
       return false
     }
@@ -2411,7 +2423,7 @@ pub class ControlDb {
     defer { _ = st.close() }
     bind_t(st, 1, id)?
     _ = step_checked(st)?
-    self.exec_sql("COMMIT;")?
+    self.commit_or_rollback()?
     committed = true
     true
   }
@@ -2467,7 +2479,7 @@ pub class ControlDb {
       defer { _ = st_exp.close() }
       bind_t(st_exp, 1, row.id)?
       _ = step_checked(st_exp)?
-      self.exec_sql("COMMIT;")?
+      self.commit_or_rollback()?
       committed = true
       return ControlError.new_err("unauthorized: join ticket expired")
     }
@@ -2481,7 +2493,7 @@ pub class ControlDb {
     bind_t(st_upd, 2, row.id)?
     _ = step_checked(st_upd)?
 
-    self.exec_sql("COMMIT;")?
+    self.commit_or_rollback()?
     committed = true
     JoinTicketRow {
       id: row.id,
@@ -2586,7 +2598,7 @@ pub class ControlDb {
     bind_i(st_c, 5, expires_at)?
     _ = step_checked(st_c)?
 
-    self.exec_sql("COMMIT;")?
+    self.commit_or_rollback()?
     committed = true
     NodeRow {
       id: node_id,
@@ -2659,7 +2671,7 @@ pub class ControlDb {
     defer { _ = st_chk.close() }
     bind_t(st_chk, 1, node_id)?
     if !step_checked(st_chk)? {
-      self.exec_sql("COMMIT;")?
+      self.commit_or_rollback()?
       committed = true
       return false
     }
@@ -2673,7 +2685,7 @@ pub class ControlDb {
     defer { _ = st_n.close() }
     bind_t(st_n, 1, node_id)?
     _ = step_checked(st_n)?
-    self.exec_sql("COMMIT;")?
+    self.commit_or_rollback()?
     committed = true
     true
   }
@@ -2935,7 +2947,7 @@ pub class ControlDb {
       defer { _ = st_exp.close() }
       bind_t(st_exp, 1, row.id)?
       _ = step_checked(st_exp)?
-      self.exec_sql("COMMIT;")?
+      self.commit_or_rollback()?
       committed = true
       return ControlError.new_err("unauthorized: tether ticket expired")
     }
@@ -2947,7 +2959,7 @@ pub class ControlDb {
     bind_i(st_upd, 1, ts)?
     bind_t(st_upd, 2, row.id)?
     _ = step_checked(st_upd)?
-    self.exec_sql("COMMIT;")?
+    self.commit_or_rollback()?
     committed = true
     row
   }
@@ -3087,7 +3099,7 @@ pub class ControlDb {
     bind_i(st_p, 3, ts)?
     _ = step_checked(st_p)?
 
-    self.exec_sql("COMMIT;")?
+    self.commit_or_rollback()?
     committed = true
     OrganizationRow { id: oid, name: n, owner_user_id: owner_user_id, created_at: ts }
   }
@@ -3174,7 +3186,7 @@ pub class ControlDb {
     bind_t(st, 2, uid)?
     bind_t(st, 3, role)?
     _ = step_checked(st)?
-    self.exec_sql("COMMIT;")?
+    self.commit_or_rollback()?
     committed = true
     OrgMemberRow { org_id: org_id, user_id: uid, email: uemail, role: role }
   }
@@ -3206,7 +3218,7 @@ pub class ControlDb {
     bind_t(st_r, 1, org_id)?
     bind_t(st_r, 2, user_id)?
     if !step_checked(st_r)? {
-      self.exec_sql("COMMIT;")?
+      self.commit_or_rollback()?
       committed = true
       return false
     }
@@ -3227,7 +3239,7 @@ pub class ControlDb {
     bind_t(st_del, 1, org_id)?
     bind_t(st_del, 2, user_id)?
     _ = step_checked(st_del)?
-    self.exec_sql("COMMIT;")?
+    self.commit_or_rollback()?
     committed = true
     true
   }
@@ -3329,7 +3341,7 @@ pub class ControlDb {
     defer { _ = st_chk.close() }
     bind_t(st_chk, 1, zone_id)?
     if !step_checked(st_chk)? {
-      self.exec_sql("COMMIT;")?
+      self.commit_or_rollback()?
       committed = true
       return false
     }
@@ -3361,7 +3373,7 @@ pub class ControlDb {
     bind_t(st, 1, status)?
     bind_t(st, 2, zone_id)?
     _ = step_checked(st)?
-    self.exec_sql("COMMIT;")?
+    self.commit_or_rollback()?
     committed = true
     true
   }
@@ -3427,7 +3439,7 @@ pub class ControlDb {
     if count > 0 {
       _ = self.bump_dns_zone_serial(zone_id)?
     }
-    self.exec_sql("COMMIT;")?
+    self.commit_or_rollback()?
     committed = true
     count
   }
@@ -4232,7 +4244,7 @@ pub class ControlDb {
     bind_t(st_s, 1, user_id)?
     bind_t(st_s, 2, keep_h)?
     _ = step_checked(st_s)?
-    self.exec_sql("COMMIT;")?
+    self.commit_or_rollback()?
     ok = true
   }
 
@@ -4335,7 +4347,7 @@ pub class ControlDb {
     bind_i(st, 3, exp)?
     bind_i(st, 4, ts)?
     _ = step_checked(st)?
-    self.exec_sql("COMMIT;")?
+    self.commit_or_rollback()?
     committed = true
     raw
   }
@@ -4365,7 +4377,7 @@ pub class ControlDb {
     bind_t(st_chk, 1, th)?
     bind_i(st_chk, 2, now)?
     if !step_checked(st_chk)? {
-      self.exec_sql("COMMIT;")?
+      self.commit_or_rollback()?
       committed = true
       return nil
     }
@@ -4389,7 +4401,7 @@ pub class ControlDb {
     bind_t(st_rev, 1, uid)?
     _ = step_checked(st_rev)?
 
-    self.exec_sql("COMMIT;")?
+    self.commit_or_rollback()?
     committed = true
     uid
   }
@@ -4451,7 +4463,7 @@ pub class ControlDb {
     bind_i(st_m, 5, ts)?
     _ = step_checked(st_m)?
 
-    self.exec_sql("COMMIT;")?
+    self.commit_or_rollback()?
     committed = true
     SupportTicketRow { id: tid, user_id: user_id, user_email: "", subject: subject.strip(), status: "unread", holder_user_id: "", created_at: ts, updated_at: ts }
   }

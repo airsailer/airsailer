@@ -97,17 +97,28 @@ export default function ServersView($$anchor, $$props) {
 		? store.data.computing.filter((c) => c.project_id === store.activeProject)
 		: store.data.computing);
 
+	let createModalSeq = 0;
+
 	async function openCreateModal() {
+		const seq = ++createModalSeq;
+
 		$.set(cName, '');
 		$.set(cCluster, store.data.clusters[0]?.id || 'cls_hil1', true);
 		$.set(cTier, 'ssd');
+		$.set(cDistro, $.get(distros)[0] || 'debian', true);
 		$.set(cCustomNode, '');
 		$.set(cCustomIp, '');
 		$.set(showAdvanced, false);
+		$.set(createMode, store.data.plans.length ? 'plan' : 'flexible', true);
 		$.set(showCreate, true);
 		await ensureServerCatalogs();
-		$.set(cDistro, $.get(distros)[0] || 'debian', true);
-		$.set(createMode, store.data.plans.length ? 'plan' : 'flexible', true);
+
+		if (!$.get(showCreate) || seq !== createModalSeq) return;
+		if (!$.get(distros).includes($.get(cDistro))) $.set(cDistro, $.get(distros)[0] || 'debian', true);
+
+		if ($.get(createMode) === 'flexible' && store.data.plans.length && !$.get(cPlanId)) {
+			$.set(createMode, 'plan');
+		}
 	}
 
 	async function submitCreate(e) {

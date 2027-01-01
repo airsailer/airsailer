@@ -441,6 +441,14 @@ fn test_tether_enrollment_and_live_mtls_ui {
   assert_true(tether_request_timeout_ms("POST", "/api/v1/services") == 300000, "mutating API call gets 300s tether timeout")
   assert_true(tether_request_timeout_ms("DELETE", "/api/v1/services/svc_1") == 300000, "DELETE API call gets 300s tether timeout")
   assert_true(tether_request_timeout_ms("GET", "/api/v1/services") == 15000, "GET API call keeps 15s tether timeout")
+  bad_gz_resp = build_tether_http_response("GET", "/api/v1/nodes", MtlsHttpReply {
+    status: 200,
+    body: "",
+    content_type: "application/json",
+    content_encoding: "gzip",
+    raw_body: "not-valid-gzip".bytes
+  }, false)
+  assert_true(bad_gz_resp.status == 502, "corrupt upstream gzip returns 502 instead of raw bytes to non-gzip client")
 }
 
 fn main {

@@ -372,7 +372,7 @@ export async function apiGet(path, opts = {}) {
 		}
 	}
 
-	const inflightKey = tok + '::' + key;
+	const inflightKey = tok + '::' + gen + '::' + key;
 
 	if (!opts.force && _inflight.has(inflightKey)) {
 		return _inflight.get(inflightKey);
@@ -394,11 +394,15 @@ export async function apiGet(path, opts = {}) {
 }
 
 export async function ensureServerCatalogs() {
+	const tok = store.token;
+
 	const [tpls, plans, fp] = await Promise.all([
 		apiGet('/api/v1/templates').catch(() => store.data.templates),
 		apiGet('/api/v1/plans').catch(() => store.data.plans),
 		apiGet('/api/v1/pricing/flexible').catch(() => store.data.flexPricing)
 	]);
+
+	if (tok !== store.token) return;
 
 	store.data.templates = tpls || [];
 	store.data.plans = plans || [];
