@@ -25,25 +25,26 @@
   color: var(--muted-foreground);
 }
 
-/* Opportunistic sticky sidebar: keeps the sidebar footer anchored to the bottom of the
-   visible viewport on tall pages while scrolling only the middle nav list when needed. */
-.shell > .sidebar {
-  position: sticky;
-  top: 0;
-  height: 100dvh;
-  max-height: 100dvh;
-  display: flex;
-  flex-direction: column;
-}
+/* Opportunistic sticky sidebar on desktop/tablet only: keeps mobile <=40rem drawer fixed. */
+@media not (max-width: 40rem) {
+  .shell > .sidebar {
+    position: sticky;
+    top: 0;
+    height: 100dvh;
+    max-height: 100dvh;
+    display: flex;
+    flex-direction: column;
+  }
 
-.shell > .sidebar > .sidebar-content {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-}
+  .shell > .sidebar > .sidebar-content {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+  }
 
-.shell > .sidebar > .sidebar-footer {
-  flex-shrink: 0;
+  .shell > .sidebar > .sidebar-footer {
+    flex-shrink: 0;
+  }
 }
 
 .as-rail-tip {
@@ -54,9 +55,29 @@
   inset: auto;
 }
 
+.popover, .menu {
+  max-width: calc(100vw - 1rem);
+}
+
+.table-wrap {
+  max-width: 100%;
+  -webkit-overflow-scrolling: touch;
+}
+
+.topbar .breadcrumb {
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+
+.topbar .breadcrumb li {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .as-node-popover {
-  min-width: 18rem;
-  max-width: 24rem;
+  min-width: min(18rem, calc(100vw - 2rem));
+  max-width: min(24rem, calc(100vw - 2rem));
 }
 
 .as-kv-row {
@@ -145,7 +166,7 @@
 /* OS distribution cards & plan radio list */
 .as-os-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(10.5rem, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(10.5rem, 100%), 1fr));
   gap: 0.5rem;
 }
 .as-os-card {
@@ -324,3 +345,36 @@
   cursor: pointer;
 }
 .as-server-pick-row:hover { background: var(--muted); }
+
+/* Responsive breakpoints: Tablet (<= 900px) & Mobile (<= 640px) */
+@media (max-width: 56.25rem) {
+  .col-1-4, .col-1-3 { --p: 0.5; }
+  .col-2-3, .card .col-1-2 { --p: 1; }
+  .card-header:has(.card-action) {
+    grid-template-columns: 1fr;
+    gap: 0.75rem;
+  }
+  .card-header:has(.card-action) .card-action {
+    grid-column: 1;
+    grid-row: auto;
+    justify-self: start;
+  }
+}
+
+@media (max-width: 40rem) {
+  .shell-body { padding: 0.75rem; }
+  .topbar { padding-inline: 0.5rem; }
+  .topbar .breadcrumb > li:not([aria-current="page"]) { display: none; }
+  .as-page-header > .cluster,
+  .as-page-header > form { width: 100%; }
+  .as-page-header .input,
+  .as-page-header .select {
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: 100%;
+  }
+  .as-plan-radios { grid-template-columns: 1fr; }
+  .as-wizard-step:not(.as-wizard-active) .as-wizard-label { display: none; }
+  .as-wizard-line { min-width: 0.5rem; }
+  .dialog { padding: 1rem; }
+}

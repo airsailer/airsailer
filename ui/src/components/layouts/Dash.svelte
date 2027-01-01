@@ -117,7 +117,7 @@
         <span class="sr-only">Open menu</span>
       </button>
       <hr class="separator separator-vertical" style="height: 1rem" />
-      <nav aria-label="breadcrumb" style="flex: 1">
+      <nav aria-label="breadcrumb" style="flex: 1; min-width: 0; overflow: hidden">
         <ol class="breadcrumb">
           <li>{activeProjObj?.name || 'Airsailer'}</li>
           <li class="breadcrumb-sep" aria-hidden="true">/</li>
@@ -125,7 +125,7 @@
         </ol>
       </nav>
 
-      <div class="cluster" style="--cluster-gap: 0.375rem; align-items: center">
+      <div class="cluster" style="--cluster-gap: 0.375rem; align-items: center; flex-wrap: nowrap; flex-shrink: 0">
         <button
           class="button button-ghost button-icon"
           type="button"
@@ -160,7 +160,7 @@
           tabindex="-1"
           data-side="bottom"
           data-align="end"
-          style="min-width: 19rem; max-height: 22rem; overflow-y: auto; padding: 0.5rem"
+          style="width: min(19rem, calc(100vw - 1rem)); min-width: 0; max-height: 22rem; overflow-y: auto; padding: 0.5rem"
           ontoggle={on_menu_toggle}
           onkeydown={menu_keydown}
         >

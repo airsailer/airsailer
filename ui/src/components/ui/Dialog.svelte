@@ -31,7 +31,7 @@
 <dialog
   bind:this={dlg}
   class="dialog"
-  style="max-width: {maxWidth}; max-height: 90vh; overflow-y: auto"
+  style="width: min(calc(100vw - 2rem), {maxWidth}); max-width: calc(100vw - 2rem); max-height: 90dvh; overflow-y: auto"
   aria-label={title}
   onclose={handleClose}
   onclick={handleBackdropClick}
