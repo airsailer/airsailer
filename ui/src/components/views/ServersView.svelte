@@ -1,5 +1,5 @@
 <script>
-  import { store, api, notify, openConfirm, loadTab, isAdmin, fmtRam, fmtUsd, ensureServerCatalogs } from '../store.svelte';
+  import { store, api, notify, openConfirm, loadTab, isAdmin, fmtRam, fmtUsd, ensureServerCatalogs, copyText } from '../store.svelte';
   import Dialog from '../ui/Dialog.svelte';
 
   let showCreate = $state(false);
@@ -57,11 +57,22 @@
     return Math.round(Number(cVcpus) * fp.cpu_cents_mo + (Number(cRam) / 1024) * fp.ram_gb_cents_mo + Number(cDisk) * storRate);
   });
 
+  let srvSearch = $state('');
   let projectContainers = $derived(
-    store.activeProject
+    (store.activeProject
       ? store.data.computing.filter(c => c.project_id === store.activeProject)
       : store.data.computing
+    ).filter(c => {
+      const q = srvSearch.trim().toLowerCase();
+      return !q || `${c.name} ${c.primary_ip || ''} ${c.template} ${c.distro_release} ${c.state}`.toLowerCase().includes(q);
+    })
   );
+
+  function regionForContainer(c) {
+    const nd = store.data.nodes.find(n => n.id === c.node_id);
+    const cl = store.data.clusters.find(x => x.id === (nd?.cluster_id || 'cls_hil1'));
+    return cl ? cl.code : 'hil1';
+  }
 
   let createModalSeq = 0;
 
@@ -216,13 +227,20 @@
   }
 </script>
 
+<header class="as-page-header">
+  <div>
+    <h1 class="as-page-title">Cloud Servers</h1>
+    <p class="as-page-desc">Zero-overprovisioning cloud servers with automatic IP assignment, online resize, and auto-recovery monitors.</p>
+  </div>
+  <div class="cluster" style="--cluster-gap: 0.5rem">
+    <input class="input" type="search" style="width: 14rem" placeholder="Search name, IP, OS…" bind:value={srvSearch} />
+    <button class="button button-sm" type="button" onclick={openCreateModal}>+ Create Cloud Server</button>
+  </div>
+</header>
+
 <div class="card">
   <div class="card-header">
-    <div class="card-title">Cloud Servers</div>
-    <div class="card-description">Zero-overprovisioning cloud servers with automatic IP assignment, online resize, and auto-recovery monitors.</div>
-    <div class="card-action">
-      <button class="button button-sm" type="button" onclick={openCreateModal}>+ Create Cloud Server</button>
-    </div>
+    <div class="card-title">Active Servers ({projectContainers.length})</div>
   </div>
   <div class="card-content">
     <div class="table-wrap">
@@ -230,6 +248,7 @@
         <thead>
           <tr>
             <th>Name</th>
+            <th>Region</th>
             <th>OS</th>
             <th>Resources</th>
             <th>IP Address</th>
@@ -241,9 +260,17 @@
           {#each projectContainers as c (c.id)}
             <tr>
               <td style="font-weight: 500">{c.name}</td>
+              <td><span class="badge badge-outline as-mono">{regionForContainer(c)}</span></td>
               <td>{c.template} / {c.distro_release}</td>
               <td class="as-mono">{c.vcpus} vCPU · {fmtRam(c.ram_mb)} · {c.disk_gb} GB</td>
-              <td class="as-mono">{c.primary_ip || '—'}</td>
+              <td class="as-mono">
+                {#if c.primary_ip}
+                  <span>{c.primary_ip}</span>
+                  <button class="button button-ghost button-sm" type="button" style="margin-left: 0.25rem" onclick={() => copyText(c.primary_ip, 'IP copied')}>Copy</button>
+                {:else}
+                  —
+                {/if}
+              </td>
               <td>
                 <span class="badge {c.state === 'RUNNING' ? 'badge-secondary' : 'badge-outline'}">{c.state}</span>
               </td>

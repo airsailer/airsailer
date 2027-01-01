@@ -3,7 +3,7 @@ import { store, api, notify, openConfirm, loadTab } from "/components/store.js";
 
 var root = $.from_html(`<tr><td class="as-mono" style="font-weight: 500"> </td><td class="as-mono"> </td><td><span class="badge badge-secondary"> </span></td><td><button class="button button-destructive button-sm" type="button">Remove</button></td></tr>`);
 var root_1 = $.from_html(`<tr><td colspan="4" class="as-muted">No nameservers configured yet.</td></tr>`);
-var root_2 = $.from_html(`<div class="stack" style="--stack-gap: 1rem"><div class="card"><div class="card-header"><div class="card-title">Platform Managed DNS Service (NSD)</div> <div class="card-description">Optional authoritative DNS service. When disabled, DNS navigation is hidden from tenants.</div></div> <div class="card-content"><form><div class="field-group"><label class="cluster" style="--cluster-gap: 0.5rem; cursor: pointer"><input type="checkbox" class="checkbox"/> <span>Enable Managed DNS Service for Tenants</span></label> <div class="field"><label class="label" for="dns_base">Base Nameserver Subdomain</label> <input class="input as-mono" id="dns_base" placeholder="ns.airsailer.io" required=""/></div> <div><button class="button button-sm" type="submit">Save DNS Service Settings</button></div></div></form></div></div> <div class="card"><div class="card-header"><div class="card-title">Authoritative Nameserver Pool</div> <div class="card-description"> </div></div> <div class="card-content"><form style="margin-bottom: 1rem"><div class="section" style="--gap: 0.75rem"><div class="col col-1-3"><div class="field"><label class="label" for="ns_lbl">Label</label><input class="input as-mono" id="ns_lbl" placeholder="mountain" required=""/></div></div> <div class="col col-1-3"><div class="field"><label class="label" for="ns_ip">Public IPv4</label><input class="input as-mono" id="ns_ip" placeholder="147.135.39.208" required=""/></div></div> <div class="col col-1-3" style="display: flex; align-items: end"><button class="button button-sm" type="submit">+ Add Nameserver</button></div></div></form> <div class="table-wrap"><table class="table"><thead><tr><th>FQDN</th><th>Public IP</th><th>Status</th><th>Action</th></tr></thead><tbody></tbody></table></div></div></div></div>`);
+var root_2 = $.from_html(`<header class="as-page-header"><div><h1 class="as-page-title">DNS Service (Admin)</h1> <p class="as-page-desc">Enable or disable authoritative NSD DNS hosting and manage the platform nameserver pool.</p></div></header> <div class="stack" style="--stack-gap: 1rem"><div class="card"><div class="card-header"><div class="card-title">Platform Managed DNS Service (NSD)</div> <div class="card-description">Optional authoritative DNS service. When disabled, DNS navigation is hidden from tenants.</div></div> <div class="card-content"><form><div class="field-group"><label class="cluster" style="--cluster-gap: 0.5rem; cursor: pointer"><input type="checkbox" class="checkbox"/> <span>Enable Managed DNS Service for Tenants</span></label> <div class="field"><label class="label" for="dns_base">Base Nameserver Subdomain</label> <input class="input as-mono" id="dns_base" placeholder="ns.airsailer.io" required=""/></div> <div><button class="button button-sm" type="submit">Save DNS Service Settings</button></div></div></form></div></div> <div class="card"><div class="card-header"><div class="card-title">Authoritative Nameserver Pool</div> <div class="card-description"> </div></div> <div class="card-content"><form style="margin-bottom: 1rem"><div class="section" style="--gap: 0.75rem"><div class="col col-1-3"><div class="field"><label class="label" for="ns_lbl">Label</label><input class="input as-mono" id="ns_lbl" placeholder="mountain" required=""/></div></div> <div class="col col-1-3"><div class="field"><label class="label" for="ns_ip">Public IPv4</label><input class="input as-mono" id="ns_ip" placeholder="147.135.39.208" required=""/></div></div> <div class="col col-1-3" style="display: flex; align-items: end"><button class="button button-sm" type="submit">+ Add Nameserver</button></div></div></form> <div class="table-wrap"><table class="table"><thead><tr><th>FQDN</th><th>Public IP</th><th>Status</th><th>Action</th></tr></thead><tbody></tbody></table></div></div></div></div>`, 1);
 
 export default function AdminDnsView($$anchor, $$props) {
 	$.push($$props, true);
@@ -64,7 +64,8 @@ export default function AdminDnsView($$anchor, $$props) {
 		});
 	}
 
-	var div = root_2();
+	var fragment = root_2();
+	var div = $.sibling($.first_child(fragment), 2);
 	var div_1 = $.child(div);
 	var div_2 = $.sibling($.child(div_1), 2);
 	var form = $.child(div_2);
@@ -180,7 +181,7 @@ export default function AdminDnsView($$anchor, $$props) {
 	$.event('submit', form_1, addNameserver);
 	$.bind_value(input_2, () => $.get(nsLabel), ($$value) => $.set(nsLabel, $$value));
 	$.bind_value(input_3, () => $.get(nsIp), ($$value) => $.set(nsIp, $$value));
-	$.append($$anchor, div);
+	$.append($$anchor, fragment);
 	$.pop();
 }
 

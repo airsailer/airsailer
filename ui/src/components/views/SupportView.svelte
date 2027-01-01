@@ -92,14 +92,21 @@
   }
 </script>
 
+<header class="as-page-header">
+  <div>
+    <h1 class="as-page-title">Support</h1>
+    <p class="as-page-desc">Open and manage technical support tickets with platform staff.</p>
+  </div>
+  <div>
+    <button class="button button-sm" type="button" onclick={() => { showNew = true; }}>+ New Ticket</button>
+  </div>
+</header>
+
 <div class="section" style="--gap: 1rem">
   <div class="col col-1-2">
     <div class="card">
       <div class="card-header">
-        <div class="card-title">Support Tickets</div>
-        <div class="card-action">
-          <button class="button button-sm" type="button" onclick={() => { showNew = true; }}>+ New Ticket</button>
-        </div>
+        <div class="card-title">Tickets ({filteredTickets.length})</div>
       </div>
       <div class="card-content">
         {#if isStaff()}

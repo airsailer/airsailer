@@ -1,11 +1,13 @@
 <script>
   import { goto } from 'alumna';
-  import { store, api, notify, openConfirm, loadTab } from '../store.svelte';
+  import { store, api, notify, openConfirm, loadTab, copyText } from '../store.svelte';
   import Dialog from '../ui/Dialog.svelte';
 
   let showZoneModal = $state(false);
   let showRecModal = $state(false);
+  let editingRecId = $state('');
   let showBindModal = $state(false);
+  let recSearch = $state('');
 
   let zDomain = $state('');
   let rName = $state('@');
@@ -25,6 +27,38 @@
   }
 
   let activeZone = $derived(store.data.dns.find(z => z.id === store.data.activeZoneId) || null);
+  let filteredRecords = $derived(
+    store.data.dnsRecords.filter(r => {
+      const q = recSearch.trim().toLowerCase();
+      return !q || `${r.name} ${r.rtype} ${r.value}`.toLowerCase().includes(q);
+    })
+  );
+
+  function openNewRecord() {
+    editingRecId = '';
+    rName = '@'; rType = 'A'; rValue = ''; rTtl = 300; rPrio = 0;
+    showRecModal = true;
+  }
+
+  function openEditRecord(rec) {
+    editingRecId = rec.id;
+    rName = rec.name || '@';
+    rType = rec.rtype || 'A';
+    rValue = rec.value || '';
+    rTtl = rec.ttl || 300;
+    rPrio = rec.priority || 0;
+    showRecModal = true;
+  }
+
+  async function exportBind() {
+    if (!activeZone) return;
+    try {
+      const r = await api('GET', `/api/v1/dns/zones/${encodeURIComponent(activeZone.id)}/zonefile`);
+      await copyText(r.zonefile || '', `BIND zonefile for '${activeZone.domain}' copied`);
+    } catch (err) {
+      notify(err.message, true);
+    }
+  }
 
   function selectZone(id) {
     store.data.activeZoneId = id;
@@ -80,17 +114,24 @@
   async function createRecord(e) {
     e.preventDefault();
     if (!activeZone) return;
+    const payload = {
+      name: rName.trim(),
+      rtype: rType,
+      value: rValue.trim(),
+      ttl: Number(rTtl) || 300,
+      priority: Number(rPrio) || 0
+    };
     try {
-      await api('POST', `/api/v1/dns/zones/${encodeURIComponent(activeZone.id)}/records`, {
-        name: rName.trim(),
-        rtype: rType,
-        value: rValue.trim(),
-        ttl: Number(rTtl) || 300,
-        priority: Number(rPrio) || 0
-      });
+      if (editingRecId) {
+        await api('PUT', `/api/v1/dns/zones/${encodeURIComponent(activeZone.id)}/records/${encodeURIComponent(editingRecId)}`, payload);
+        notify('DNS record updated');
+      } else {
+        await api('POST', `/api/v1/dns/zones/${encodeURIComponent(activeZone.id)}/records`, payload);
+        notify('DNS record added');
+      }
       showRecModal = false;
+      editingRecId = '';
       rName = '@'; rValue = '';
-      notify('DNS record added');
       await loadTab('dns', true, activeZone.id);
     } catch (err) {
       notify(err.message, true);
@@ -131,14 +172,20 @@
   }
 </script>
 
+<header class="as-page-header">
+  <div>
+    <h1 class="as-page-title">Managed DNS</h1>
+    <p class="as-page-desc">Stage records or import BIND zonefiles immediately; propagation activates once domain nameservers match your assigned pair.</p>
+  </div>
+  <div>
+    <button class="button button-sm" type="button" onclick={() => { showZoneModal = true; }}>+ Add Domain</button>
+  </div>
+</header>
+
 <div class="stack" style="--stack-gap: 1rem">
   <div class="card">
     <div class="card-header">
-      <div class="card-title">Managed DNS Zones</div>
-      <div class="card-description">Stage records or import BIND zonefiles immediately; propagation activates once domain nameservers match your assigned pair.</div>
-      <div class="card-action">
-        <button class="button button-sm" type="button" onclick={() => { showZoneModal = true; }}>+ Add Domain</button>
-      </div>
+      <div class="card-title">DNS Zones ({store.data.dns.length})</div>
     </div>
     <div class="card-content">
       <div class="table-wrap">
@@ -146,14 +193,20 @@
           <thead><tr><th>Domain</th><th>Status</th><th>Assigned Nameservers</th><th>Actions</th></tr></thead>
           <tbody>
             {#each store.data.dns as z (z.id)}
-              <tr>
+              {@const nsList = parseNsList(z.assigned_ns_json)}
+              <tr style={z.id === store.data.activeZoneId ? 'background: var(--muted)' : ''}>
                 <td>
                   <button class="button button-ghost button-sm" type="button" onclick={() => selectZone(z.id)}>
                     <strong class="as-mono">{z.domain}</strong>
                   </button>
                 </td>
                 <td><span class="badge {z.status === 'active' ? 'badge-secondary' : 'badge-outline'}">{z.status}</span></td>
-                <td class="as-mono" style="font-size: var(--text-xs)">{parseNsList(z.assigned_ns_json).join(', ') || '—'}</td>
+                <td class="as-mono" style="font-size: var(--text-xs)">
+                  <span>{nsList.join(', ') || '—'}</span>
+                  {#if nsList.length > 0}
+                    <button class="button button-ghost button-sm" type="button" style="margin-left: 0.25rem" onclick={() => copyText(nsList.join('\n'), 'Nameservers copied')}>Copy</button>
+                  {/if}
+                </td>
                 <td>
                   <div class="cluster" style="--cluster-gap: 0.375rem">
                     {#if z.status !== 'active'}
@@ -175,29 +228,37 @@
   {#if activeZone}
     <div class="card">
       <div class="card-header">
-        <div class="card-title">Records — {activeZone.domain}</div>
+        <div class="card-title">Records — {activeZone.domain} ({filteredRecords.length})</div>
         <div class="card-action">
           <div class="cluster" style="--cluster-gap: 0.5rem">
+            <input class="input" type="search" style="width: 12rem" placeholder="Filter records…" bind:value={recSearch} />
+            <button class="button button-outline button-sm" type="button" onclick={exportBind}>Export BIND</button>
             <button class="button button-outline button-sm" type="button" onclick={() => { showBindModal = true; }}>Import BIND</button>
-            <button class="button button-sm" type="button" onclick={() => { showRecModal = true; }}>+ Add Record</button>
+            <button class="button button-sm" type="button" onclick={openNewRecord}>+ Add Record</button>
           </div>
         </div>
       </div>
       <div class="card-content">
         <div class="table-wrap">
           <table class="table">
-            <thead><tr><th>Name</th><th>Type</th><th>Value</th><th>TTL</th><th>Action</th></tr></thead>
+            <thead><tr><th>Name</th><th>Type</th><th>Value</th><th>TTL</th><th>Priority</th><th>Actions</th></tr></thead>
             <tbody>
-              {#each store.data.dnsRecords as rec (rec.id)}
+              {#each filteredRecords as rec (rec.id)}
                 <tr>
                   <td class="as-mono">{rec.name}</td>
                   <td><span class="badge badge-outline">{rec.rtype}</span></td>
-                  <td class="as-mono" style="max-width: 24rem; overflow: hidden; text-overflow: ellipsis">{rec.value}</td>
+                  <td class="as-mono" style="max-width: 22rem; overflow: hidden; text-overflow: ellipsis">{rec.value}</td>
                   <td class="as-mono">{rec.ttl}</td>
-                  <td><button class="button button-destructive button-sm" type="button" onclick={() => deleteRecord(rec)}>Delete</button></td>
+                  <td class="as-mono">{rec.rtype === 'MX' || rec.rtype === 'SRV' ? rec.priority : '—'}</td>
+                  <td>
+                    <div class="cluster" style="--cluster-gap: 0.375rem">
+                      <button class="button button-outline button-sm" type="button" onclick={() => openEditRecord(rec)}>Edit</button>
+                      <button class="button button-destructive button-sm" type="button" onclick={() => deleteRecord(rec)}>Delete</button>
+                    </div>
+                  </td>
                 </tr>
               {:else}
-                <tr><td colspan="5" class="as-muted">No DNS records yet.</td></tr>
+                <tr><td colspan="6" class="as-muted">No DNS records yet.</td></tr>
               {/each}
             </tbody>
           </table>
@@ -219,7 +280,7 @@
   </form>
 </Dialog>
 
-<Dialog open={showRecModal} title={`Add DNS Record — ${activeZone?.domain || ''}`} onclose={() => { showRecModal = false; }}>
+<Dialog open={showRecModal} title={`${editingRecId ? 'Edit' : 'Add'} DNS Record — ${activeZone?.domain || ''}`} onclose={() => { showRecModal = false; }}>
   <form onsubmit={createRecord}>
     <div class="field-group">
       <div class="section" style="--gap: 0.75rem">

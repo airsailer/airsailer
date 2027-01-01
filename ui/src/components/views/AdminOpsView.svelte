@@ -54,6 +54,16 @@
     }
   }
 
+  $effect(() => {
+    if (!staffUserId) return;
+    const uid = staffUserId;
+    api('GET', `/api/v1/admin/staff/${encodeURIComponent(uid)}/permissions`)
+      .then(r => {
+        if (staffUserId === uid) staffPerms = r.permissions || '';
+      })
+      .catch(() => {});
+  });
+
   async function saveStaffPerms(e) {
     e.preventDefault();
     if (!staffUserId) { notify('Select a user first', true); return; }
@@ -67,6 +77,13 @@
     }
   }
 </script>
+
+<header class="as-page-header">
+  <div>
+    <h1 class="as-page-title">Email &amp; Support</h1>
+    <p class="as-page-desc">Configure encrypted SMTP email relay, optional customer ticketing, and granular staff permissions.</p>
+  </div>
+</header>
 
 <div class="stack" style="--stack-gap: 1rem">
   <div class="card">

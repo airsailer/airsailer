@@ -4,9 +4,47 @@
   import Dialog from '../ui/Dialog.svelte';
 
   let showCreate = $state(false);
+  let renameTarget = $state(null);
+  let renameVal = $state('');
   let orgName = $state('');
   let invEmail = $state('');
   let invRole = $state('member');
+
+  function openRenameOrg(o) {
+    renameTarget = o;
+    renameVal = o.name;
+  }
+
+  async function submitRenameOrg(e) {
+    e.preventDefault();
+    if (!renameTarget) return;
+    try {
+      await api('PATCH', `/api/v1/orgs/${encodeURIComponent(renameTarget.id)}`, { name: renameVal.trim() });
+      renameTarget = null;
+      notify('Organization renamed');
+      await loadTab('orgs', true);
+    } catch (err) {
+      notify(err.message, true);
+    }
+  }
+
+  function deleteOrg(o) {
+    openConfirm(
+      `Delete organization '${o.name}'?`,
+      'Organizations owning active cloud servers cannot be deleted.',
+      'Delete Organization',
+      async () => {
+        try {
+          await api('DELETE', `/api/v1/orgs/${encodeURIComponent(o.id)}`);
+          if (store.data.activeOrgId === o.id) store.data.activeOrgId = '';
+          notify(`Organization '${o.name}' deleted`);
+          await loadTab('orgs', true);
+        } catch (err) {
+          notify(err.message, true);
+        }
+      }
+    );
+  }
 
   let activeOrg = $derived(store.orgs.find(o => o.id === store.data.activeOrgId) || null);
 
@@ -63,12 +101,21 @@
   }
 </script>
 
+<header class="as-page-header">
+  <div>
+    <h1 class="as-page-title">Organizations</h1>
+    <p class="as-page-desc">Share projects, servers, and DNS zones across team members with role-based access.</p>
+  </div>
+  <div>
+    <button class="button button-sm" type="button" onclick={() => { showCreate = true; }}>+ New Organization</button>
+  </div>
+</header>
+
 <div class="section" style="--gap: 1rem">
   <div class="col col-1-2">
     <div class="card">
       <div class="card-header">
-        <div class="card-title">Organizations</div>
-        <div class="card-action"><button class="button button-sm" type="button" onclick={() => { showCreate = true; }}>+ New Org</button></div>
+        <div class="card-title">Your Organizations ({store.orgs.length})</div>
       </div>
       <div class="card-content">
         <div class="stack" style="--stack-gap: 0.5rem">
@@ -95,7 +142,15 @@
   <div class="col col-1-2">
     {#if activeOrg}
       <div class="card">
-        <div class="card-header"><div class="card-title">Members — {activeOrg.name}</div></div>
+        <div class="card-header">
+          <div class="card-title">Members — {activeOrg.name}</div>
+          <div class="card-action">
+            <div class="cluster" style="--cluster-gap: 0.375rem">
+              <button class="button button-outline button-sm" type="button" onclick={() => openRenameOrg(activeOrg)}>Rename</button>
+              <button class="button button-destructive button-sm" type="button" onclick={() => deleteOrg(activeOrg)}>Delete</button>
+            </div>
+          </div>
+        </div>
         <div class="card-content">
           <form onsubmit={inviteMember} style="margin-bottom: 1rem">
             <div class="section" style="--gap: 0.5rem">
@@ -132,6 +187,18 @@
     {/if}
   </div>
 </div>
+
+<Dialog open={Boolean(renameTarget)} title="Rename Organization" maxWidth="28rem" onclose={() => { renameTarget = null; }}>
+  <form onsubmit={submitRenameOrg}>
+    <div class="field-group">
+      <div class="field"><label class="label" for="og_rn">New Organization Name</label><input class="input" id="og_rn" bind:value={renameVal} required /></div>
+      <div class="dialog-footer">
+        <button class="button button-outline" type="button" onclick={() => { renameTarget = null; }}>Cancel</button>
+        <button class="button" type="submit">Save Name</button>
+      </div>
+    </div>
+  </form>
+</Dialog>
 
 <Dialog open={showCreate} title="Create Organization" onclose={() => { showCreate = false; }}>
   <form onsubmit={createOrg}>

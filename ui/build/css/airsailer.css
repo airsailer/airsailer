@@ -1,5 +1,30 @@
 /* Minimal Airsailer-specific layout helpers built strictly on Alumna ShadCN OKLCH tokens. */
 
+/* Dedicated page-level header outside card borders for crisp typography hierarchy. */
+.as-page-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 0.75rem 1rem;
+  padding-bottom: 0.25rem;
+}
+
+.as-page-title {
+  margin: 0;
+  font-size: 1.5rem;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  color: var(--foreground);
+}
+
+.as-page-desc {
+  margin: 0.25rem 0 0;
+  font-size: var(--text-sm);
+  color: var(--muted-foreground);
+}
+
 /* Opportunistic sticky sidebar: keeps the sidebar footer anchored to the bottom of the
    visible viewport on tall pages while scrolling only the middle nav list when needed. */
 .shell > .sidebar {

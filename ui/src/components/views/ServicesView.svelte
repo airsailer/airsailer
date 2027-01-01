@@ -93,13 +93,19 @@
   }
 </script>
 
+<header class="as-page-header">
+  <div>
+    <h1 class="as-page-title">{title}</h1>
+    <p class="as-page-desc">Declarative single-node and clustered managed services compiled from curated recipes.</p>
+  </div>
+  <div>
+    <button class="button button-sm" type="button" onclick={openCreate}>+ Deploy Service</button>
+  </div>
+</header>
+
 <div class="card">
   <div class="card-header">
-    <div class="card-title">{title}</div>
-    <div class="card-description">Declarative single-node and clustered managed services compiled from curated recipes.</div>
-    <div class="card-action">
-      <button class="button button-sm" type="button" onclick={openCreate}>+ Deploy Service</button>
-    </div>
+    <div class="card-title">Deployed Services ({services.length})</div>
   </div>
   <div class="card-content">
     <div class="table-wrap">

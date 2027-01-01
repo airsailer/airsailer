@@ -20,6 +20,14 @@
     return ct.id;
   }
 
+  function fmtDomains(raw) {
+    try {
+      const arr = JSON.parse(raw || '[]');
+      if (Array.isArray(arr) && arr.length) return arr.join(', ');
+    } catch {}
+    return raw && raw !== '[]' ? raw : '—';
+  }
+
   let projectProxies = $derived(
     store.activeProject
       ? store.data.applications.filter(p => p.project_id === store.activeProject)
@@ -70,13 +78,19 @@
   }
 </script>
 
+<header class="as-page-header">
+  <div>
+    <h1 class="as-page-title">Applications &amp; HA Proxies</h1>
+    <p class="as-page-desc">Same-host-first transparent Nginx HTTP(S) and TCP Stream proxies with automatic TLS termination.</p>
+  </div>
+  <div>
+    <button class="button button-sm" type="button" onclick={() => { showCreate = true; }}>+ New Proxy</button>
+  </div>
+</header>
+
 <div class="card">
   <div class="card-header">
-    <div class="card-title">Applications & HA Proxies</div>
-    <div class="card-description">Same-host-first Nginx HTTP(S) and TCP Stream proxies with automatic TLS termination.</div>
-    <div class="card-action">
-      <button class="button button-sm" type="button" onclick={() => { showCreate = true; }}>+ New Proxy</button>
-    </div>
+    <div class="card-title">Edge Proxies ({projectProxies.length})</div>
   </div>
   <div class="card-content">
     <div class="table-wrap">
@@ -89,7 +103,7 @@
               <td><span class="badge badge-outline">{p.kind}</span></td>
               <td><span class="badge badge-secondary">{p.visibility}</span></td>
               <td class="as-mono">{p.listen_port}</td>
-              <td class="as-mono" style="font-size: var(--text-xs)">{p.domains_json}</td>
+              <td class="as-mono" style="font-size: var(--text-xs)">{fmtDomains(p.domains_json)}</td>
               <td><button class="button button-destructive button-sm" type="button" onclick={() => deleteProxy(p)}>Delete</button></td>
             </tr>
           {:else}

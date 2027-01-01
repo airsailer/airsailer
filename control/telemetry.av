@@ -78,6 +78,10 @@ pub fn poll_all_nodes_once(
             n.id, status, lxcfs_ok, total_cores, total_ram_mb, used_ram_mb, tp_data, tp_meta, alert,
             total_storage_gb, used_storage_gb
           )
+          arch = (doc.str("arch") ?? "").strip().to_lower()
+          if arch == "amd64" || arch == "arm64" {
+            _ = cdb.update_node_arch(n.id, arch)
+          }
           online = online + 1
           if alert == "warning" { warnings = warnings + 1 }
           if alert == "critical" { criticals = criticals + 1 }

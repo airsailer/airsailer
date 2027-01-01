@@ -1,5 +1,5 @@
 <script>
-  import { store, api, notify, openConfirm, loadTab } from '../store.svelte';
+  import { store, api, notify, openConfirm, loadTab, copyText } from '../store.svelte';
   import Dialog from '../ui/Dialog.svelte';
 
   let showEnroll = $state(false);
@@ -41,13 +41,19 @@
   }
 </script>
 
+<header class="as-page-header">
+  <div>
+    <h1 class="as-page-title">Airsailer Tether</h1>
+    <p class="as-page-desc">Zero-trust mTLS workstation access. Once enrolled, admin and staff logins are locked exclusively to Tether.</p>
+  </div>
+  <div>
+    <button class="button button-sm" type="button" onclick={() => { enrollResult = null; showEnroll = true; }}>+ Enroll Tether Device</button>
+  </div>
+</header>
+
 <div class="card">
   <div class="card-header">
-    <div class="card-title">Airsailer Tether Devices</div>
-    <div class="card-description">Zero-trust mTLS workstation access. Once at least one device is enrolled, admin and staff logins are locked exclusively to Tether.</div>
-    <div class="card-action">
-      <button class="button button-sm" type="button" onclick={() => { enrollResult = null; showEnroll = true; }}>+ Enroll Tether Device</button>
-    </div>
+    <div class="card-title">Enrolled Workstations ({store.data.tether.length})</div>
   </div>
   <div class="card-content">
     <div class="table-wrap">
@@ -81,6 +87,7 @@
       <div class="alert"><div class="alert-title">Run on your workstation:</div></div>
       <pre class="as-pre">{enrollResult.enroll_command}</pre>
       <div class="dialog-footer">
+        <button class="button button-outline" type="button" onclick={() => copyText(enrollResult.enroll_command, 'Enrollment command copied')}>Copy Command</button>
         <button class="button" type="button" onclick={() => { showEnroll = false; }}>Done</button>
       </div>
     </div>

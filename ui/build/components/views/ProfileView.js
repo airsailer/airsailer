@@ -9,7 +9,7 @@ var root_3 = $.from_svg(`<rect width="1" height="1" fill="#000000"></rect>`);
 var root_4 = $.from_html(`<div style="display: flex; justify-content: center; padding: 0.75rem; background: #ffffff; border-radius: var(--radius-md); width: fit-content; margin: 0 auto"><svg width="184" height="184" role="img" aria-label="2FA QR Code" shape-rendering="crispEdges"><rect x="-4" y="-4" fill="#ffffff"></rect><!></svg></div>`);
 var root_5 = $.from_html(`<div class="stack" style="--stack-gap: 0.75rem"><!> <div class="stack" style="--stack-gap: 0.25rem"><span class="as-muted" style="font-size: var(--text-xs)">Manual Setup Key (Base32)</span> <div class="cluster" style="--cluster-gap: 0.5rem"><code class="as-mono" style="padding: 0.375rem 0.5rem; background: var(--muted); border-radius: var(--radius-sm); font-size: var(--text-xs); word-break: break-all"> </code> <button class="button button-outline button-sm" type="button">Copy Key</button></div></div> <form><div class="field-group"><div class="field"><label class="label" for="prof_totp_code">6-Digit Verification Code</label> <input class="input as-mono" id="prof_totp_code" placeholder="123456" maxlength="6" inputmode="numeric" required=""/></div> <div class="cluster" style="--cluster-gap: 0.5rem"><button class="button" type="submit"> </button> <button class="button button-outline" type="button">Cancel</button></div></div></form></div>`);
 var root_6 = $.from_html(`<div class="stack" style="--stack-gap: 0.75rem"><p class="as-muted" style="font-size: var(--text-sm)">2FA is not yet enabled on your account. Scan the offline QR code or enter the Base32 key in your authenticator app.</p> <div><button class="button" type="button"> </button></div></div>`);
-var root_7 = $.from_html(`<div class="stack" style="--stack-gap: 1rem"><div class="card"><div class="card-header"><div class="card-title">Account Profile</div> <div class="card-description">Identity, transport security, and active session details</div></div> <div class="card-content"><div class="section" style="--gap: 1rem"><div class="col col-1-3"><div class="stack" style="--stack-gap: 0.25rem"><span class="as-muted" style="font-size: var(--text-xs)">Email</span> <span style="font-weight: 500"> </span></div></div> <div class="col col-1-3"><div class="stack" style="--stack-gap: 0.25rem"><span class="as-muted" style="font-size: var(--text-xs)">Platform Role</span> <span><span class="badge badge-secondary"> </span></span></div></div> <div class="col col-1-3"><div class="stack" style="--stack-gap: 0.25rem"><span class="as-muted" style="font-size: var(--text-xs)">Connection Transport</span> <span><!></span></div></div></div></div></div> <div class="section" style="--gap: 1rem"><div class="col col-1-2"><div class="card"><div class="card-header"><div class="card-title">Change Password</div> <div class="card-description">Updating your password automatically revokes all other active sessions.</div></div> <div class="card-content"><form><div class="field-group"><div class="field"><label class="label" for="prof_cur_pw">Current Password</label> <input class="input" id="prof_cur_pw" type="password" autocomplete="current-password" required=""/></div> <div class="field"><label class="label" for="prof_new_pw">New Password (8–72 chars)</label> <input class="input" id="prof_new_pw" type="password" minlength="8" maxlength="72" autocomplete="new-password" required=""/></div> <div class="field"><label class="label" for="prof_conf_pw">Confirm New Password</label> <input class="input" id="prof_conf_pw" type="password" minlength="8" maxlength="72" autocomplete="new-password" required=""/></div> <div class="field"><button class="button" type="submit"> </button></div></div></form></div></div></div> <div class="col col-1-2"><div class="card"><div class="card-header"><div class="card-title">Two-Factor Authentication (TOTP)</div> <div class="card-description">Protect your account with Authy, 1Password, Bitwarden, or Google Authenticator.</div></div> <div class="card-content"><!></div></div></div></div></div>`);
+var root_7 = $.from_html(`<header class="as-page-header"><div><h1 class="as-page-title">Profile &amp; Security</h1> <p class="as-page-desc">Manage your account password, two-factor authentication (TOTP), and active session transport.</p></div></header> <div class="stack" style="--stack-gap: 1rem"><div class="card"><div class="card-header"><div class="card-title">Account Profile</div> <div class="card-description">Identity, transport security, and active session details</div></div> <div class="card-content"><div class="section" style="--gap: 1rem"><div class="col col-1-3"><div class="stack" style="--stack-gap: 0.25rem"><span class="as-muted" style="font-size: var(--text-xs)">Email</span> <span style="font-weight: 500"> </span></div></div> <div class="col col-1-3"><div class="stack" style="--stack-gap: 0.25rem"><span class="as-muted" style="font-size: var(--text-xs)">Platform Role</span> <span><span class="badge badge-secondary"> </span></span></div></div> <div class="col col-1-3"><div class="stack" style="--stack-gap: 0.25rem"><span class="as-muted" style="font-size: var(--text-xs)">Connection Transport</span> <span><!></span></div></div></div></div></div> <div class="section" style="--gap: 1rem"><div class="col col-1-2"><div class="card"><div class="card-header"><div class="card-title">Change Password</div> <div class="card-description">Updating your password automatically revokes all other active sessions.</div></div> <div class="card-content"><form><div class="field-group"><div class="field"><label class="label" for="prof_cur_pw">Current Password</label> <input class="input" id="prof_cur_pw" type="password" autocomplete="current-password" required=""/></div> <div class="field"><label class="label" for="prof_new_pw">New Password (8–72 chars)</label> <input class="input" id="prof_new_pw" type="password" minlength="8" maxlength="72" autocomplete="new-password" required=""/></div> <div class="field"><label class="label" for="prof_conf_pw">Confirm New Password</label> <input class="input" id="prof_conf_pw" type="password" minlength="8" maxlength="72" autocomplete="new-password" required=""/></div> <div class="field"><button class="button" type="submit"> </button></div></div></form></div></div></div> <div class="col col-1-2"><div class="card"><div class="card-header"><div class="card-title">Two-Factor Authentication (TOTP)</div> <div class="card-description">Protect your account with Authy, 1Password, Bitwarden, or Google Authenticator.</div></div> <div class="card-content"><!></div></div></div></div></div>`, 1);
 
 export default function ProfileView($$anchor, $$props) {
 	$.push($$props, true);
@@ -94,7 +94,8 @@ export default function ProfileView($$anchor, $$props) {
 		}
 	}
 
-	var div = root_7();
+	var fragment = root_7();
+	var div = $.sibling($.first_child(fragment), 2);
 	var div_1 = $.child(div);
 	var div_2 = $.sibling($.child(div_1), 2);
 	var div_3 = $.child(div_2);
@@ -208,12 +209,12 @@ export default function ProfileView($$anchor, $$props) {
 					var node_3 = $.sibling(rect);
 
 					$.each(node_3, 17, () => $.get(qr).mat, $.index, ($$anchor, row, r) => {
-						var fragment = $.comment();
-						var node_4 = $.first_child(fragment);
+						var fragment_1 = $.comment();
+						var node_4 = $.first_child(fragment_1);
 
 						$.each(node_4, 17, () => $.get(row), $.index, ($$anchor, cell, c) => {
-							var fragment_1 = $.comment();
-							var node_5 = $.first_child(fragment_1);
+							var fragment_2 = $.comment();
+							var node_5 = $.first_child(fragment_2);
 
 							{
 								var consequent_2 = ($$anchor) => {
@@ -229,10 +230,10 @@ export default function ProfileView($$anchor, $$props) {
 								});
 							}
 
-							$.append($$anchor, fragment_1);
+							$.append($$anchor, fragment_2);
 						});
 
-						$.append($$anchor, fragment);
+						$.append($$anchor, fragment_1);
 					});
 
 					$.reset(svg);
@@ -343,7 +344,7 @@ export default function ProfileView($$anchor, $$props) {
 	$.bind_value(input, () => $.get(curPw), ($$value) => $.set(curPw, $$value));
 	$.bind_value(input_1, () => $.get(newPw), ($$value) => $.set(newPw, $$value));
 	$.bind_value(input_2, () => $.get(confirmPw), ($$value) => $.set(confirmPw, $$value));
-	$.append($$anchor, div);
+	$.append($$anchor, fragment);
 	$.pop();
 }
 

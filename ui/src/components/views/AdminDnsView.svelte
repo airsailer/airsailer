@@ -62,6 +62,13 @@
   }
 </script>
 
+<header class="as-page-header">
+  <div>
+    <h1 class="as-page-title">DNS Service (Admin)</h1>
+    <p class="as-page-desc">Enable or disable authoritative NSD DNS hosting and manage the platform nameserver pool.</p>
+  </div>
+</header>
+
 <div class="stack" style="--stack-gap: 1rem">
   <div class="card">
     <div class="card-header">

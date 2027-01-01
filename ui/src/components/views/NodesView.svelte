@@ -1,10 +1,11 @@
 <script>
-  import { store, api, notify, openConfirm, loadTab, fmtRam, fmtStorage, pctOf, pctBadgeClass } from '../store.svelte';
+  import { store, api, notify, openConfirm, loadTab, fmtRam, fmtStorage, pctOf, pctBadgeClass, copyText } from '../store.svelte';
   import { on_menu_toggle, menu_keydown } from '../ui/Place.svelte';
   import Dialog from '../ui/Dialog.svelte';
 
   let showJoinModal = $state(false);
   let showClusterModal = $state(false);
+  let editingClusterId = $state('');
   let joinName = $state('');
   let joinIp = $state('');
   let joinMode = $state('wireguard');
@@ -15,6 +16,17 @@
   let clsName = $state('');
   let clsCountry = $state('');
   let clsCity = $state('');
+  let clsWgCidr = $state('100.64.0.0/16');
+  let clsCtCidr = $state('10.100.0.0/16');
+  let clsEnabled = $state(true);
+
+  let editNodeTarget = $state(null);
+  let editNodeCluster = $state('');
+  let editNodeTiers = $state('ssd');
+  let editNodeCordoned = $state(false);
+
+  let pendingTickets = $derived(store.data.tickets.filter(t => t.status === 'pending'));
+  let historyTickets = $derived(store.data.tickets.filter(t => t.status !== 'pending'));
 
   let filteredTel = $derived(
     store.data.activeClusterId
@@ -64,22 +76,98 @@
     }
   }
 
+  function openNewCluster() {
+    editingClusterId = '';
+    clsCode = ''; clsName = ''; clsCountry = ''; clsCity = '';
+    clsWgCidr = '100.64.0.0/16'; clsCtCidr = '10.100.0.0/16'; clsEnabled = true;
+    showClusterModal = true;
+  }
+
+  function openEditCluster(c) {
+    editingClusterId = c.id;
+    clsCode = c.code || '';
+    clsName = c.display_name || '';
+    clsCountry = c.country || '';
+    clsCity = c.city || '';
+    clsWgCidr = c.wg_cidr || '100.64.0.0/16';
+    clsCtCidr = c.container_cidr || '10.100.0.0/16';
+    clsEnabled = c.enabled !== false;
+    showClusterModal = true;
+  }
+
   async function submitCluster(e) {
     e.preventDefault();
+    const payload = {
+      code: clsCode.trim(),
+      display_name: clsName.trim(),
+      country: clsCountry.trim(),
+      city: clsCity.trim(),
+      wg_cidr: clsWgCidr.trim() || '100.64.0.0/16',
+      container_cidr: clsCtCidr.trim() || '10.100.0.0/16',
+      enabled: Boolean(clsEnabled)
+    };
     try {
-      await api('POST', '/api/v1/clusters', {
-        code: clsCode.trim(),
-        display_name: clsName.trim(),
-        country: clsCountry.trim(),
-        city: clsCity.trim()
-      });
+      if (editingClusterId) {
+        await api('PATCH', `/api/v1/clusters/${encodeURIComponent(editingClusterId)}`, payload);
+        notify(`Region '${payload.display_name}' updated`);
+      } else {
+        await api('POST', '/api/v1/clusters', payload);
+        notify('Region created');
+      }
       showClusterModal = false;
-      clsCode = ''; clsName = ''; clsCountry = ''; clsCity = '';
-      notify('Region created');
-      await loadTab('nodes');
+      editingClusterId = '';
+      await loadTab('nodes', true);
     } catch (err) {
       notify(err.message, true);
     }
+  }
+
+  function deleteCluster(c) {
+    openConfirm(
+      `Delete region '${c.code} — ${c.display_name}'?`,
+      'Regions with assigned compute nodes cannot be deleted until nodes are moved.',
+      'Delete Region',
+      async () => {
+        try {
+          await api('DELETE', `/api/v1/clusters/${encodeURIComponent(c.id)}`);
+          if (store.data.activeClusterId === c.id) store.data.activeClusterId = '';
+          notify(`Region '${c.code}' deleted`);
+          await loadTab('nodes', true);
+        } catch (err) {
+          notify(err.message, true);
+        }
+      }
+    );
+  }
+
+  function openEditNode(n, nd) {
+    editNodeTarget = n;
+    editNodeCluster = nd?.cluster_id || store.data.clusters[0]?.id || 'cls_hil1';
+    editNodeTiers = nd?.storage_tiers || 'ssd';
+    editNodeCordoned = Boolean(nd?.cordoned);
+  }
+
+  async function submitEditNode(e) {
+    e.preventDefault();
+    if (!editNodeTarget) return;
+    try {
+      await api('POST', `/api/v1/nodes/${encodeURIComponent(editNodeTarget.node_id)}/cordon`, {
+        cluster_id: editNodeCluster,
+        storage_tiers: editNodeTiers,
+        cordoned: Boolean(editNodeCordoned)
+      });
+      editNodeTarget = null;
+      notify('Node placement attributes updated');
+      await loadTab('nodes', true);
+    } catch (err) {
+      notify(err.message, true);
+    }
+  }
+
+  function fmtRemaining(expMs) {
+    const sec = Math.max(0, Math.round((Number(expMs || 0) - Date.now()) / 1000));
+    if (sec <= 0) return 'expired';
+    return sec >= 60 ? `${Math.floor(sec / 60)}m ${sec % 60}s` : `${sec}s`;
   }
 
   async function toggleCordon(n, currentlyCordoned) {
@@ -128,22 +216,24 @@
   }
 </script>
 
-<div class="stack" style="--stack-gap: 1rem">
-  <div class="cluster" style="justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem">
-    <div class="cluster" style="--cluster-gap: 0.5rem; align-items: center">
-      <label class="label" for="cls_filter" style="margin: 0">Region:</label>
-      <select class="select" id="cls_filter" style="width: auto; min-width: 12rem" bind:value={store.data.activeClusterId}>
-        <option value="">All Regions ({store.data.clusters.length})</option>
-        {#each store.data.clusters as c (c.id)}
-          <option value={c.id}>{c.code} — {c.display_name}</option>
-        {/each}
-      </select>
-    </div>
-    <div class="cluster" style="--cluster-gap: 0.5rem">
-      <button class="button button-outline button-sm" type="button" onclick={() => { showClusterModal = true; }}>+ New Region</button>
-      <button class="button button-sm" type="button" onclick={() => { joinResult = null; showJoinModal = true; }}>+ Join Node</button>
-    </div>
+<header class="as-page-header">
+  <div>
+    <h1 class="as-page-title">Nodes &amp; Telemetry</h1>
+    <p class="as-page-desc">Monitor cluster hardware capacity, manage regions, and enroll or revoke bare-metal compute hosts.</p>
   </div>
+  <div class="cluster" style="--cluster-gap: 0.5rem; align-items: center">
+    <select class="select" id="cls_filter" style="width: auto; min-width: 12rem" bind:value={store.data.activeClusterId} aria-label="Filter by region">
+      <option value="">All Regions ({store.data.clusters.length})</option>
+      {#each store.data.clusters as c (c.id)}
+        <option value={c.id}>{c.code} — {c.display_name}</option>
+      {/each}
+    </select>
+    <button class="button button-outline button-sm" type="button" onclick={openNewCluster}>+ New Region</button>
+    <button class="button button-sm" type="button" onclick={() => { joinResult = null; showJoinModal = true; }}>+ Join Node</button>
+  </div>
+</header>
+
+<div class="stack" style="--stack-gap: 1rem">
 
   {#if attentionNodes.length > 0}
     <div class="alert alert-destructive" role="alert">
@@ -265,6 +355,9 @@
                       {#if nd?.private_ip}<div><strong>Private IP:</strong> <span class="as-mono">{nd.private_ip}</span></div>{/if}
                     </div>
                     <hr class="menu-sep" />
+                    <button class="menu-item" type="button" role="menuitem" onclick={() => openEditNode(n, nd)}>
+                      Edit Region &amp; Storage Tiers
+                    </button>
                     <button class="menu-item" type="button" role="menuitem" onclick={() => toggleCordon(n, Boolean(nd?.cordoned))}>
                       {nd?.cordoned ? 'Uncordon Node' : 'Cordon (Drain) Node'}
                     </button>
@@ -283,23 +376,75 @@
     </div>
   </div>
 
-  {#if store.data.tickets.length > 0}
+  <div class="card">
+    <div class="card-header">
+      <div class="card-title">Regions</div>
+      <div class="card-description">Named clusters exposed to customers when provisioning Cloud Servers.</div>
+      <div class="card-action">
+        <button class="button button-outline button-sm" type="button" onclick={openNewCluster}>+ New Region</button>
+      </div>
+    </div>
+    <div class="card-content">
+      <div class="table-wrap">
+        <table class="table">
+          <thead><tr><th>Code</th><th>Display Name</th><th>Location</th><th>Networks</th><th>Nodes</th><th>Status</th><th>Actions</th></tr></thead>
+          <tbody>
+            {#each store.data.clusters as c (c.id)}
+              {@const cnt = store.data.nodes.filter(nd => (nd.cluster_id || 'cls_hil1') === c.id).length}
+              <tr>
+                <td class="as-mono" style="font-weight: 600">{c.code}</td>
+                <td>{c.display_name}</td>
+                <td class="as-muted">{[c.city, c.country].filter(Boolean).join(', ') || '—'}</td>
+                <td class="as-mono" style="font-size: var(--text-xs)">{c.container_cidr}</td>
+                <td class="as-mono">{cnt}</td>
+                <td><span class="badge {c.enabled ? 'badge-secondary' : 'badge-outline'}">{c.enabled ? 'Enabled' : 'Disabled'}</span></td>
+                <td>
+                  <div class="cluster" style="--cluster-gap: 0.375rem">
+                    <button class="button button-outline button-sm" type="button" onclick={() => openEditCluster(c)}>Edit</button>
+                    <button class="button button-destructive button-sm" type="button" disabled={cnt > 0} title={cnt > 0 ? 'Move nodes out before deleting' : 'Delete region'} onclick={() => deleteCluster(c)}>Delete</button>
+                  </div>
+                </td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  {#if store.data.ca?.ca_fingerprint}
     <div class="card">
       <div class="card-header">
-        <div class="card-title">Pending Join Tickets</div>
-        <div class="card-description">Temporary IP-whitelisted enrollment tickets</div>
+        <div class="card-title">Cluster Root CA</div>
+        <div class="card-description">Pinned SHA-256 certificate authority used for zero-TOFU mTLS across all nodes and Tether devices.</div>
+        <div class="card-action">
+          <button class="button button-outline button-sm" type="button" onclick={() => copyText(store.data.ca.ca_fingerprint, 'CA fingerprint copied')}>Copy SHA-256</button>
+        </div>
+      </div>
+      <div class="card-content">
+        <code class="as-code-block">{store.data.ca.ca_fingerprint}</code>
+      </div>
+    </div>
+  {/if}
+
+  {#if pendingTickets.length > 0}
+    <div class="card">
+      <div class="card-header">
+        <div class="card-title">Pending Join Tickets ({pendingTickets.length})</div>
+        <div class="card-description">Active single-use IP-whitelisted enrollment tickets on port 9444. Revoking a pending ticket never affects already-joined nodes.</div>
       </div>
       <div class="card-content">
         <div class="table-wrap">
           <table class="table">
-            <thead><tr><th>Node</th><th>Expected IP</th><th>Mode</th><th>Subnet</th><th>Action</th></tr></thead>
+            <thead><tr><th>Node</th><th>Expected IP</th><th>Mode</th><th>Subnet</th><th>Expires</th><th>Action</th></tr></thead>
             <tbody>
-              {#each store.data.tickets as t (t.id)}
+              {#each pendingTickets as t (t.id)}
                 <tr>
-                  <td>{t.node_name}</td>
+                  <td style="font-weight: 500">{t.node_name}</td>
                   <td class="as-mono">{t.expected_ip}</td>
                   <td><span class="badge badge-outline">{t.network_mode}</span></td>
                   <td class="as-mono">{t.allocated_subnet || '—'}</td>
+                  <td class="as-mono">{fmtRemaining(t.expires_at)}</td>
                   <td><button class="button button-destructive button-sm" type="button" onclick={() => revokeTicket(t)}>Revoke</button></td>
                 </tr>
               {/each}
@@ -308,6 +453,30 @@
         </div>
       </div>
     </div>
+  {/if}
+
+  {#if historyTickets.length > 0}
+    <details class="card" style="padding: 1rem">
+      <summary style="cursor: pointer; font-weight: 500; font-size: var(--text-sm)">
+        Recent Join Ticket History ({historyTickets.length} consumed / expired / revoked)
+      </summary>
+      <div class="table-wrap" style="margin-top: 0.75rem">
+        <table class="table">
+          <thead><tr><th>Node</th><th>Expected IP</th><th>Mode</th><th>Subnet</th><th>Status</th></tr></thead>
+          <tbody>
+            {#each historyTickets as t (t.id)}
+              <tr style="opacity: 0.75">
+                <td>{t.node_name}</td>
+                <td class="as-mono">{t.expected_ip}</td>
+                <td><span class="badge badge-outline">{t.network_mode}</span></td>
+                <td class="as-mono">{t.allocated_subnet || '—'}</td>
+                <td><span class="badge {t.status === 'consumed' ? 'badge-secondary' : 'badge-outline'}">{t.status}</span></td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+    </details>
   {/if}
 </div>
 
@@ -322,6 +491,7 @@
       <div class="alert"><div class="alert-title">Run on the new server:</div></div>
       <pre class="as-pre">{joinResult.join_command}</pre>
       <div class="dialog-footer">
+        <button class="button button-outline" type="button" onclick={() => copyText(joinResult.join_command, 'Join command copied')}>Copy Command</button>
         <button class="button" type="button" onclick={() => { showJoinModal = false; }}>Done</button>
       </div>
     </div>
@@ -355,8 +525,8 @@
 
 <Dialog
   open={showClusterModal}
-  title="New Region / Cluster"
-  description="Create a named region such as hil2, iad1, or fra1."
+  title={editingClusterId ? 'Edit Region' : 'New Region / Cluster'}
+  description="Configure a named region such as hil1, iad1, or fra1."
   onclose={() => { showClusterModal = false; }}
 >
   <form onsubmit={submitCluster}>
@@ -367,9 +537,56 @@
         <div class="col col-1-2"><div class="field"><label class="label" for="cl_co">Country</label><input class="input" id="cl_co" bind:value={clsCountry} placeholder="US" /></div></div>
         <div class="col col-1-2"><div class="field"><label class="label" for="cl_ci">City</label><input class="input" id="cl_ci" bind:value={clsCity} placeholder="Ashburn" /></div></div>
       </div>
+      <div class="section" style="--gap: 0.75rem">
+        <div class="col col-1-2"><div class="field"><label class="label" for="cl_wg">WireGuard CIDR</label><input class="input as-mono" id="cl_wg" bind:value={clsWgCidr} required /></div></div>
+        <div class="col col-1-2"><div class="field"><label class="label" for="cl_ct">Container CIDR</label><input class="input as-mono" id="cl_ct" bind:value={clsCtCidr} required /></div></div>
+      </div>
+      {#if editingClusterId}
+        <label class="cluster" style="--cluster-gap: 0.5rem; cursor: pointer">
+          <input type="checkbox" class="checkbox" bind:checked={clsEnabled} />
+          <span>Region Enabled (visible to customers)</span>
+        </label>
+      {/if}
       <div class="dialog-footer">
         <button class="button button-outline" type="button" onclick={() => { showClusterModal = false; }}>Cancel</button>
-        <button class="button" type="submit">Create Region</button>
+        <button class="button" type="submit">{editingClusterId ? 'Save Region' : 'Create Region'}</button>
+      </div>
+    </div>
+  </form>
+</Dialog>
+
+<Dialog
+  open={Boolean(editNodeTarget)}
+  title={editNodeTarget ? `Edit Node — ${editNodeTarget.name}` : 'Edit Node'}
+  description="Assign this host to a region, configure supported storage tiers, or toggle cordon."
+  maxWidth="28rem"
+  onclose={() => { editNodeTarget = null; }}
+>
+  <form onsubmit={submitEditNode}>
+    <div class="field-group">
+      <div class="field">
+        <label class="label" for="en_cls">Region</label>
+        <select class="select" id="en_cls" bind:value={editNodeCluster}>
+          {#each store.data.clusters as c (c.id)}
+            <option value={c.id}>{c.code} — {c.display_name}</option>
+          {/each}
+        </select>
+      </div>
+      <div class="field">
+        <label class="label" for="en_tr">Storage Tiers</label>
+        <select class="select" id="en_tr" bind:value={editNodeTiers}>
+          <option value="ssd">Fast SSD / NVMe Only</option>
+          <option value="hdd">Budget HDD Only</option>
+          <option value="ssd,hdd">Both SSD &amp; HDD</option>
+        </select>
+      </div>
+      <label class="cluster" style="--cluster-gap: 0.5rem; cursor: pointer">
+        <input type="checkbox" class="checkbox" bind:checked={editNodeCordoned} />
+        <span>Cordoned (pause new placements on this node)</span>
+      </label>
+      <div class="dialog-footer">
+        <button class="button button-outline" type="button" onclick={() => { editNodeTarget = null; }}>Cancel</button>
+        <button class="button" type="submit">Save Changes</button>
       </div>
     </div>
   </form>

@@ -298,6 +298,15 @@ export function initials(email) {
   return (s.slice(0, 2) || 'AS').toUpperCase();
 }
 
+export async function copyText(text, label = 'Copied to clipboard') {
+  try {
+    await navigator.clipboard.writeText(String(text || ''));
+    notify(label);
+  } catch {
+    notify('Copy failed — select and copy manually', true);
+  }
+}
+
 export async function api(method, path, body) {
   const headers = { 'Content-Type': 'application/json' };
   if (store.token) headers['Authorization'] = 'Bearer ' + store.token;

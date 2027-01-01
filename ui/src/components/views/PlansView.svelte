@@ -129,6 +129,13 @@
   }
 </script>
 
+<header class="as-page-header">
+  <div>
+    <h1 class="as-page-title">Plans &amp; Pricing</h1>
+    <p class="as-page-desc">Manage pre-configured SSD/HDD server plans, flexible exclusive resource rates, and pricing visibility.</p>
+  </div>
+</header>
+
 <div class="stack" style="--stack-gap: 1rem">
   <div class="card">
     <div class="card-header">

@@ -471,15 +471,15 @@
 	"csp": {
 		"index.html": [
 			"'sha256-sGnmi3CqntPtrNhSYKDg2Fj1WY2+yji2l3U+WQHsnd0='",
-			"'sha256-tt4YNzA5kP1ncs1M35TXObhAXyS62nSe53pWJv/IlMY='"
+			"'sha256-mnRYkHHeZ+iOsyiaI89Szbarvlr/9QPZbLeGHTESu6U='"
 		],
 		"_alumna/spa.html": [
 			"'sha256-sGnmi3CqntPtrNhSYKDg2Fj1WY2+yji2l3U+WQHsnd0='",
-			"'sha256-tt4YNzA5kP1ncs1M35TXObhAXyS62nSe53pWJv/IlMY='"
+			"'sha256-mnRYkHHeZ+iOsyiaI89Szbarvlr/9QPZbLeGHTESu6U='"
 		],
 		"login/index.html": [
 			"'sha256-sGnmi3CqntPtrNhSYKDg2Fj1WY2+yji2l3U+WQHsnd0='",
-			"'sha256-tt4YNzA5kP1ncs1M35TXObhAXyS62nSe53pWJv/IlMY='"
+			"'sha256-mnRYkHHeZ+iOsyiaI89Szbarvlr/9QPZbLeGHTESu6U='"
 		]
 	}
 }

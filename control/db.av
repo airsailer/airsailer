@@ -90,6 +90,7 @@ pub struct ProxyRow {
 pub struct AuditRow {
   pub id: Int
   pub actor_user_id: String
+  pub actor_email: String = ""
   pub action: String
   pub target: String
   pub created_at: Int
@@ -259,6 +260,7 @@ pub struct ContainerTemplateRow {
   pub id: String
   pub distro: String
   pub distro_release: String
+  pub arch: String = "amd64"
   pub version_prefix: String
   pub enabled: Bool
   pub created_at: Int
@@ -574,6 +576,8 @@ pub class ControlDb {
     _ = self.exec_sql("ALTER TABLE nodes ADD COLUMN storage_tiers TEXT NOT NULL DEFAULT 'ssd';")
     _ = self.exec_sql("ALTER TABLE nodes ADD COLUMN hdd_total_gb INTEGER NOT NULL DEFAULT 0;")
     _ = self.exec_sql("ALTER TABLE nodes ADD COLUMN hdd_used_gb INTEGER NOT NULL DEFAULT 0;")
+    _ = self.exec_sql("ALTER TABLE nodes ADD COLUMN arch TEXT NOT NULL DEFAULT 'amd64';")
+    _ = self.exec_sql("ALTER TABLE container_templates ADD COLUMN arch TEXT NOT NULL DEFAULT 'amd64';")
     _ = self.exec_sql("ALTER TABLE containers ADD COLUMN storage_tier TEXT NOT NULL DEFAULT 'ssd';")
     _ = self.exec_sql("ALTER TABLE containers ADD COLUMN plan_id TEXT NOT NULL DEFAULT '';")
 
@@ -2165,19 +2169,26 @@ pub class ControlDb {
     _ = step_checked(st)?
   }
 
-  pub fn list_audit(limit: Int = 50): Array(AuditRow) | ControlError {
+  pub fn list_audit(limit: Int = 50, offset: Int = 0, action_filter: String = "", q_filter: String = ""): Array(AuditRow) | ControlError {
     lim = if limit <= 0 || limit > 500 { 50 } else { limit }
-    st = self.prep("SELECT id, actor_user_id, action, target, created_at FROM audit_log ORDER BY id DESC LIMIT ?1")?
+    off = if offset < 0 { 0 } else { offset }
+    af = action_filter.strip()
+    qf = q_filter.strip().to_lower()
+    st = self.prep("SELECT a.id, a.actor_user_id, COALESCE(u.email, ''), a.action, a.target, a.created_at FROM audit_log a LEFT JOIN users u ON u.id = a.actor_user_id WHERE (?1 = '' OR a.action = ?1) AND (?2 = '' OR lower(a.action) LIKE '%' || ?2 || '%' OR lower(a.target) LIKE '%' || ?2 || '%' OR lower(COALESCE(u.email, '')) LIKE '%' || ?2 || '%') ORDER BY a.id DESC LIMIT ?3 OFFSET ?4")?
     defer { _ = st.close() }
-    bind_i(st, 1, lim)?
+    bind_t(st, 1, af)?
+    bind_t(st, 2, qf)?
+    bind_i(st, 3, lim)?
+    bind_i(st, 4, off)?
     out: Array(AuditRow) = []
     while step_checked(st)? {
       out.push(AuditRow {
         id: st.col_int(0),
         actor_user_id: st.col_text(1),
-        action: st.col_text(2),
-        target: st.col_text(3),
-        created_at: st.col_int(4)
+        actor_email: st.col_text(2),
+        action: st.col_text(3),
+        target: st.col_text(4),
+        created_at: st.col_int(5)
       })
     }
     out
@@ -3795,9 +3806,9 @@ pub class ControlDb {
 
   pub fn list_container_templates(only_enabled: Bool = true): Array(ContainerTemplateRow) | ControlError {
     sql = if only_enabled {
-      "SELECT id, distro, release, version_prefix, enabled, created_at FROM container_templates WHERE enabled = 1 ORDER BY distro ASC, version_prefix DESC, release ASC"
+      "SELECT id, distro, release, arch, version_prefix, enabled, created_at FROM container_templates WHERE enabled = 1 ORDER BY distro ASC, version_prefix DESC, release ASC"
     } else {
-      "SELECT id, distro, release, version_prefix, enabled, created_at FROM container_templates ORDER BY distro ASC, version_prefix DESC, release ASC"
+      "SELECT id, distro, release, arch, version_prefix, enabled, created_at FROM container_templates ORDER BY distro ASC, version_prefix DESC, release ASC"
     }
     st = self.prep(sql)?
     defer { _ = st.close() }
@@ -3807,12 +3818,54 @@ pub class ControlDb {
         id: st.col_text(0),
         distro: st.col_text(1),
         distro_release: st.col_text(2),
-        version_prefix: st.col_text(3),
-        enabled: st.col_int(4) == 1,
-        created_at: st.col_int(5)
+        arch: st.col_text(3),
+        version_prefix: st.col_text(4),
+        enabled: st.col_int(5) == 1,
+        created_at: st.col_int(6)
       })
     }
     out
+  }
+
+  pub fn update_node_arch(node_id: String, arch: String): Void | ControlError {
+    st = self.prep("UPDATE nodes SET arch = ?1 WHERE id = ?2")?
+    defer { _ = st.close() }
+    bind_t(st, 1, arch.strip().to_lower())?
+    bind_t(st, 2, node_id)?
+    _ = step_checked(st)?
+  }
+
+  pub fn list_cluster_arches: Array(String) | ControlError {
+    st = self.prep("SELECT DISTINCT arch FROM nodes WHERE status != 'revoked' AND arch != '' ORDER BY arch ASC")?
+    defer { _ = st.close() }
+    out: Array(String) = []
+    while step_checked(st)? {
+      out.push(st.col_text(0))
+    }
+    if out.size == 0 { out.push("amd64") }
+    out
+  }
+
+  pub fn upsert_synced_template(distro: String, distro_release: String, arch: String): Bool | ControlError {
+    d = distro.strip().to_lower()
+    r = distro_release.strip().to_lower()
+    a = arch.strip().to_lower()
+    st_chk = self.prep("SELECT 1 FROM container_templates WHERE distro = ?1 AND release = ?2 LIMIT 1")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, d)?
+    bind_t(st_chk, 2, r)?
+    if step_checked(st_chk)? { return false }
+    tid = "tpl_${random_token_hex(8)}"
+    ts = time.now().unix_ms()
+    st = self.prep("INSERT OR IGNORE INTO container_templates (id, distro, release, arch, version_prefix, enabled, created_at) VALUES (?1, ?2, ?3, ?4, '', 0, ?5)")?
+    defer { _ = st.close() }
+    bind_t(st, 1, tid)?
+    bind_t(st, 2, d)?
+    bind_t(st, 3, r)?
+    bind_t(st, 4, a)?
+    bind_i(st, 5, ts)?
+    _ = step_checked(st)?
+    true
   }
 
   pub fn create_container_template(distro: String, distro_release: String, version_prefix: String = "", enabled: Bool = true): ContainerTemplateRow | ControlError {
@@ -4035,6 +4088,34 @@ pub class ControlDb {
     }
   }
 
+  pub fn update_cluster(
+    id: String,
+    code: String,
+    display_name: String,
+    country: String,
+    city: String,
+    wg_cidr: String,
+    container_cidr: String,
+    enabled: Bool
+  ): Bool | ControlError {
+    st_chk = self.prep("SELECT 1 FROM clusters WHERE id = ?1")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, id)?
+    if !step_checked(st_chk)? { return false }
+    st = self.prep("UPDATE clusters SET code = ?1, display_name = ?2, country = ?3, city = ?4, wg_cidr = ?5, container_cidr = ?6, enabled = ?7 WHERE id = ?8")?
+    defer { _ = st.close() }
+    bind_t(st, 1, code.strip().to_lower())?
+    bind_t(st, 2, display_name.strip())?
+    bind_t(st, 3, country.strip())?
+    bind_t(st, 4, city.strip())?
+    bind_t(st, 5, wg_cidr.strip())?
+    bind_t(st, 6, container_cidr.strip())?
+    bind_i(st, 7, if enabled { 1 } else { 0 })?
+    bind_t(st, 8, id)?
+    _ = step_checked(st)?
+    true
+  }
+
   pub fn delete_cluster(id: String): Bool | ControlError {
     st_n = self.prep("SELECT COUNT(*) FROM nodes WHERE cluster_id = ?1")?
     defer { _ = st_n.close() }
@@ -4049,6 +4130,127 @@ pub class ControlDb {
     st = self.prep("DELETE FROM clusters WHERE id = ?1")?
     defer { _ = st.close() }
     bind_t(st, 1, id)?
+    _ = step_checked(st)?
+    true
+  }
+
+  pub fn update_dns_record(
+    zone_id: String,
+    rec_id: String,
+    name: String,
+    rtype: String,
+    value: String,
+    ttl: Int,
+    priority: Int
+  ): Bool | ControlError {
+    st_chk = self.prep("SELECT 1 FROM dns_records WHERE id = ?1 AND zone_id = ?2")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, rec_id)?
+    bind_t(st_chk, 2, zone_id)?
+    if !step_checked(st_chk)? { return false }
+    st = self.prep("UPDATE dns_records SET name = ?1, rtype = ?2, value = ?3, ttl = ?4, priority = ?5 WHERE id = ?6 AND zone_id = ?7")?
+    defer { _ = st.close() }
+    bind_t(st, 1, name.strip())?
+    bind_t(st, 2, rtype.strip().to_upper())?
+    bind_t(st, 3, value.strip())?
+    bind_i(st, 4, if ttl >= 60 { ttl } else { 300 })?
+    bind_i(st, 5, if priority >= 0 { priority } else { 0 })?
+    bind_t(st, 6, rec_id)?
+    bind_t(st, 7, zone_id)?
+    _ = step_checked(st)?
+    true
+  }
+
+  pub fn update_user_admin(user_id: String, new_role: String, new_password: String, reset_totp: Bool): Bool | ControlError {
+    st_chk = self.prep("SELECT role FROM users WHERE id = ?1")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, user_id)?
+    if !step_checked(st_chk)? { return false }
+    cur_role = st_chk.col_text(0)
+    role = if new_role.size > 0 { new_role } else { cur_role }
+    if cur_role == "super_admin" && role != "super_admin" {
+      st_cnt = self.prep("SELECT COUNT(*) FROM users WHERE role = 'super_admin'")?
+      defer { _ = st_cnt.close() }
+      if step_checked(st_cnt)? && st_cnt.col_int(0) <= 1 {
+        return ControlError.new_err("conflict: cannot demote the last super_admin")
+      }
+    }
+    if role != cur_role {
+      st_r = self.prep("UPDATE users SET role = ?1 WHERE id = ?2")?
+      defer { _ = st_r.close() }
+      bind_t(st_r, 1, role)?
+      bind_t(st_r, 2, user_id)?
+      _ = step_checked(st_r)?
+    }
+    if new_password.size > 0 {
+      pw_hash = hash_password(new_password)?
+      st_p = self.prep("UPDATE users SET password_hash = ?1, login_failed_attempts = 0, login_locked_until = 0 WHERE id = ?2")?
+      defer { _ = st_p.close() }
+      bind_t(st_p, 1, pw_hash)?
+      bind_t(st_p, 2, user_id)?
+      _ = step_checked(st_p)?
+      st_rev = self.prep("DELETE FROM sessions WHERE user_id = ?1")?
+      defer { _ = st_rev.close() }
+      bind_t(st_rev, 1, user_id)?
+      _ = step_checked(st_rev)?
+    }
+    if reset_totp {
+      st_t = self.prep("UPDATE users SET totp_secret_enc = '', totp_enabled = 0, totp_last_step = 0, totp_failed_attempts = 0, totp_locked_until = 0 WHERE id = ?1")?
+      defer { _ = st_t.close() }
+      bind_t(st_t, 1, user_id)?
+      _ = step_checked(st_t)?
+    }
+    true
+  }
+
+  pub fn rename_org(org_id: String, new_name: String): Bool | ControlError {
+    st_chk = self.prep("SELECT 1 FROM accounts WHERE id = ?1 AND kind = 'organization'")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, org_id)?
+    if !step_checked(st_chk)? { return false }
+    st = self.prep("UPDATE accounts SET name = ?1 WHERE id = ?2")?
+    defer { _ = st.close() }
+    bind_t(st, 1, new_name.strip())?
+    bind_t(st, 2, org_id)?
+    _ = step_checked(st)?
+    true
+  }
+
+  pub fn delete_org(org_id: String): Bool | ControlError {
+    st_chk = self.prep("SELECT 1 FROM accounts WHERE id = ?1 AND kind = 'organization'")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, org_id)?
+    if !step_checked(st_chk)? { return false }
+    st_c = self.prep("SELECT COUNT(*) FROM containers c JOIN projects p ON p.id = c.project_id WHERE p.account_id = ?1")?
+    defer { _ = st_c.close() }
+    bind_t(st_c, 1, org_id)?
+    if step_checked(st_c)? && st_c.col_int(0) > 0 {
+      return ControlError.new_err("conflict: organization owns active cloud servers")
+    }
+    st = self.prep("DELETE FROM accounts WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, org_id)?
+    _ = step_checked(st)?
+    true
+  }
+
+  pub fn delete_project(project_id: String): Bool | ControlError {
+    st_chk = self.prep("SELECT is_default FROM projects WHERE id = ?1")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, project_id)?
+    if !step_checked(st_chk)? { return false }
+    if st_chk.col_int(0) == 1 {
+      return ControlError.new_err("conflict: cannot delete default project")
+    }
+    st_c = self.prep("SELECT COUNT(*) FROM containers WHERE project_id = ?1")?
+    defer { _ = st_c.close() }
+    bind_t(st_c, 1, project_id)?
+    if step_checked(st_c)? && st_c.col_int(0) > 0 {
+      return ControlError.new_err("conflict: project owns active cloud servers")
+    }
+    st = self.prep("DELETE FROM projects WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, project_id)?
     _ = step_checked(st)?
     true
   }

@@ -78,6 +78,13 @@
   }
 </script>
 
+<header class="as-page-header">
+  <div>
+    <h1 class="as-page-title">Profile &amp; Security</h1>
+    <p class="as-page-desc">Manage your account password, two-factor authentication (TOTP), and active session transport.</p>
+  </div>
+</header>
+
 <div class="stack" style="--stack-gap: 1rem">
   <div class="card">
     <div class="card-header">

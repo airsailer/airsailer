@@ -59,13 +59,28 @@
   }
 </script>
 
+<header class="as-page-header">
+  <div>
+    <h1 class="as-page-title">TLS Certificates</h1>
+    <p class="as-page-desc">Private keys are encrypted at rest with AES-256-GCM bound to project AAD.</p>
+  </div>
+  <div>
+    <button class="button button-sm" type="button" onclick={() => { showCreate = true; }}>+ New Certificate</button>
+  </div>
+</header>
+
+{#if store.data.expiring.length > 0}
+  <div class="alert alert-destructive" role="alert">
+    <div class="alert-title">{store.data.expiring.length} Certificate(s) Expiring Soon</div>
+    <div class="alert-description">
+      {store.data.expiring.map(c => fmtCertDomains(c)).join(', ')}
+    </div>
+  </div>
+{/if}
+
 <div class="card">
   <div class="card-header">
-    <div class="card-title">TLS Certificates</div>
-    <div class="card-description">Private keys are encrypted at rest with AES-256-GCM bound to project AAD.</div>
-    <div class="card-action">
-      <button class="button button-sm" type="button" onclick={() => { showCreate = true; }}>+ New Certificate</button>
-    </div>
+    <div class="card-title">Project Certificates ({projectCerts.length})</div>
   </div>
   <div class="card-content">
     <div class="table-wrap">

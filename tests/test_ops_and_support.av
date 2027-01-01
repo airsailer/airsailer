@@ -315,6 +315,37 @@ fn test_smtp_reset_support_notifications_and_monitor_api {
     else { false }
   }
   assert_true(short_sess_ok, "consume_totp_and_rotate_session preserves 12-hour default TTL without extending to 24h")
+
+  // PATCH /api/v1/clusters/:id renames existing region
+  r_cl = api.handle(http.Request.build("PATCH", "/api/v1/clusters/cls_hil1", [
+    http.Header { name: "Authorization", value: "Bearer ${teth_tok}" }
+  ], "{\"code\":\"hil1\",\"display_name\":\"US West — Hillsboro Main\",\"country\":\"US\",\"city\":\"Hillsboro\",\"wg_cidr\":\"100.64.0.0/16\",\"container_cidr\":\"10.100.0.0/16\",\"enabled\":true}".bytes), true)
+  assert_true(r_cl.status == 200, "PATCH /api/v1/clusters/:id renames region")
+
+  // PATCH /api/v1/users/:id updates role and resets TOTP
+  r_usr_upd = api.handle(http.Request.build("PATCH", "/api/v1/users/${alice.id}", [
+    http.Header { name: "Authorization", value: "Bearer ${teth_tok}" }
+  ], "{\"role\":\"user\",\"reset_totp\":true}".bytes), true)
+  assert_true(r_usr_upd.status == 200, "PATCH /api/v1/users/:id updates user attributes")
+
+  // POST + PATCH + DELETE /api/v1/orgs/:id
+  r_og_new = api.handle(http.Request.build("POST", "/api/v1/orgs", [
+    http.Header { name: "Authorization", value: "Bearer ${teth_tok}" }
+  ], "{\"name\":\"Temp Org\"}".bytes), true)
+  og_id = if doc = json.Json.parse(r_og_new.body_text() ?? "") { doc.str("id") ?? "" } else { "" }
+  assert_true(r_og_new.status == 201 && og_id.size > 0, "POST /api/v1/orgs creates org")
+  assert_true(api.handle(http.Request.build("PATCH", "/api/v1/orgs/${og_id}", [
+    http.Header { name: "Authorization", value: "Bearer ${teth_tok}" }
+  ], "{\"name\":\"Renamed Org\"}".bytes), true).status == 200, "PATCH /api/v1/orgs/:id renames org")
+  assert_true(api.handle(http.Request.build("DELETE", "/api/v1/orgs/${og_id}", [
+    http.Header { name: "Authorization", value: "Bearer ${teth_tok}" }
+  ]), true).status == 200, "DELETE /api/v1/orgs/:id deletes empty org")
+
+  // GET /api/v1/audit?q=cluster.update resolves actor_email and filters
+  r_aud = api.handle(http.Request.build("GET", "/api/v1/audit?limit=10&q=cluster.update", [
+    http.Header { name: "Authorization", value: "Bearer ${teth_tok}" }
+  ]), true)
+  assert_true(r_aud.status == 200 && (r_aud.body_text() ?? "").contains("actor_email") && (r_aud.body_text() ?? "").contains("cluster.update"), "GET /api/v1/audit filters by query and includes actor_email")
 }
 
 fn main {
