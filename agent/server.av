@@ -808,6 +808,9 @@ pub class AgentService {
   }
 
   fn handle_container_bandwidth(name: String, body: String): http.Response {
+    if !is_valid_agent_segment(name) {
+      return json_err(400, "invalid container name '${name}'")
+    }
     doc = switch json.Json.parse(body) {
       case v: json.Json { v }
       case err: json.JsonError { return json_err(400, "invalid JSON: ${err.message}") }
@@ -816,7 +819,11 @@ pub class AgentService {
     if mbps < 0 || mbps > 100000 {
       return json_err(400, "bandwidth_mbps must be in 0..100000")
     }
-    ips = extract_lxc_config_ips("/var/lib/lxc/${name}/config")
+    cfg_text = switch fs.read("${self.config.lxc_base_path}/${name}/config") {
+      case s: String { s }
+      else { return json_err(404, "container config not found for '${name}'") }
+    }
+    ips = extract_lxc_config_ips(cfg_text)
     if ips.size == 0 {
       return json_err(404, "no container IP found for '${name}'")
     }

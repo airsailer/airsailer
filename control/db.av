@@ -5315,17 +5315,27 @@ pub class ControlDb {
     nil
   }
 
-  pub fn assign_public_ip(ip_id: String, container_id: String, project_id: String): Bool | ControlError {
+  pub fn container_has_assigned_public_ip(container_id: String): Bool | ControlError {
+    st = self.prep("SELECT COUNT(*) FROM ip_pools WHERE assigned_container_id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, container_id)?
+    if step_checked(st)? { return st.col_int(0) > 0 }
+    false
+  }
+
+  pub fn assign_public_ip(ip_id: String, container_id: String, project_id: String): Array(String)? | ControlError {
     self.exec_sql("BEGIN IMMEDIATE;")?
     tx_ok = false
     defer { if !tx_ok { _ = self.exec_sql("ROLLBACK;") } }
-    st_chk = self.prep("SELECT kind, assigned_container_id, assigned_project_id FROM ip_pools WHERE id = ?1")?
+    st_chk = self.prep("SELECT kind, assigned_container_id, assigned_project_id, ip_address, cluster_id FROM ip_pools WHERE id = ?1")?
     defer { _ = st_chk.close() }
     bind_t(st_chk, 1, ip_id)?
-    if !step_checked(st_chk)? { return false }
+    if !step_checked(st_chk)? { return nil }
     kind = st_chk.col_text(0)
     cur_ctr = st_chk.col_text(1)
     cur_proj = st_chk.col_text(2)
+    pub_ip = st_chk.col_text(3)
+    cl_id = st_chk.col_text(4)
     if cur_ctr.size > 0 && cur_proj != project_id {
       return ControlError.new_err("conflict: public IP is already assigned to another project")
     }
@@ -5340,7 +5350,16 @@ pub class ControlDb {
     _ = step_checked(st)?
     self.commit_or_rollback()?
     tx_ok = true
-    true
+    [pub_ip, cur_ctr, cur_proj, cl_id]
+  }
+
+  pub fn restore_public_ip_assignment(ip_id: String, container_id: String, project_id: String): Void | ControlError {
+    st = self.prep("UPDATE ip_pools SET assigned_container_id = ?1, assigned_project_id = ?2 WHERE id = ?3")?
+    defer { _ = st.close() }
+    bind_t(st, 1, container_id)?
+    bind_t(st, 2, project_id)?
+    bind_t(st, 3, ip_id)?
+    _ = step_checked(st)?
   }
 
   pub fn unassign_public_ip(ip_id: String): Bool | ControlError {

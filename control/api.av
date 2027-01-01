@@ -1524,6 +1524,13 @@ pub class ControlApi {
     if !self.can_write_project(cdb, sess, ct.project_id) {
       return err_resp(403, "access denied to container")
     }
+    has_pip = switch cdb.container_has_assigned_public_ip(ct.id) {
+      case b: Bool { b }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    if has_pip {
+      return err_resp(409, "unassign dedicated/floating public IP(s) before deleting cloud server '${ct.name}'")
+    }
     if ct.state == "DELETING" || ct.state == "CREATING" {
       return err_resp(409, "container is currently transitioning (${ct.state})")
     }
@@ -1560,6 +1567,13 @@ pub class ControlApi {
     }
     if !self.can_write_project(cdb, sess, ct.project_id) {
       return err_resp(403, "access denied to container")
+    }
+    has_pip = switch cdb.container_has_assigned_public_ip(ct.id) {
+      case b: Bool { b }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    if has_pip {
+      return err_resp(409, "unassign dedicated/floating public IP(s) before deleting cloud server '${ct.name}'")
     }
     prev_state = switch cdb.begin_delete_container(ct.id) {
       case s: String { s }
@@ -1781,6 +1795,13 @@ pub class ControlApi {
     if !self.can_write_project(cdb, sess, ct.project_id) {
       return err_resp(403, "access denied to container")
     }
+    has_pip = switch cdb.container_has_assigned_public_ip(ct.id) {
+      case b: Bool { b }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    if has_pip {
+      return err_resp(409, "unassign dedicated/floating public IP(s) before deleting cloud server '${ct.name}'")
+    }
     if ct.state == "CREATING" || ct.state == "DELETING" {
       return err_resp(409, "container is currently transitioning (${ct.state})")
     }
@@ -1835,6 +1856,13 @@ pub class ControlApi {
     }
     if !self.can_write_project(cdb, sess, ct.project_id) {
       return err_resp(403, "access denied to container")
+    }
+    has_pip = switch cdb.container_has_assigned_public_ip(ct.id) {
+      case b: Bool { b }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    if has_pip {
+      return err_resp(409, "unassign dedicated/floating public IP(s) before deleting cloud server '${ct.name}'")
     }
     if ct.state == "CREATING" || ct.state == "DELETING" {
       return err_resp(409, "container is currently transitioning (${ct.state})")
@@ -4439,11 +4467,6 @@ pub class ControlApi {
       case v: json.Json { v }
       case err: json.JsonError { return err_resp(400, "invalid JSON: ${err.message}") }
     }
-    pid = switch self.resolve_project_for_backup(cdb, sess, doc.str("project_id") ?? "") {
-      case s: String { s }
-      case err: ControlError { return err_resp(500, err.message()) }
-    }
-    if !self.can_write_project(cdb, sess, pid) { return err_resp(403, "access denied to project") }
     tk = (doc.str("target_kind") ?? "container").strip().to_lower()
     tid = (doc.str("target_id") ?? "").strip()
     sched = (doc.str("schedule") ?? "daily").strip().to_lower()
@@ -4453,13 +4476,15 @@ pub class ControlApi {
     if tid.size == 0 { return err_resp(400, "target_id is required") }
     if sched != "manual" && sched != "daily" && sched != "weekly" { return err_resp(400, "schedule must be manual, daily, or weekly") }
     if ret < 1 || ret > 90 { return err_resp(400, "retention_count must be in 1..90") }
-    if tk == "container" {
+    // Derive authoritative project_id from the target itself, then verify write permission.
+    pid = if tk == "container" {
       ct = switch cdb.get_container(tid) { case c: ContainerRow { c } else { return err_resp(404, "cloud server not found") } }
-      if ct.project_id != pid && !is_admin(sess) { return err_resp(403, "cloud server does not belong to project") }
+      ct.project_id
     } else {
       sv = switch cdb.get_service(tid) { case s: ServiceRow { s } else { return err_resp(404, "service not found") } }
-      if sv.project_id != pid && !is_admin(sess) { return err_resp(403, "service does not belong to project") }
+      sv.project_id
     }
+    if !self.can_write_project(cdb, sess, pid) { return err_resp(403, "access denied to project") }
     pol_id = switch cdb.upsert_backup_policy(pid, tk, tid, sched, ret, en) {
       case id: String { id }
       case err: ControlError { return err_resp(400, err.message()) }
@@ -4501,25 +4526,22 @@ pub class ControlApi {
       case v: json.Json { v }
       case err: json.JsonError { return err_resp(400, "invalid JSON: ${err.message}") }
     }
-    pid = switch self.resolve_project_for_backup(cdb, sess, doc.str("project_id") ?? "") {
-      case s: String { s }
-      case err: ControlError { return err_resp(500, err.message()) }
-    }
-    if !self.can_write_project(cdb, sess, pid) { return err_resp(403, "access denied to project") }
     tk = (doc.str("target_kind") ?? "container").strip().to_lower()
     tid = (doc.str("target_id") ?? "").strip()
     keep_n = doc.int("retention_count") ?? 7
     if tk != "container" && tk != "service" { return err_resp(400, "target_kind must be 'container' or 'service'") }
     tname = ""
+    pid = ""
     if tk == "container" {
       ct = switch cdb.get_container(tid) { case c: ContainerRow { c } else { return err_resp(404, "cloud server not found") } }
-      if ct.project_id != pid && !is_admin(sess) { return err_resp(403, "cloud server does not belong to project") }
+      pid = ct.project_id
       tname = ct.name
     } else {
       sv = switch cdb.get_service(tid) { case s: ServiceRow { s } else { return err_resp(404, "service not found") } }
-      if sv.project_id != pid && !is_admin(sess) { return err_resp(403, "service does not belong to project") }
+      pid = sv.project_id
       tname = sv.name
     }
+    if !self.can_write_project(cdb, sess, pid) { return err_resp(403, "access denied to project") }
     ts = time.now().unix_ms()
     obj_key = "full/${pid}/${tk}/${tname}/${ts}.tar.zst"
     jid = switch cdb.create_operation_job(
@@ -4574,13 +4596,13 @@ pub class ControlApi {
   // --- Speed-Tier Bandwidth Shaping, Dedicated/Floating IPs, & Custom LXC Templates ---
 
   fn handle_set_container_bandwidth(cdb: ControlDb, sess: SessionRow, cid: String, body: String): http.Response {
+    if !is_admin(sess) {
+      return err_resp(403, "admin role required to modify speed-tier bandwidth limits")
+    }
     ct = switch cdb.get_container(cid) {
       case c: ContainerRow { c }
       case nil { return err_resp(404, "cloud server not found") }
       case err: ControlError { return err_resp(500, err.message()) }
-    }
-    if !self.can_write_project(cdb, sess, ct.project_id) {
-      return err_resp(403, "access denied to cloud server")
     }
     doc = switch json.Json.parse(body) {
       case v: json.Json { v }
@@ -4591,6 +4613,9 @@ pub class ControlApi {
       return err_resp(400, "bandwidth_mbps must be in 0..100000 (0 = unmetered)")
     }
     if nd = cdb.get_node(ct.node_id) {
+      if nd.status == "revoked" || is_node_revoked(cdb, nd.id) {
+        return err_resp(403, "node '${nd.name}' certificate has been revoked")
+      }
       if nd.agent_url.size > 0 {
         switch self.agent.set_container_bandwidth(nd, ct.name, mbps, self.agent_auth_token) {
           case err: ControlError { return err_resp(502, err.message()) }
@@ -4685,41 +4710,72 @@ pub class ControlApi {
     if ct.primary_ip.size == 0 {
       return err_resp(400, "cloud server has no private IP")
     }
-    entry = switch cdb.get_ip_pool_entry(ip_id) {
+    nd = switch cdb.get_node(ct.node_id) {
+      case n: NodeRow { n }
+      else { return err_resp(404, "hosting node not found") }
+    }
+    if nd.status == "revoked" || is_node_revoked(cdb, nd.id) {
+      return err_resp(403, "node '${nd.name}' certificate has been revoked")
+    }
+    nattrs = switch cdb.get_node_cluster_and_cordon(nd.id) { case xs: Array(String) { xs } case ControlError { ["cls_hil1"] } }
+    node_cid = if nattrs.size > 0 && nattrs[0].size > 0 { nattrs[0] } else { "cls_hil1" }
+    pre_entry = switch cdb.get_ip_pool_entry(ip_id) {
       case r: Array(String) { r }
       case nil { return err_resp(404, "public IP not found") }
       case err: ControlError { return err_resp(500, err.message()) }
     }
-    pub_ip = entry[2]
-    prev_ctr_id = entry[5]
-    ok = switch cdb.assign_public_ip(ip_id, ct.id, ct.project_id) {
-      case b: Bool { b }
+    if pre_entry[1].size > 0 && pre_entry[1] != node_cid {
+      return err_resp(400, "public IP belongs to region '${pre_entry[1]}' and cannot be assigned to a server in '${node_cid}'")
+    }
+    assigned = switch cdb.assign_public_ip(ip_id, ct.id, ct.project_id) {
+      case arr: Array(String) { arr }
+      case nil { return err_resp(404, "public IP not found") }
       case err: ControlError {
         msg = err.message()
         if msg.starts_with("conflict: ") { return err_resp(409, msg.slice(10, msg.size)) }
         return err_resp(400, msg)
       }
     }
-    if !ok { return err_resp(404, "public IP not found") }
-    // Remove old 1:1 NAT rule if moving a floating IP from another server.
+    pub_ip = assigned[0]
+    prev_ctr_id = assigned[1]
+    prev_proj_id = assigned[2]
+    // Remove old 1:1 NAT rule first if moving a floating IP; abort and restore DB if removal fails.
+    removed_old = false
     if prev_ctr_id.size > 0 && prev_ctr_id != ct.id {
       if old_ct = cdb.get_container(prev_ctr_id) {
         if old_nd = cdb.get_node(old_ct.node_id) {
+          if old_nd.status == "revoked" || is_node_revoked(cdb, old_nd.id) {
+            _ = cdb.restore_public_ip_assignment(ip_id, prev_ctr_id, prev_proj_id)
+            return err_resp(403, "previous hosting node '${old_nd.name}' certificate has been revoked")
+          }
           if old_nd.agent_url.size > 0 && old_ct.primary_ip.size > 0 {
-            _ = self.agent.apply_dedicated_ip_nat(old_nd, pub_ip, old_ct.primary_ip, true, self.agent_auth_token)
+            switch self.agent.apply_dedicated_ip_nat(old_nd, pub_ip, old_ct.primary_ip, true, self.agent_auth_token) {
+              case err: ControlError {
+                _ = cdb.restore_public_ip_assignment(ip_id, prev_ctr_id, prev_proj_id)
+                return err_resp(502, "failed to remove previous 1:1 NAT: ${err.message()}")
+              }
+              else { removed_old = true }
+            }
           }
         }
       }
     }
-    if nd = cdb.get_node(ct.node_id) {
-      if nd.agent_url.size > 0 {
-        switch self.agent.apply_dedicated_ip_nat(nd, pub_ip, ct.primary_ip, false, self.agent_auth_token) {
-          case err: ControlError {
-            _ = cdb.unassign_public_ip(ip_id)
-            return err_resp(502, err.message())
+    if nd.agent_url.size > 0 {
+      switch self.agent.apply_dedicated_ip_nat(nd, pub_ip, ct.primary_ip, false, self.agent_auth_token) {
+        case err: ControlError {
+          _ = cdb.restore_public_ip_assignment(ip_id, prev_ctr_id, prev_proj_id)
+          if removed_old && prev_ctr_id.size > 0 {
+            if old_ct = cdb.get_container(prev_ctr_id) {
+              if old_nd = cdb.get_node(old_ct.node_id) {
+                if old_nd.agent_url.size > 0 && old_ct.primary_ip.size > 0 {
+                  _ = self.agent.apply_dedicated_ip_nat(old_nd, pub_ip, old_ct.primary_ip, false, self.agent_auth_token)
+                }
+              }
+            }
           }
-          else { }
+          return err_resp(502, err.message())
         }
+        else { }
       }
     }
     _ = cdb.record_audit(sess.user_id, "ip_pool.assign", "${pub_ip}->${ct.name}")
@@ -4741,8 +4797,14 @@ pub class ControlApi {
     if ctr_id.size > 0 {
       if ct = cdb.get_container(ctr_id) {
         if nd = cdb.get_node(ct.node_id) {
+          if nd.status == "revoked" || is_node_revoked(cdb, nd.id) {
+            return err_resp(403, "node '${nd.name}' certificate has been revoked")
+          }
           if nd.agent_url.size > 0 && ct.primary_ip.size > 0 {
-            _ = self.agent.apply_dedicated_ip_nat(nd, pub_ip, ct.primary_ip, true, self.agent_auth_token)
+            switch self.agent.apply_dedicated_ip_nat(nd, pub_ip, ct.primary_ip, true, self.agent_auth_token) {
+              case err: ControlError { return err_resp(502, "failed to remove 1:1 NAT: ${err.message()}") }
+              else { }
+            }
           }
         }
       }

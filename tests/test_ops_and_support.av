@@ -618,9 +618,21 @@ fn test_isolation_sync_monitor_loop_and_fw_cache {
   assert_true(api.handle(http.Request.build("POST", "/api/v1/ips/${ip_id}/assign", [
     http.Header { name: "Authorization", value: "Bearer ${tok}" }
   ], "{\"container_id\":\"${cid}\"}".bytes), true).status == 200, "POST /api/v1/ips/:id/assign binds 1:1 NAT to container")
+  assert_true(api.handle(http.Request.build("DELETE", "/api/v1/containers/${cid}", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ]), true).status == 409, "DELETE container blocked (409) while public IP is still assigned")
   assert_true(api.handle(http.Request.build("POST", "/api/v1/ips/${ip_id}/unassign", [
     http.Header { name: "Authorization", value: "Bearer ${tok}" }
   ]), true).status == 200, "POST /api/v1/ips/:id/unassign removes 1:1 NAT")
+  // Non-admin user cannot bypass speed-tier bandwidth limits
+  norm_u = switch cdb.create_user("bwuser@airsailer.io", "BwUser123!", "user") {
+    case u: UserRow { u }
+    case ControlError { return }
+  }
+  norm_tok = switch cdb.create_session(norm_u.id, true) { case t: String { t } case ControlError { "" } }
+  assert_true(api.handle(http.Request.build("PUT", "/api/v1/containers/${cid}/bandwidth", [
+    http.Header { name: "Authorization", value: "Bearer ${norm_tok}" }
+  ], "{\"bandwidth_mbps\":0}".bytes), true).status == 403, "non-admin cannot bypass bandwidth limit (403)")
 
   // E) Custom LXC Templates versioning (v1 -> v2)
   r_ct1 = api.handle(http.Request.build("POST", "/api/v1/admin/custom-templates", [
