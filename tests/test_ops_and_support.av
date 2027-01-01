@@ -9,7 +9,7 @@ import std.time
 import control.agent_client { AgentClient, AgentHttpReply }
 import control.api { ControlApi }
 import control.crypto { ControlError, derive_master_key, random_token_hex }
-import control.db { ControlDb, DnsZoneRow, NodeRow, NotificationRow, ProjectRow, ServerMonitorRow, SessionRow, UserRow }
+import control.db { ContainerTemplateRow, ControlDb, DnsZoneRow, NodeRow, NotificationRow, ProjectRow, ServerMonitorRow, SessionRow, UserRow }
 import control.join_firewall { JoinFirewall, NftExecResult }
 import control.join_service { JoinService }
 import control.ops_engine {
@@ -485,6 +485,45 @@ fn test_isolation_sync_monitor_loop_and_fw_cache {
   ], "{\"name\":\"www\",\"rtype\":\"A\",\"value\":\"203.0.113.11\",\"ttl\":30}".bytes), true)
   ser_after = switch cdb.get_dns_zone(zn_id) { case z: DnsZoneRow { z.serial } else { 0 } }
   assert_true(r_rec_upd.status == 200 && ser_after > ser_before, "PUT DNS record bumps SOA serial")
+
+  // Dual-stack IPv6 + unified HTTPS proxy with container_ids + External DNS recommendations (A + AAAA)
+  _ = cdb.update_node_public_ipv6(n1.id, "2604:2dc0:200:3d0::1")
+  r_px_https = api.handle(http.Request.build("POST", "/api/v1/proxies", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"name\":\"unified-https\",\"kind\":\"https\",\"tls_mode\":\"self_signed\",\"visibility\":\"public\",\"domains_json\":\"[\\\"app.external-domain.io\\\"]\",\"container_ids\":[\"${cid}\"],\"target_port\":8080}".bytes), true)
+  px_id = if doc = json.Json.parse(r_px_https.body_text() ?? "") { doc.str("id") ?? "" } else { "" }
+  assert_true(r_px_https.status == 200 && px_id.size > 0, "POST /api/v1/proxies creates unified HTTPS proxy from container_ids + tls_mode")
+  r_dns_rec = api.handle(http.Request.build("GET", "/api/v1/proxies/${px_id}/dns-recommendations", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ]), true)
+  rec_txt = r_dns_rec.body_text() ?? ""
+  assert_true(r_dns_rec.status == 200 && rec_txt.contains("\"rtype\":\"A\"") && rec_txt.contains("203.0.113.10") && rec_txt.contains("\"rtype\":\"AAAA\"") && rec_txt.contains("2604:2dc0:200:3d0::1"), "GET /api/v1/proxies/:id/dns-recommendations returns both A and AAAA records")
+  // Clean up proxy before deleting container (active proxy blocks container deletion 409)
+  assert_true(api.handle(http.Request.build("DELETE", "/api/v1/proxies/${px_id}", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ]), true).status == 200, "DELETE unified HTTPS proxy succeeds")
+
+  // Operation jobs & steps API
+  jid = switch cdb.create_operation_job("", boss.id, "service.resize", "Resize MariaDB", ["Resize LXC", "Run auto_tune"]) {
+    case s: String { s }
+    case ControlError { "" }
+  }
+  _ = cdb.update_operation_step(jid, 0, "done", "resized to 4 GB RAM")
+  _ = cdb.update_operation_step(jid, 1, "running", "applying innodb_buffer_pool_size")
+  r_job = api.handle(http.Request.build("GET", "/api/v1/jobs/${jid}", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ]), true)
+  jtxt = r_job.body_text() ?? ""
+  assert_true(r_job.status == 200 && jtxt.contains("Resize MariaDB") && jtxt.contains("innodb_buffer_pool_size"), "GET /api/v1/jobs/:id returns live multi-step progress")
+
+  // Synced template version prefix mapping (Ubuntu 26.04 resolute -> 26.04)
+  _ = cdb.upsert_synced_template("ubuntu", "resolute", "amd64")
+  all_tpls: Array(ContainerTemplateRow) = switch cdb.list_container_templates(false) { case xs: Array(ContainerTemplateRow) { xs } else { [] } }
+  saw_2604 = false
+  for tp in all_tpls {
+    if tp.distro == "ubuntu" && tp.distro_release == "resolute" && tp.version_prefix == "26.04" { saw_2604 = true }
+  }
+  assert_true(saw_2604, "upsert_synced_template auto-populates 26.04 version_prefix for Ubuntu resolute")
 
   // Deleting the container pushes /v1/firewall/isolation with targeted flush_ips
   r_d = api.handle(http.Request.build("DELETE", "/api/v1/containers/${cid}", [

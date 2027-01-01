@@ -49,7 +49,7 @@ var root_13 = $.from_html(`<div class="field"><label class="label" for="np_acc">
 var root_14 = $.from_html(`<form><div class="field-group"><div class="field"><label class="label" for="np_n">Project Name</label><input class="input" id="np_n" placeholder="production" required=""/></div> <!> <div class="dialog-footer"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit">Create Project</button></div></div></form>`);
 var root_15 = $.from_html(`<form><div class="field-group"><div class="field"><label class="label" for="rp_n">New Project Name</label><input class="input" id="rp_n" required=""/></div> <div class="dialog-footer"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit">Save Name</button></div></div></form>`);
 var root_16 = $.from_html(`<form><div class="field-group"><div class="field"><label class="label" for="no_n">Organization Name</label><input class="input" id="no_n" placeholder="Acme Cloud" required=""/></div> <div class="dialog-footer"><button class="button button-outline" type="button">Cancel</button> <button class="button" type="submit">Create Organization</button></div></div></form>`);
-var root_17 = $.from_html(`<aside class="sidebar" id="as-sidebar"><div class="sidebar-header"><button class="sidebar-link" type="button" popovertarget="as-workspace-menu" aria-haspopup="menu" aria-expanded="false"><span class="login-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 20h20"></path><path d="M5 17 12 4l7 13H5Z"></path></svg></span> <span class="stack" style="--stack-gap: 0; min-width: 0; flex: 1; text-align: left"><span style="font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">Airsailer</span> <span style="font-size: var(--text-xs); color: var(--muted-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap"> </span></span> <!></button> <div id="as-workspace-menu" popover="" class="menu" role="menu" tabindex="-1" data-side="end" data-align="start" style="min-width: 17rem; max-height: 26rem; overflow-y: auto"><!> <!> <hr class="menu-sep"/> <button class="menu-item" type="button" role="menuitem">+ New Project</button> <button class="menu-item" type="button" role="menuitem">+ New Organization</button></div></div> <div class="sidebar-content"><!> <div class="sidebar-group"><div class="sidebar-label">Infrastructure</div> <nav class="sidebar-menu" aria-label="Infrastructure"><!> <!></nav></div> <div class="sidebar-group"><div class="sidebar-label">Platform</div> <nav class="sidebar-menu" aria-label="Platform"><!> <!> <!> <!> <!></nav></div> <div class="sidebar-group"><div class="sidebar-label">Access & System</div> <nav class="sidebar-menu" aria-label="Access and System"><!> <!> <!></nav></div></div> <div class="sidebar-footer"><button class="sidebar-link" type="button" popovertarget="as-user-menu" aria-haspopup="menu" aria-expanded="false"><span class="avatar"> </span> <span class="stack" style="--stack-gap: 0; min-width: 0; flex: 1; text-align: left"><span style="font-size: var(--text-sm); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap"> </span> <span style="font-size: var(--text-xs); color: var(--muted-foreground)"> </span></span> <!></button> <div id="as-user-menu" popover="" class="menu" role="menu" tabindex="-1" data-side="end" data-align="end" style="min-width: 15rem"><div class="cluster" style="--cluster-gap: 0.5rem; padding: 0.375rem 0.5rem"><span class="avatar"> </span> <span class="stack" style="--stack-gap: 0; min-width: 0"><span style="font-size: var(--text-sm); font-weight: 500"> </span> <span style="font-size: var(--text-xs); color: var(--muted-foreground)"> </span></span></div> <hr class="menu-sep"/> <a class="menu-item" href="/profile" role="menuitem">Profile &amp; Security</a> <button class="menu-item" type="button" role="menuitem"> </button> <hr class="menu-sep"/> <button class="menu-item" type="button" role="menuitem" data-variant="destructive">Sign Out</button></div></div></aside> <div id="as-rail-tip" popover="manual" class="tooltip" data-side="end" data-align="middle"> </div> <!> <!> <!>`, 1);
+var root_17 = $.from_html(`<aside class="sidebar" id="as-sidebar"><div class="sidebar-header"><button class="sidebar-link" type="button" popovertarget="as-workspace-menu" aria-haspopup="menu" aria-expanded="false"><span class="login-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 20h20"></path><path d="M5 17 12 4l7 13H5Z"></path></svg></span> <span class="stack" style="--stack-gap: 0; min-width: 0; flex: 1; text-align: left"><span style="font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">Airsailer</span> <span style="font-size: var(--text-xs); color: var(--muted-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap"> </span></span> <!></button> <div id="as-workspace-menu" popover="" class="menu" role="menu" tabindex="-1" data-side="end" data-align="start" style="min-width: 17rem; max-height: 26rem; overflow-y: auto"><!> <!> <hr class="menu-sep"/> <button class="menu-item" type="button" role="menuitem">+ New Project</button> <button class="menu-item" type="button" role="menuitem">+ New Organization</button></div></div> <div class="sidebar-content"><!> <div class="sidebar-group"><div class="sidebar-label">Infrastructure</div> <nav class="sidebar-menu" aria-label="Infrastructure"><!> <!></nav></div> <div class="sidebar-group"><div class="sidebar-label">Platform</div> <nav class="sidebar-menu" aria-label="Platform"><!> <!> <!> <!></nav></div> <div class="sidebar-group"><div class="sidebar-label">Access & System</div> <nav class="sidebar-menu" aria-label="Access and System"><!> <!> <!></nav></div></div> <div class="sidebar-footer"><button class="sidebar-link" type="button" popovertarget="as-user-menu" aria-haspopup="menu" aria-expanded="false"><span class="avatar"> </span> <span class="stack" style="--stack-gap: 0; min-width: 0; flex: 1; text-align: left"><span style="font-size: var(--text-sm); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap"> </span> <span style="font-size: var(--text-xs); color: var(--muted-foreground)"> </span></span> <!></button> <div id="as-user-menu" popover="" class="menu" role="menu" tabindex="-1" data-side="end" data-align="end" style="min-width: 15rem"><div class="cluster" style="--cluster-gap: 0.5rem; padding: 0.375rem 0.5rem"><span class="avatar"> </span> <span class="stack" style="--stack-gap: 0; min-width: 0"><span style="font-size: var(--text-sm); font-weight: 500"> </span> <span style="font-size: var(--text-xs); color: var(--muted-foreground)"> </span></span></div> <hr class="menu-sep"/> <a class="menu-item" href="/profile" role="menuitem">Profile &amp; Security</a> <button class="menu-item" type="button" role="menuitem"> </button> <hr class="menu-sep"/> <button class="menu-item" type="button" role="menuitem" data-variant="destructive">Sign Out</button></div></div></aside> <div id="as-rail-tip" popover="manual" class="tooltip" data-side="end" data-align="middle"> </div> <!> <!> <!>`, 1);
 
 export default function Sidebar($$anchor, $$props) {
 	$.push($$props, true);
@@ -497,16 +497,12 @@ export default function Sidebar($$anchor, $$props) {
 	var node_22 = $.sibling(node_21, 2);
 
 	navLink(node_22, () => '/storage', () => 'Object Storage', () => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/></svg>');
-
-	var node_23 = $.sibling(node_22, 2);
-
-	navLink(node_23, () => '/certificates', () => 'Certificates', () => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>');
 	$.reset(nav_2);
 	$.reset(div_10);
 
 	var div_11 = $.sibling(div_10, 2);
 	var nav_3 = $.sibling($.child(div_11), 2);
-	var node_24 = $.child(nav_3);
+	var node_23 = $.child(nav_3);
 
 	{
 		var consequent_7 = ($$anchor) => {
@@ -515,37 +511,37 @@ export default function Sidebar($$anchor, $$props) {
 
 		var d_2 = $.derived(() => store.features.support_enabled || isStaff());
 
-		$.if(node_24, ($$render) => {
+		$.if(node_23, ($$render) => {
 			if ($.get(d_2)) $$render(consequent_7);
 		});
 	}
 
+	var node_24 = $.sibling(node_23, 2);
+
+	navLink(node_24, () => '/orgs', () => 'Organizations', () => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg>');
+
 	var node_25 = $.sibling(node_24, 2);
-
-	navLink(node_25, () => '/orgs', () => 'Organizations', () => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg>');
-
-	var node_26 = $.sibling(node_25, 2);
 
 	{
 		var consequent_8 = ($$anchor) => {
 			var fragment_9 = root_10();
-			var node_27 = $.first_child(fragment_9);
+			var node_26 = $.first_child(fragment_9);
 
-			navLink(node_27, () => '/admin/tether', () => 'Tether', () => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>');
+			navLink(node_26, () => '/admin/tether', () => 'Tether', () => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>');
+
+			var node_27 = $.sibling(node_26, 2);
+
+			navLink(node_27, () => '/admin/users', () => 'Users', () => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="8" r="3"/><path d="M5 20c1.5-4 4.5-6 7-6s5.5 2 7 6"/></svg>');
 
 			var node_28 = $.sibling(node_27, 2);
 
-			navLink(node_28, () => '/admin/users', () => 'Users', () => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="8" r="3"/><path d="M5 20c1.5-4 4.5-6 7-6s5.5 2 7 6"/></svg>');
-
-			var node_29 = $.sibling(node_28, 2);
-
-			navLink(node_29, () => '/admin/audit', () => 'Audit Log', () => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/></svg>');
+			navLink(node_28, () => '/admin/audit', () => 'Audit Log', () => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/></svg>');
 			$.append($$anchor, fragment_9);
 		};
 
 		var d_3 = $.derived(() => isAdmin());
 
-		$.if(node_26, ($$render) => {
+		$.if(node_25, ($$render) => {
 			if ($.get(d_3)) $$render(consequent_8);
 		});
 	}
@@ -573,9 +569,9 @@ export default function Sidebar($$anchor, $$props) {
 	$.reset(span_8);
 	$.reset(span_6);
 
-	var node_30 = $.sibling(span_6, 2);
+	var node_29 = $.sibling(span_6, 2);
 
-	chevrons(node_30);
+	chevrons(node_29);
 	$.reset(button_10);
 
 	var div_13 = $.sibling(button_10, 2);
@@ -616,9 +612,9 @@ export default function Sidebar($$anchor, $$props) {
 	$.reset(div_15);
 	$.bind_this(div_15, ($$value) => $.set(rail_tip, $$value), () => $.get(rail_tip));
 
-	var node_31 = $.sibling(div_15, 2);
+	var node_30 = $.sibling(div_15, 2);
 
-	Dialog(node_31, {
+	Dialog(node_30, {
 		get open() {
 			return $.get(showNewProj);
 		},
@@ -636,7 +632,7 @@ export default function Sidebar($$anchor, $$props) {
 			$.remove_input_defaults(input_1);
 			$.reset(div_17);
 
-			var node_32 = $.sibling(div_17, 2);
+			var node_31 = $.sibling(div_17, 2);
 
 			{
 				var consequent_9 = ($$anchor) => {
@@ -646,9 +642,9 @@ export default function Sidebar($$anchor, $$props) {
 
 					option.value = option.__value = '';
 
-					var node_33 = $.sibling(option);
+					var node_32 = $.sibling(option);
 
-					$.each(node_33, 17, () => store.orgs, (o) => o.id, ($$anchor, o) => {
+					$.each(node_32, 17, () => store.orgs, (o) => o.id, ($$anchor, o) => {
 						var option_1 = root_12();
 						var text_15 = $.child(option_1, true);
 
@@ -673,12 +669,12 @@ export default function Sidebar($$anchor, $$props) {
 					$.append($$anchor, div_18);
 				};
 
-				$.if(node_32, ($$render) => {
+				$.if(node_31, ($$render) => {
 					if (store.orgs.length > 0) $$render(consequent_9);
 				});
 			}
 
-			var div_19 = $.sibling(node_32, 2);
+			var div_19 = $.sibling(node_31, 2);
 			var button_13 = $.child(div_19);
 
 			$.next(2);
@@ -697,12 +693,12 @@ export default function Sidebar($$anchor, $$props) {
 		$$slots: { default: true }
 	});
 
-	var node_34 = $.sibling(node_31, 2);
+	var node_33 = $.sibling(node_30, 2);
 
 	{
 		let $0 = $.derived(() => Boolean($.get(renameProjTarget)));
 
-		Dialog(node_34, {
+		Dialog(node_33, {
 			get open() {
 				return $.get($0);
 			},
@@ -740,9 +736,9 @@ export default function Sidebar($$anchor, $$props) {
 		});
 	}
 
-	var node_35 = $.sibling(node_34, 2);
+	var node_34 = $.sibling(node_33, 2);
 
-	Dialog(node_35, {
+	Dialog(node_34, {
 		get open() {
 			return $.get(showNewOrg);
 		},

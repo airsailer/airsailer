@@ -312,6 +312,7 @@
 			"ui/Dialog",
 			"layouts/Dash",
 			"Sidebar",
+			"OsIcon",
 			"views/ServersView"
 		],
 		"/dns": [
@@ -471,15 +472,15 @@
 	"csp": {
 		"index.html": [
 			"'sha256-sGnmi3CqntPtrNhSYKDg2Fj1WY2+yji2l3U+WQHsnd0='",
-			"'sha256-mnRYkHHeZ+iOsyiaI89Szbarvlr/9QPZbLeGHTESu6U='"
+			"'sha256-AZOLKqDGtXw26xVySTwkBqU+u2FPRP3LY1vPshkWJhE='"
 		],
 		"_alumna/spa.html": [
 			"'sha256-sGnmi3CqntPtrNhSYKDg2Fj1WY2+yji2l3U+WQHsnd0='",
-			"'sha256-mnRYkHHeZ+iOsyiaI89Szbarvlr/9QPZbLeGHTESu6U='"
+			"'sha256-AZOLKqDGtXw26xVySTwkBqU+u2FPRP3LY1vPshkWJhE='"
 		],
 		"login/index.html": [
 			"'sha256-sGnmi3CqntPtrNhSYKDg2Fj1WY2+yji2l3U+WQHsnd0='",
-			"'sha256-mnRYkHHeZ+iOsyiaI89Szbarvlr/9QPZbLeGHTESu6U='"
+			"'sha256-AZOLKqDGtXw26xVySTwkBqU+u2FPRP3LY1vPshkWJhE='"
 		]
 	}
 }

@@ -679,9 +679,22 @@ pub class ControlApi {
       if method == "GET" { return self.handle_list_proxies(cdb, sess) }
       if method == "POST" { return self.handle_create_proxy(cdb, sess, body) }
     }
+    if method == "GET" && path.starts_with("/api/v1/proxies/") && path.ends_with("/dns-recommendations") {
+      pid = path.slice(16, path.size - 20)
+      return self.handle_proxy_dns_recommendations(cdb, sess, pid)
+    }
     if method == "DELETE" && path.starts_with("/api/v1/proxies/") {
       pid = path.slice(16, path.size)
       return self.handle_delete_proxy(cdb, sess, pid)
+    }
+
+    // Multi-step Operation Jobs (live vertical stepper tracking)
+    if method == "GET" && path == "/api/v1/jobs" {
+      return self.handle_list_jobs(cdb, sess)
+    }
+    if method == "GET" && path.starts_with("/api/v1/jobs/") {
+      jid = path.slice(13, path.size)
+      return self.handle_get_job(cdb, sess, jid)
     }
 
     // Certificates (Platform -> Certificates)
@@ -1080,6 +1093,8 @@ pub class ControlApi {
         b.set("cluster_id", meta[0])
         b.set("cordoned", meta[1] == "1")
         b.set("storage_tiers", meta[2])
+        b.set("public_ipv6", if meta.size > 3 { meta[3] } else { "" })
+        b.set("arch", if meta.size > 4 { meta[4] } else { "amd64" })
       }
       if cap = caps.get(n.id) {
         b.set("total_cores", cap.total_cores)
@@ -1871,19 +1886,45 @@ pub class ControlApi {
     backend_nodes: Array(String) = []
     backend_ips: Array(String) = []
     backend_ports: Array(Int) = []
-    if b_iter = backends_doc.arr() {
-      for bi in b_iter {
-        if !bi.is_obj() {
-          return err_resp(400, "backends_json entries must be JSON objects")
+    if c_iter = doc.arr("container_ids") {
+      tport = doc.int("target_port") ?? 80
+      if tport <= 0 || tport > 65535 {
+        return err_resp(400, "target_port must be in 1..65535")
+      }
+      for ci in c_iter {
+        if cid = ci.str() {
+          ct = switch cdb.get_container(cid.strip()) {
+            case c: ContainerRow { c }
+            case nil { return err_resp(404, "cloud server '${cid}' not found") }
+            case err: ControlError { return err_resp(500, err.message()) }
+          }
+          if ct.project_id != project_id && !is_admin(sess) {
+            return err_resp(403, "cloud server '${ct.name}' does not belong to target project")
+          }
+          if ct.primary_ip.size == 0 {
+            return err_resp(400, "cloud server '${ct.name}' does not have an assigned IP address")
+          }
+          backend_nodes.push(ct.node_id)
+          backend_ips.push(ct.primary_ip)
+          backend_ports.push(tport)
         }
-        bip = (bi.str("ip") ?? "").strip()
-        bport = bi.int("port") ?? 0
-        if bip.size == 0 || bport <= 0 || bport > 65535 {
-          return err_resp(400, "each backend requires a non-empty ip and port in 1..65535")
+      }
+    }
+    if backend_ips.size == 0 {
+      if b_iter = backends_doc.arr() {
+        for bi in b_iter {
+          if !bi.is_obj() {
+            return err_resp(400, "backends_json entries must be JSON objects")
+          }
+          bip = (bi.str("ip") ?? "").strip()
+          bport = bi.int("port") ?? 0
+          if bip.size == 0 || bport <= 0 || bport > 65535 {
+            return err_resp(400, "each backend requires a non-empty ip and port in 1..65535")
+          }
+          backend_nodes.push((bi.str("node_id") ?? "").strip())
+          backend_ips.push(bip)
+          backend_ports.push(bport)
         }
-        backend_nodes.push((bi.str("node_id") ?? "").strip())
-        backend_ips.push(bip)
-        backend_ports.push(bport)
       }
     }
 
@@ -1903,7 +1944,51 @@ pub class ControlApi {
     }
     backends_canon = ba.end().to_s()
 
-    proxy_kind = doc.str("kind") ?? "http"
+    raw_kind = (doc.str("kind") ?? "http").strip().to_lower()
+    tls_mode = (doc.str("tls_mode") ?? "").strip().to_lower()
+    proxy_kind = if raw_kind == "https" { "http" } else { raw_kind }
+    if raw_kind == "https" && cert_id.size == 0 && tls_mode.size == 0 {
+      tls_mode = "letsencrypt"
+    }
+    // Inline TLS certificate creation when Applications unified modal selects HTTPS (Let's Encrypt / Self-Signed / Custom).
+    if cert_id.size == 0 && proxy_kind == "http" && tls_mode.size > 0 && tls_mode != "none" && domains_list.size > 0 {
+      if tls_mode != "self_signed" && tls_mode != "letsencrypt" && tls_mode != "custom_origin" {
+        return err_resp(400, "tls_mode must be 'letsencrypt', 'self_signed', or 'custom_origin'")
+      }
+      c_name = "${(doc.str("name") ?? "app").strip()}-tls"
+      bundle = if tls_mode == "custom_origin" {
+        cpem = doc.str("cert_pem") ?? ""
+        kpem = doc.str("key_pem") ?? ""
+        switch import_origin_certificate(self.enc_key32, cpem, kpem, project_id) {
+          case b: CertBundle { b }
+          case err: ControlError { return err_resp(400, err.message()) }
+        }
+      } else {
+        switch generate_self_signed(self.enc_key32, domains_list[0], 365, project_id) {
+          case b: CertBundle { b }
+          case err: ControlError { return err_resp(500, err.message()) }
+        }
+      }
+      db_mode = if tls_mode == "letsencrypt" { "acme_http01" } else if tls_mode == "custom_origin" { "cloudflare_origin" } else { "self_signed" }
+      exp_ms = time.now().unix_ms() + (365 * 86400 * 1000)
+      crt_row = switch cdb.create_certificate(project_id, c_name, db_mode, domains_canon, bundle.fullchain_pem, bundle.privkey_enc, exp_ms) {
+        case r: CertificateRow { r }
+        case err: ControlError { return err_resp(500, err.message()) }
+      }
+      // Sync newly generated cert to all active cluster nodes so Nginx can load it immediately.
+      if all_n = cdb.list_active_nodes() {
+        sync_nodes: Array(NodeRow) = []
+        for n in all_n {
+          if n.agent_url.size > 0 { sync_nodes.push(n) }
+        }
+        if sync_nodes.size > 0 {
+          if plain_k = decrypt_secret(self.enc_key32, crt_row.privkey_enc, project_id) {
+            _ = self.agent.fanout_sync_certificate(sync_nodes, crt_row.id, crt_row.fullchain_pem, plain_k, self.agent_auth_token)
+          }
+        }
+      }
+      cert_id = crt_row.id
+    }
     proxy_vis = doc.str("visibility") ?? "public"
     proxy_port = doc.int("listen_port") ?? 80
 
@@ -2026,6 +2111,177 @@ pub class ControlApi {
     b = json.Json.object()
     b.set("id", row.id)
     b.set("name", row.name)
+    ok_json(b.end().to_s())
+  }
+
+  fn handle_proxy_dns_recommendations(cdb: ControlDb, sess: SessionRow, pid: String): http.Response {
+    prx = switch cdb.get_proxy(pid) {
+      case p: ProxyRow { p }
+      case nil { return err_resp(404, "application proxy not found") }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    if !self.can_access_project(cdb, sess, prx.project_id) {
+      return err_resp(403, "access denied to application")
+    }
+    domains: Array(String) = []
+    if ddoc = json.Json.parse(prx.domains_json) {
+      if arr = ddoc.arr() {
+        for d in arr {
+          if s = d.str() { domains.push(s.strip().to_lower()) }
+        }
+      }
+    }
+    managed = false
+    if domains.size > 0 {
+      if zones = cdb.list_dns_zones(prx.project_id) {
+        matched_count = 0
+        for dm in domains {
+          dm_matched = false
+          for z in zones {
+            if z.status == "active" && (dm == z.domain || dm.ends_with(".${z.domain}")) {
+              dm_matched = true
+            }
+          }
+          if dm_matched { matched_count += 1 }
+        }
+        managed = matched_count == domains.size
+      }
+    }
+    target_nids: Hash(String, Bool) = [:]
+    if bdoc = json.Json.parse(prx.backends_json) {
+      if arr = bdoc.arr() {
+        for bi in arr {
+          nid = (bi.str("node_id") ?? "").strip()
+          if nid.size > 0 { target_nids[nid] = true }
+        }
+      }
+    }
+    nodes: Array(NodeRow) = switch cdb.list_active_nodes() {
+      case xs: Array(NodeRow) { xs }
+      case ControlError { [] }
+    }
+    metas = switch cdb.list_all_node_cluster_meta() {
+      case m: Hash(String, Array(String)) { m }
+      case ControlError {
+        em: Hash(String, Array(String)) = [:]
+        em
+      }
+    }
+    ipv4s: Array(String) = []
+    ipv6s: Array(String) = []
+    seen4: Hash(String, Bool) = [:]
+    seen6: Hash(String, Bool) = [:]
+    for n in nodes {
+      if target_nids.size > 0 && !target_nids.has(n.id) { continue }
+      if n.public_ip.size > 0 && !seen4.has(n.public_ip) {
+        seen4[n.public_ip] = true
+        ipv4s.push(n.public_ip)
+      }
+      if meta = metas.get(n.id) {
+        pub6 = if meta.size > 3 { meta[3].strip() } else { "" }
+        if pub6.size > 0 && !seen6.has(pub6) {
+          seen6[pub6] = true
+          ipv6s.push(pub6)
+        }
+      }
+    }
+    if ipv4s.size == 0 && ipv6s.size == 0 {
+      for n in nodes {
+        if n.public_ip.size > 0 && !seen4.has(n.public_ip) {
+          seen4[n.public_ip] = true
+          ipv4s.push(n.public_ip)
+        }
+        if meta = metas.get(n.id) {
+          pub6 = if meta.size > 3 { meta[3].strip() } else { "" }
+          if pub6.size > 0 && !seen6.has(pub6) {
+            seen6[pub6] = true
+            ipv6s.push(pub6)
+          }
+        }
+      }
+    }
+    b = json.Json.object()
+    b.set("proxy_id", prx.id)
+    b.set("name", prx.name)
+    b.set("managed_by_airsailer_dns", managed)
+    _ = b.key("records").arr()
+    for dm in domains {
+      for ip4 in ipv4s {
+        _ = b.obj()
+        b.set("domain", dm)
+        b.set("rtype", "A")
+        b.set("value", ip4)
+        b.set("ttl", 300)
+        _ = b.end()
+      }
+      for ip6 in ipv6s {
+        _ = b.obj()
+        b.set("domain", dm)
+        b.set("rtype", "AAAA")
+        b.set("value", ip6)
+        b.set("ttl", 300)
+        _ = b.end()
+      }
+    }
+    _ = b.end()
+    ok_json(b.end().to_s())
+  }
+
+  fn handle_list_jobs(cdb: ControlDb, sess: SessionRow): http.Response {
+    rows = switch cdb.list_recent_operation_jobs(sess.user_id, is_admin(sess), 25) {
+      case xs: Array(Array(String)) { xs }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    parts: Array(String) = []
+    for r in rows {
+      b = json.Json.object()
+      b.set("id", r[0])
+      b.set("project_id", r[1])
+      b.set("kind", r[3])
+      b.set("title", r[4])
+      b.set("status", r[5])
+      b.set("error_msg", r[6])
+      b.set("created_at", r[7].to_i() ?? 0)
+      b.set("updated_at", r[8].to_i() ?? 0)
+      parts.push(b.end().to_s())
+    }
+    ok_json("[${parts.join(",")}]")
+  }
+
+  fn handle_get_job(cdb: ControlDb, sess: SessionRow, jid: String): http.Response {
+    meta = switch cdb.get_operation_job_meta(jid) {
+      case r: Array(String) { r }
+      case nil { return err_resp(404, "operation job not found") }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    if !is_admin(sess) && meta[2] != sess.user_id && (meta[1].size == 0 || !self.can_access_project(cdb, sess, meta[1])) {
+      return err_resp(403, "access denied to operation job")
+    }
+    steps = switch cdb.list_operation_steps(jid) {
+      case xs: Array(Array(String)) { xs }
+      case err: ControlError { return err_resp(500, err.message()) }
+    }
+    b = json.Json.object()
+    b.set("id", meta[0])
+    b.set("project_id", meta[1])
+    b.set("kind", meta[3])
+    b.set("title", meta[4])
+    b.set("status", meta[5])
+    b.set("error_msg", meta[6])
+    b.set("created_at", meta[7].to_i() ?? 0)
+    b.set("updated_at", meta[8].to_i() ?? 0)
+    _ = b.key("steps").arr()
+    for s in steps {
+      _ = b.obj()
+      b.set("seq", s[0].to_i() ?? 0)
+      b.set("label", s[1])
+      b.set("status", s[2])
+      b.set("detail", s[3])
+      b.set("started_at", s[4].to_i() ?? 0)
+      b.set("finished_at", s[5].to_i() ?? 0)
+      _ = b.end()
+    }
+    _ = b.end()
     ok_json(b.end().to_s())
   }
 
@@ -3166,34 +3422,9 @@ pub class ControlApi {
       case xs: Array(String) { xs }
       case err: ControlError { return err_resp(500, err.message()) }
     }
-    arch_set: Hash(String, Bool) = [:]
-    for a in arches { arch_set[a] = true }
-
-    resp = switch http.get("https://images.linuxcontainers.org/meta/1.0/index-system", true, 15000) {
-      case r: http.Response { r }
-      case err: http.HttpError { return err_resp(502, "failed to fetch LXC image catalog: ${err.message}") }
-    }
-    if resp.status != 200 {
-      return err_resp(502, "LXC image catalog returned HTTP ${resp.status}")
-    }
-    raw = resp.body_text() ?? ""
-    added = 0
-    seen: Hash(String, Bool) = [:]
-    for line in raw.split("\n") {
-      cols = line.strip().split(";")
-      if cols.size < 4 { continue }
-      d = cols[0].strip().to_lower()
-      r = cols[1].strip().to_lower()
-      a = cols[2].strip().to_lower()
-      v = cols[3].strip().to_lower()
-      if v != "default" || !arch_set.has(a) { continue }
-      if !is_valid_agent_segment(d) || !is_valid_agent_segment(r) { continue }
-      k = "${d}:${r}"
-      if seen.has(k) { continue }
-      seen[k] = true
-      if ok = cdb.upsert_synced_template(d, r, a) {
-        if ok { added += 1 }
-      }
+    added = switch sync_lxc_template_catalog(cdb) {
+      case n: Int { n }
+      case err: ControlError { return err_resp(502, err.message()) }
     }
     _ = cdb.record_audit(sess.user_id, "template.sync", "added=${added}:arches=${arches.join(",")}")
     b = json.Json.object()
@@ -4649,6 +4880,43 @@ pub fn dispatch_tether_tls_request_with_db(api: ControlApi, cdb: ControlDb, req:
     content_encoding: ce,
     body: resp.body
   }
+}
+
+// Fetches the official LXC image catalog over native TLS (HTTPS) and upserts all releases
+// compatible with the cluster's CPU architectures (new releases default to disabled).
+pub fn sync_lxc_template_catalog(cdb: ControlDb): Int | ControlError {
+  arches = cdb.list_cluster_arches()?
+  arch_set: Hash(String, Bool) = [:]
+  for a in arches { arch_set[a] = true }
+
+  resp = switch tls.https_get("https://images.linuxcontainers.org/meta/1.0/index-system", false, "", 15000) {
+    case r: tls.HttpsResponse { r }
+    case err: tls.TlsError { return ControlError.new_err("failed to fetch LXC image catalog: ${err.message()}") }
+  }
+  if resp.status != 200 {
+    return ControlError.new_err("LXC image catalog returned HTTP ${resp.status}")
+  }
+  raw = resp.body_text() ?? ""
+  added = 0
+  seen: Hash(String, Bool) = [:]
+  for line in raw.split("\n") {
+    cols = line.strip().split(";")
+    if cols.size < 4 { continue }
+    d = cols[0].strip().to_lower()
+    r = cols[1].strip().to_lower()
+    a = cols[2].strip().to_lower()
+    v = cols[3].strip().to_lower()
+    if v != "default" || !arch_set.has(a) { continue }
+    if !is_valid_agent_segment(d) || !is_valid_agent_segment(r) { continue }
+    k = "${d}:${r}"
+    if seen.has(k) { continue }
+    seen[k] = true
+    if ok = cdb.upsert_synced_template(d, r, a) {
+      if ok { added += 1 }
+    }
+  }
+  _ = cdb.set_setting("templates_last_sync_ms", time.now().unix_ms().to_s())
+  added
 }
 
 pub fn dispatch_tether_tls_request(api: ControlApi, req: tls.HttpsRequest): TetherWireReply {

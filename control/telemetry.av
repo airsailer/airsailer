@@ -82,6 +82,10 @@ pub fn poll_all_nodes_once(
           if arch == "amd64" || arch == "arm64" {
             _ = cdb.update_node_arch(n.id, arch)
           }
+          pub6 = (doc.str("public_ipv6") ?? "").strip()
+          if pub6.size > 0 && pub6.contains(":") && pub6.size <= 64 {
+            _ = cdb.update_node_public_ipv6(n.id, pub6)
+          }
           online = online + 1
           if alert == "warning" { warnings = warnings + 1 }
           if alert == "critical" { criticals = criticals + 1 }

@@ -243,11 +243,36 @@ pub class AgentService {
     "amd64"
   }
 
+  fn detect_public_ipv6: String {
+    switch CommandRunner.system().run("ip", ["-6", "-o", "addr", "show", "scope", "global"]) {
+      case out: process.Output {
+        if out.status == 0 {
+          for line in out.stdout.split("\n") {
+            toks = line.strip().split(" ")
+            for i in 0..toks.size {
+              if toks[i] == "inet6" && i + 1 < toks.size {
+                raw = toks[i + 1].strip()
+                ip = if idx = raw.index_of("/") { raw.slice(0, idx) } else { raw }
+                low = ip.to_lower()
+                if ip.size > 0 && ip != "::1" && !low.starts_with("fe80:") && !low.starts_with("fc") && !low.starts_with("fd") {
+                  return ip
+                }
+              }
+            }
+          }
+        }
+      }
+      case SailError { }
+    }
+    ""
+  }
+
   fn render_host_status_json: String {
     hs = self.sail.host_status()
     b = json.Json.object()
     b.set("node_id", self.config.node_id)
     b.set("arch", self.detect_host_arch())
+    b.set("public_ipv6", self.detect_public_ipv6())
     b.set("lxc_available", hs.lxc_available)
     b.set("lxc_version", hs.lxc_version)
     b.set("lxcfs_healthy", hs.lxcfs.healthy)

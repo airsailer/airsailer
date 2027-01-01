@@ -351,7 +351,8 @@
                       <div><strong>Status:</strong> {n.status}</div>
                       <div><strong>LXCFS:</strong> {n.lxcfs_healthy ? 'Healthy' : 'Unhealthy'}</div>
                       <div><strong>Thin-Pool Alert:</strong> {n.thinpool_alert || 'ok'} ({Number(n.thinpool_data_percent || 0).toFixed(1)}%)</div>
-                      {#if nd?.public_ip}<div><strong>Public IP:</strong> <span class="as-mono">{nd.public_ip}</span></div>{/if}
+                      {#if nd?.public_ip}<div><strong>Public IPv4:</strong> <span class="as-mono">{nd.public_ip}</span></div>{/if}
+                      {#if nd?.public_ipv6}<div><strong>Public IPv6:</strong> <span class="as-mono">{nd.public_ipv6}</span></div>{/if}
                       {#if nd?.private_ip}<div><strong>Private IP:</strong> <span class="as-mono">{nd.private_ip}</span></div>{/if}
                     </div>
                     <hr class="menu-sep" />

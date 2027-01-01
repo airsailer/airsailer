@@ -577,6 +577,7 @@ pub class ControlDb {
     _ = self.exec_sql("ALTER TABLE nodes ADD COLUMN hdd_total_gb INTEGER NOT NULL DEFAULT 0;")
     _ = self.exec_sql("ALTER TABLE nodes ADD COLUMN hdd_used_gb INTEGER NOT NULL DEFAULT 0;")
     _ = self.exec_sql("ALTER TABLE nodes ADD COLUMN arch TEXT NOT NULL DEFAULT 'amd64';")
+    _ = self.exec_sql("ALTER TABLE nodes ADD COLUMN public_ipv6 TEXT NOT NULL DEFAULT '';")
     _ = self.exec_sql("ALTER TABLE container_templates ADD COLUMN arch TEXT NOT NULL DEFAULT 'amd64';")
     _ = self.exec_sql("ALTER TABLE containers ADD COLUMN storage_tier TEXT NOT NULL DEFAULT 'ssd';")
     _ = self.exec_sql("ALTER TABLE containers ADD COLUMN plan_id TEXT NOT NULL DEFAULT '';")
@@ -592,6 +593,9 @@ pub class ControlDb {
     self.exec_sql("CREATE TABLE IF NOT EXISTS support_tickets (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, subject TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'unread' CHECK(status IN ('unread', 'open', 'closed')), holder_user_id TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);")?
     self.exec_sql("CREATE TABLE IF NOT EXISTS support_messages (id TEXT PRIMARY KEY, ticket_id TEXT NOT NULL REFERENCES support_tickets(id) ON DELETE CASCADE, sender_user_id TEXT NOT NULL, sender_kind TEXT NOT NULL CHECK(sender_kind IN ('customer', 'staff', 'system')), body TEXT NOT NULL, created_at INTEGER NOT NULL);")?
     self.exec_sql("CREATE TABLE IF NOT EXISTS server_monitors (container_id TEXT PRIMARY KEY REFERENCES containers(id) ON DELETE CASCADE, enabled INTEGER NOT NULL DEFAULT 0, check_port INTEGER NOT NULL DEFAULT 80, check_path TEXT NOT NULL DEFAULT '/', interval_sec INTEGER NOT NULL DEFAULT 30, fail_threshold INTEGER NOT NULL DEFAULT 3, max_reboots INTEGER NOT NULL DEFAULT 3, window_minutes INTEGER NOT NULL DEFAULT 60, cooldown_sec INTEGER NOT NULL DEFAULT 60, paused_reason TEXT NOT NULL DEFAULT '', grace_until_ms INTEGER NOT NULL DEFAULT 0, consecutive_failures INTEGER NOT NULL DEFAULT 0, auto_reboots INTEGER NOT NULL DEFAULT 0, window_start_ms INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT 'ACTIVE', updated_at INTEGER NOT NULL);")?
+    self.exec_sql("CREATE TABLE IF NOT EXISTS operation_jobs (id TEXT PRIMARY KEY, project_id TEXT NOT NULL DEFAULT '', user_id TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL, title TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'running' CHECK(status IN ('running', 'done', 'failed')), error_msg TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);")?
+    self.exec_sql("CREATE TABLE IF NOT EXISTS operation_steps (id TEXT PRIMARY KEY, job_id TEXT NOT NULL REFERENCES operation_jobs(id) ON DELETE CASCADE, seq INTEGER NOT NULL, label TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'running', 'done', 'failed')), detail TEXT NOT NULL DEFAULT '', started_at INTEGER NOT NULL DEFAULT 0, finished_at INTEGER NOT NULL DEFAULT 0);")?
+    self.exec_sql("CREATE INDEX IF NOT EXISTS idx_operation_steps_job ON operation_steps(job_id, seq);")?
 
     // Hot-path covering indexes to prevent full table scans on auth, tether, telemetry, and listings.
     self.exec_sql("CREATE INDEX IF NOT EXISTS idx_tether_devices_secret ON tether_devices(secret_hash, revoked, expires_at);")?
@@ -3835,6 +3839,22 @@ pub class ControlDb {
     _ = step_checked(st)?
   }
 
+  pub fn update_node_public_ipv6(node_id: String, public_ipv6: String): Void | ControlError {
+    st = self.prep("UPDATE nodes SET public_ipv6 = ?1 WHERE id = ?2")?
+    defer { _ = st.close() }
+    bind_t(st, 1, public_ipv6.strip())?
+    bind_t(st, 2, node_id)?
+    _ = step_checked(st)?
+  }
+
+  pub fn get_node_public_ipv6(node_id: String): String | ControlError {
+    st = self.prep("SELECT public_ipv6 FROM nodes WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, node_id)?
+    if step_checked(st)? { return st.col_text(0) }
+    ""
+  }
+
   pub fn list_cluster_arches: Array(String) | ControlError {
     st = self.prep("SELECT DISTINCT arch FROM nodes WHERE status != 'revoked' AND arch != '' ORDER BY arch ASC")?
     defer { _ = st.close() }
@@ -3855,15 +3875,17 @@ pub class ControlDb {
     bind_t(st_chk, 1, d)?
     bind_t(st_chk, 2, r)?
     if step_checked(st_chk)? { return false }
+    vp = known_template_version_prefix(d, r)
     tid = "tpl_${random_token_hex(8)}"
     ts = time.now().unix_ms()
-    st = self.prep("INSERT OR IGNORE INTO container_templates (id, distro, release, arch, version_prefix, enabled, created_at) VALUES (?1, ?2, ?3, ?4, '', 0, ?5)")?
+    st = self.prep("INSERT OR IGNORE INTO container_templates (id, distro, release, arch, version_prefix, enabled, created_at) VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6)")?
     defer { _ = st.close() }
     bind_t(st, 1, tid)?
     bind_t(st, 2, d)?
     bind_t(st, 3, r)?
     bind_t(st, 4, a)?
-    bind_i(st, 5, ts)?
+    bind_t(st, 5, vp)?
+    bind_i(st, 6, ts)?
     _ = step_checked(st)?
     true
   }
@@ -3982,10 +4004,10 @@ pub class ControlDb {
 
   pub fn list_all_node_cluster_meta: Hash(String, Array(String)) | ControlError {
     out: Hash(String, Array(String)) = [:]
-    st = self.prep("SELECT id, cluster_id, cordoned, storage_tiers FROM nodes")?
+    st = self.prep("SELECT id, cluster_id, cordoned, storage_tiers, public_ipv6, arch FROM nodes")?
     defer { _ = st.close() }
     while step_checked(st)? {
-      out[st.col_text(0)] = [st.col_text(1), st.col_int(2).to_s(), st.col_text(3)]
+      out[st.col_text(0)] = [st.col_text(1), st.col_int(2).to_s(), st.col_text(3), st.col_text(4), st.col_text(5)]
     }
     out
   }
@@ -4962,6 +4984,152 @@ pub class ControlDb {
     }
     ""
   }
+
+  // --- Multi-Step Operation Jobs ---
+
+  pub fn create_operation_job(
+    project_id: String,
+    user_id: String,
+    kind: String,
+    title: String,
+    step_labels: Array(String)
+  ): String | ControlError {
+    jid = "job_${random_token_hex(8)}"
+    ts = time.now().unix_ms()
+    self.exec_sql("BEGIN IMMEDIATE;")?
+    st = self.prep("INSERT INTO operation_jobs (id, project_id, user_id, kind, title, status, error_msg, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, 'running', '', ?6, ?6)")?
+    defer { _ = st.close() }
+    bind_t(st, 1, jid)?
+    bind_t(st, 2, project_id)?
+    bind_t(st, 3, user_id)?
+    bind_t(st, 4, kind)?
+    bind_t(st, 5, title)?
+    bind_i(st, 6, ts)?
+    _ = step_checked(st)?
+    for i in 0..step_labels.size {
+      sid = "jst_${random_token_hex(6)}"
+      st_s = self.prep("INSERT INTO operation_steps (id, job_id, seq, label, status, detail, started_at, finished_at) VALUES (?1, ?2, ?3, ?4, 'pending', '', 0, 0)")?
+      defer { _ = st_s.close() }
+      bind_t(st_s, 1, sid)?
+      bind_t(st_s, 2, jid)?
+      bind_i(st_s, 3, i)?
+      bind_t(st_s, 4, step_labels[i])?
+      _ = step_checked(st_s)?
+    }
+    self.commit_or_rollback()?
+    jid
+  }
+
+  pub fn update_operation_step(job_id: String, seq: Int, status: String, detail: String = ""): Void | ControlError {
+    ts = time.now().unix_ms()
+    st = self.prep("UPDATE operation_steps SET status = ?1, detail = ?2, started_at = CASE WHEN ?1 = 'running' AND started_at = 0 THEN ?3 ELSE started_at END, finished_at = CASE WHEN ?1 IN ('done', 'failed') THEN ?3 ELSE finished_at END WHERE job_id = ?4 AND seq = ?5")?
+    defer { _ = st.close() }
+    bind_t(st, 1, status)?
+    bind_t(st, 2, detail)?
+    bind_i(st, 3, ts)?
+    bind_t(st, 4, job_id)?
+    bind_i(st, 5, seq)?
+    _ = step_checked(st)?
+    st_j = self.prep("UPDATE operation_jobs SET updated_at = ?1 WHERE id = ?2")?
+    defer { _ = st_j.close() }
+    bind_i(st_j, 1, ts)?
+    bind_t(st_j, 2, job_id)?
+    _ = step_checked(st_j)?
+  }
+
+  pub fn finish_operation_job(job_id: String, status: String, error_msg: String = ""): Void | ControlError {
+    ts = time.now().unix_ms()
+    st = self.prep("UPDATE operation_jobs SET status = ?1, error_msg = ?2, updated_at = ?3 WHERE id = ?4")?
+    defer { _ = st.close() }
+    bind_t(st, 1, status)?
+    bind_t(st, 2, error_msg)?
+    bind_i(st, 3, ts)?
+    bind_t(st, 4, job_id)?
+    _ = step_checked(st)?
+  }
+
+  pub fn get_operation_job_meta(job_id: String): Array(String)? | ControlError {
+    st = self.prep("SELECT id, project_id, user_id, kind, title, status, error_msg, created_at, updated_at FROM operation_jobs WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, job_id)?
+    if step_checked(st)? {
+      return [
+        st.col_text(0),
+        st.col_text(1),
+        st.col_text(2),
+        st.col_text(3),
+        st.col_text(4),
+        st.col_text(5),
+        st.col_text(6),
+        st.col_int(7).to_s(),
+        st.col_int(8).to_s()
+      ]
+    }
+    nil
+  }
+
+  pub fn list_operation_steps(job_id: String): Array(Array(String)) | ControlError {
+    st = self.prep("SELECT seq, label, status, detail, started_at, finished_at FROM operation_steps WHERE job_id = ?1 ORDER BY seq ASC")?
+    defer { _ = st.close() }
+    bind_t(st, 1, job_id)?
+    out: Array(Array(String)) = []
+    while step_checked(st)? {
+      out.push([
+        st.col_int(0).to_s(),
+        st.col_text(1),
+        st.col_text(2),
+        st.col_text(3),
+        st.col_int(4).to_s(),
+        st.col_int(5).to_s()
+      ])
+    }
+    out
+  }
+
+  pub fn list_recent_operation_jobs(user_id: String, is_admin_flag: Bool, limit: Int = 25): Array(Array(String)) | ControlError {
+    lim = if limit > 0 && limit <= 100 { limit } else { 25 }
+    st = if is_admin_flag {
+      self.prep("SELECT id, project_id, user_id, kind, title, status, error_msg, created_at, updated_at FROM operation_jobs ORDER BY created_at DESC LIMIT ?1")?
+    } else {
+      self.prep("SELECT id, project_id, user_id, kind, title, status, error_msg, created_at, updated_at FROM operation_jobs WHERE user_id = ?2 ORDER BY created_at DESC LIMIT ?1")?
+    }
+    defer { _ = st.close() }
+    bind_i(st, 1, lim)?
+    if !is_admin_flag { bind_t(st, 2, user_id)? }
+    out: Array(Array(String)) = []
+    while step_checked(st)? {
+      out.push([
+        st.col_text(0),
+        st.col_text(1),
+        st.col_text(2),
+        st.col_text(3),
+        st.col_text(4),
+        st.col_text(5),
+        st.col_text(6),
+        st.col_int(7).to_s(),
+        st.col_int(8).to_s()
+      ])
+    }
+    out
+  }
+}
+
+fn known_template_version_prefix(distro: String, rel: String): String {
+  if distro == "ubuntu" {
+    if rel == "resolute" { return "26.04" }
+    if rel == "plucky" { return "25.04" }
+    if rel == "oracular" { return "24.10" }
+    if rel == "noble" { return "24.04" }
+    if rel == "jammy" { return "22.04" }
+    if rel == "focal" { return "20.04" }
+  }
+  if distro == "debian" {
+    if rel == "forky" { return "14" }
+    if rel == "trixie" { return "13" }
+    if rel == "bookworm" { return "12" }
+    if rel == "bullseye" { return "11" }
+  }
+  ""
 }
 
 fn db_parse_ipv4_u32(ip: String): Int? {

@@ -1,9 +1,10 @@
 <script>
   import { store, api, notify, openConfirm, loadTab, isAdmin, fmtRam, fmtUsd, ensureServerCatalogs, copyText } from '../store.svelte';
   import Dialog from '../ui/Dialog.svelte';
+  import OsIcon from '../OsIcon.svelte';
 
   let showCreate = $state(false);
-  let createMode = $state('plan'); // 'plan' | 'flexible'
+  let createMode = $state(''); // '' | 'plan' | 'flexible' (initially unselected)
   let cName = $state('');
   let cCluster = $state('cls_hil1');
   let cTier = $state('ssd');
@@ -35,13 +36,34 @@
   let statsTarget = $state(null);
   let statsData = $state(null);
 
-  let distros = $derived([...new Set(store.data.templates.map(t => t.distro))]);
-  let releasesForDistro = $derived(store.data.templates.filter(t => t.distro === cDistro));
+  let enabledTemplates = $derived(store.data.templates.filter(t => t.enabled !== false));
+  let availableTiers = $derived(() => {
+    const activeNodes = store.data.nodes.filter(n => n.status !== 'revoked');
+    const inRegion = activeNodes.filter(n => !cCluster || (n.cluster_id || 'cls_hil1') === cCluster);
+    const pool = inRegion.length ? inRegion : activeNodes;
+    const set = new Set();
+    for (const n of pool) {
+      for (const part of String(n.storage_tiers || 'ssd').split(',')) {
+        const s = part.trim().toLowerCase();
+        if (s === 'ssd' || s === 'hdd') set.add(s);
+      }
+    }
+    if (!set.size) set.add('ssd');
+    return [...set];
+  });
   let plansForTier = $derived(store.data.plans.filter(p => p.storage_tier === cTier));
 
   $effect(() => {
-    if (releasesForDistro.length && !releasesForDistro.some(r => r.release === cRelease)) {
-      cRelease = releasesForDistro[0].release;
+    const tiers = availableTiers();
+    if (tiers.length && !tiers.includes(cTier)) {
+      cTier = tiers[0];
+    }
+  });
+
+  $effect(() => {
+    if (enabledTemplates.length && !enabledTemplates.some(r => r.distro === cDistro && r.release === cRelease)) {
+      cDistro = enabledTemplates[0].distro;
+      cRelease = enabledTemplates[0].release;
     }
   });
 
@@ -81,22 +103,25 @@
     cName = '';
     cCluster = store.data.clusters[0]?.id || 'cls_hil1';
     cTier = 'ssd';
-    cDistro = distros[0] || 'debian';
     cCustomNode = '';
     cCustomIp = '';
     showAdvanced = false;
-    createMode = store.data.plans.length ? 'plan' : 'flexible';
+    createMode = '';
     showCreate = true;
     await ensureServerCatalogs();
     if (!showCreate || seq !== createModalSeq) return;
-    if (!distros.includes(cDistro)) cDistro = distros[0] || 'debian';
-    if (createMode === 'flexible' && store.data.plans.length && !cPlanId) {
-      createMode = 'plan';
+    if (enabledTemplates.length && !enabledTemplates.some(t => t.distro === cDistro && t.release === cRelease)) {
+      cDistro = enabledTemplates[0].distro;
+      cRelease = enabledTemplates[0].release;
     }
   }
 
   async function submitCreate(e) {
     e.preventDefault();
+    if (!createMode) {
+      notify('Please select a Pre-Configured Plan or Flexible (Exclusive) Plan', true);
+      return;
+    }
     const payload = {
       project_id: store.activeProject,
       cluster_id: cCluster,
@@ -326,37 +351,58 @@
         </div>
       </div>
 
-      <div class="section" style="--gap: 0.75rem">
-        <div class="col col-1-2">
-          <div class="field">
-            <label class="label" for="cs_distro">OS Distribution</label>
-            <select class="select" id="cs_distro" bind:value={cDistro}>
-              {#each distros as d}
-                <option value={d}>{d}</option>
-              {/each}
-            </select>
-          </div>
-        </div>
-        <div class="col col-1-2">
-          <div class="field">
-            <label class="label" for="cs_rel">Release</label>
-            <select class="select" id="cs_rel" bind:value={cRelease}>
-              {#each releasesForDistro as r (r.id)}
-                <option value={r.release}>{r.version_prefix ? `${r.version_prefix} - ${r.release}` : r.release}</option>
-              {/each}
-            </select>
-          </div>
+      <div class="field">
+        <div class="label">Operating System</div>
+        <div class="as-os-grid" role="radiogroup" aria-label="Operating System">
+          {#each enabledTemplates as t (t.id)}
+            {@const active = cDistro === t.distro && cRelease === t.release}
+            <button
+              type="button"
+              class="as-os-card"
+              class:as-os-card-active={active}
+              onclick={() => { cDistro = t.distro; cRelease = t.release; }}
+            >
+              <OsIcon distro={t.distro} size={22} />
+              <div>
+                <div class="as-os-name">{t.distro} {t.version_prefix || t.release}</div>
+                {#if t.version_prefix}
+                  <div class="as-os-rel">{t.release}</div>
+                {/if}
+              </div>
+            </button>
+          {/each}
         </div>
       </div>
 
-      <div class="cluster" style="--cluster-gap: 0.5rem">
-        <button class="button button-sm {createMode === 'plan' ? '' : 'button-outline'}" type="button" onclick={() => { createMode = 'plan'; }}>Pre-Configured Plan</button>
-        <button class="button button-sm {createMode === 'flexible' ? '' : 'button-outline'}" type="button" onclick={() => { createMode = 'flexible'; }}>Flexible (Exclusive)</button>
-        <select class="select" style="width: auto; margin-left: auto" bind:value={cTier} aria-label="Storage Tier">
-          <option value="ssd">Fast SSD / NVMe</option>
-          <option value="hdd">Budget HDD</option>
-        </select>
+      <div class="field">
+        <div class="label">Hardware Plan</div>
+        <div class="as-plan-radios" role="radiogroup" aria-label="Hardware Plan">
+          <label class="as-plan-radio" class:as-plan-radio-active={createMode === 'plan'}>
+            <input type="radio" name="as_plan_mode" value="plan" checked={createMode === 'plan'} onchange={() => { createMode = 'plan'; }} />
+            <div>
+              <div style="font-weight: 600; font-size: var(--text-sm)">Pre-Configured Plan</div>
+              <div class="as-muted" style="font-size: var(--text-xs)">Cost-optimized fixed resource packages</div>
+            </div>
+          </label>
+          <label class="as-plan-radio" class:as-plan-radio-active={createMode === 'flexible'}>
+            <input type="radio" name="as_plan_mode" value="flexible" checked={createMode === 'flexible'} onchange={() => { createMode = 'flexible'; }} />
+            <div>
+              <div style="font-weight: 600; font-size: var(--text-sm)">Flexible (Exclusive) Plan</div>
+              <div class="as-muted" style="font-size: var(--text-xs)">Dedicated CPUs, RAM &amp; storage independently</div>
+            </div>
+          </label>
+        </div>
       </div>
+
+      {#if createMode && availableTiers().length > 1}
+        <div class="field">
+          <label class="label" for="cs_tier">Storage Tier</label>
+          <select class="select" id="cs_tier" bind:value={cTier}>
+            {#if availableTiers().includes('ssd')}<option value="ssd">Fast SSD / NVMe</option>{/if}
+            {#if availableTiers().includes('hdd')}<option value="hdd">Budget HDD</option>{/if}
+          </select>
+        </div>
+      {/if}
 
       {#if createMode === 'plan'}
         <div class="field">
@@ -369,7 +415,7 @@
             {/each}
           </select>
         </div>
-      {:else}
+      {:else if createMode === 'flexible'}
         <div class="section" style="--gap: 0.75rem">
           <div class="col col-1-3">
             <div class="field"><label class="label" for="cs_cpu">Exclusive CPUs</label><input class="input" id="cs_cpu" type="number" min="1" max="256" bind:value={cVcpus} /></div>

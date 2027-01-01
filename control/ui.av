@@ -19,16 +19,24 @@ const asset_alumna_match_js_gz = embed_bytes("../ui/build/_alumna/match.js.gz")
 const asset_alumna_runtime_js = embed_string("../ui/build/_alumna/runtime.js")
 const asset_alumna_runtime_js_gz = embed_bytes("../ui/build/_alumna/runtime.js.gz")
 const asset_alumna_ssg_data_js = embed_string("../ui/build/_alumna/ssg-data.js")
+const asset_alumna_vendor_chunk_d1fdgal9_js = embed_string("../ui/build/_alumna/vendor/chunk-D1FdgAL9.js")
+const asset_alumna_vendor_chunk_d1fdgal9_js_gz = embed_bytes("../ui/build/_alumna/vendor/chunk-D1FdgAL9.js.gz")
 const asset_alumna_vendor_chunk_d_by7gnj_js = embed_string("../ui/build/_alumna/vendor/chunk-D_BY7gnj.js")
 const asset_alumna_vendor_chunk_d_by7gnj_js_gz = embed_bytes("../ui/build/_alumna/vendor/chunk-D_BY7gnj.js.gz")
 const asset_alumna_vendor_chunk_r7rtlf7l_js = embed_string("../ui/build/_alumna/vendor/chunk-R7RTLF7l.js")
+const asset_alumna_vendor_svelte_index_cujmtacc_js = embed_string("../ui/build/_alumna/vendor/svelte-index-CujMtacc.js")
 const asset_alumna_vendor_svelte_index_d4h1y1as_js = embed_string("../ui/build/_alumna/vendor/svelte-index-D4H1y1As.js")
 const asset_alumna_vendor_svelte_internal_client_dnqrbxec_js = embed_string("../ui/build/_alumna/vendor/svelte-internal-client-DNQRbXEc.js")
 const asset_alumna_vendor_svelte_internal_client_dnqrbxec_js_gz = embed_bytes("../ui/build/_alumna/vendor/svelte-internal-client-DNQRbXEc.js.gz")
+const asset_alumna_vendor_svelte_internal_client_dzfvrfmj_js = embed_string("../ui/build/_alumna/vendor/svelte-internal-client-DzfvrfMJ.js")
+const asset_alumna_vendor_svelte_internal_client_dzfvrfmj_js_gz = embed_bytes("../ui/build/_alumna/vendor/svelte-internal-client-DzfvrfMJ.js.gz")
 const asset_alumna_vendor_svelte_internal_flags_legacy_u0qhmkdm_js = embed_string("../ui/build/_alumna/vendor/svelte-internal-flags-legacy-u0qHMkDm.js")
+const asset_alumna_vendor_svelte_reactivity_bwl2d_ix_js = embed_string("../ui/build/_alumna/vendor/svelte-reactivity-BWL2D_IX.js")
 const asset_alumna_vendor_svelte_reactivity_dtaxvjzk_js = embed_string("../ui/build/_alumna/vendor/svelte-reactivity-DTAXVJZk.js")
 const asset_components_login_js = embed_string("../ui/build/components/Login.js")
 const asset_components_login_js_gz = embed_bytes("../ui/build/components/Login.js.gz")
+const asset_components_osicon_js = embed_string("../ui/build/components/OsIcon.js")
+const asset_components_osicon_js_gz = embed_bytes("../ui/build/components/OsIcon.js.gz")
 const asset_components_sidebar_js = embed_string("../ui/build/components/Sidebar.js")
 const asset_components_sidebar_js_gz = embed_bytes("../ui/build/components/Sidebar.js.gz")
 const asset_components_totp_js = embed_string("../ui/build/components/Totp.js")
@@ -87,11 +95,11 @@ const asset_middlewares_guest_js = embed_string("../ui/build/middlewares/guest.j
 const asset_middlewares_guest_js_gz = embed_bytes("../ui/build/middlewares/guest.js.gz")
 
 pub fn ui_csp_header: String {
-  "default-src 'self'; script-src 'self' 'sha256-sGnmi3CqntPtrNhSYKDg2Fj1WY2+yji2l3U+WQHsnd0=' 'sha256-mnRYkHHeZ+iOsyiaI89Szbarvlr/9QPZbLeGHTESu6U='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'"
+  "default-src 'self'; script-src 'self' 'sha256-sGnmi3CqntPtrNhSYKDg2Fj1WY2+yji2l3U+WQHsnd0=' 'sha256-AZOLKqDGtXw26xVySTwkBqU+u2FPRP3LY1vPshkWJhE='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'"
 }
 
 pub fn ui_login_csp_header: String {
-  "default-src 'self'; script-src 'self' 'sha256-sGnmi3CqntPtrNhSYKDg2Fj1WY2+yji2l3U+WQHsnd0=' 'sha256-mnRYkHHeZ+iOsyiaI89Szbarvlr/9QPZbLeGHTESu6U='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'"
+  "default-src 'self'; script-src 'self' 'sha256-sGnmi3CqntPtrNhSYKDg2Fj1WY2+yji2l3U+WQHsnd0=' 'sha256-AZOLKqDGtXw26xVySTwkBqU+u2FPRP3LY1vPshkWJhE='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'"
 }
 
 pub fn render_dashboard_html: String {
@@ -118,11 +126,17 @@ pub fn lookup_ui_asset(path: String): UiAsset? {
   if path == "/_alumna/ssg-data.js" {
     return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=3600", body: asset_alumna_ssg_data_js, gzip_body: "".bytes }
   }
+  if path == "/_alumna/vendor/chunk-D1FdgAL9.js" {
+    return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=31536000, immutable", body: asset_alumna_vendor_chunk_d1fdgal9_js, gzip_body: asset_alumna_vendor_chunk_d1fdgal9_js_gz }
+  }
   if path == "/_alumna/vendor/chunk-D_BY7gnj.js" {
     return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=31536000, immutable", body: asset_alumna_vendor_chunk_d_by7gnj_js, gzip_body: asset_alumna_vendor_chunk_d_by7gnj_js_gz }
   }
   if path == "/_alumna/vendor/chunk-R7RTLF7l.js" {
     return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=31536000, immutable", body: asset_alumna_vendor_chunk_r7rtlf7l_js, gzip_body: "".bytes }
+  }
+  if path == "/_alumna/vendor/svelte-index-CujMtacc.js" {
+    return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=31536000, immutable", body: asset_alumna_vendor_svelte_index_cujmtacc_js, gzip_body: "".bytes }
   }
   if path == "/_alumna/vendor/svelte-index-D4H1y1As.js" {
     return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=31536000, immutable", body: asset_alumna_vendor_svelte_index_d4h1y1as_js, gzip_body: "".bytes }
@@ -130,14 +144,23 @@ pub fn lookup_ui_asset(path: String): UiAsset? {
   if path == "/_alumna/vendor/svelte-internal-client-DNQRbXEc.js" {
     return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=31536000, immutable", body: asset_alumna_vendor_svelte_internal_client_dnqrbxec_js, gzip_body: asset_alumna_vendor_svelte_internal_client_dnqrbxec_js_gz }
   }
+  if path == "/_alumna/vendor/svelte-internal-client-DzfvrfMJ.js" {
+    return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=31536000, immutable", body: asset_alumna_vendor_svelte_internal_client_dzfvrfmj_js, gzip_body: asset_alumna_vendor_svelte_internal_client_dzfvrfmj_js_gz }
+  }
   if path == "/_alumna/vendor/svelte-internal-flags-legacy-u0qHMkDm.js" {
     return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=31536000, immutable", body: asset_alumna_vendor_svelte_internal_flags_legacy_u0qhmkdm_js, gzip_body: "".bytes }
+  }
+  if path == "/_alumna/vendor/svelte-reactivity-BWL2D_IX.js" {
+    return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=31536000, immutable", body: asset_alumna_vendor_svelte_reactivity_bwl2d_ix_js, gzip_body: "".bytes }
   }
   if path == "/_alumna/vendor/svelte-reactivity-DTAXVJZk.js" {
     return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=31536000, immutable", body: asset_alumna_vendor_svelte_reactivity_dtaxvjzk_js, gzip_body: "".bytes }
   }
   if path == "/components/Login.js" {
     return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_login_js, gzip_body: asset_components_login_js_gz }
+  }
+  if path == "/components/OsIcon.js" {
+    return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_osicon_js, gzip_body: asset_components_osicon_js_gz }
   }
   if path == "/components/Sidebar.js" {
     return UiAsset { content_type: "application/javascript; charset=utf-8", cache_control: "public, max-age=3600", body: asset_components_sidebar_js, gzip_body: asset_components_sidebar_js_gz }

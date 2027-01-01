@@ -6,7 +6,7 @@ import std.sync { Channel, Mutex }
 import std.time
 import std.tls
 import control.agent_client { AgentClient, is_valid_agent_segment, is_valid_canonical_ip }
-import control.api { ControlApi, dispatch_tether_tls_request_with_db, handle_public_static_or_health }
+import control.api { ControlApi, dispatch_tether_tls_request_with_db, handle_public_static_or_health, sync_lxc_template_catalog }
 import control.mtls_http { TetherWireReply, serve_tether_keepalive_conn }
 import control.crypto { ControlError, derive_master_key }
 import control.db { ClusterCaRow, ControlDb, TetherTicketIssued, UserRow }
@@ -420,6 +420,14 @@ fn main {
           case hdb: ControlDb {
             defer hdb.close()
             while true {
+              now_sync = time.now().unix_ms()
+              last_sync = (switch hdb.get_setting("templates_last_sync_ms", "0") {
+                case s: String { s.to_i() ?? 0 }
+                case ControlError { 0 }
+              })
+              if last_sync <= 0 || (now_sync - last_sync) >= 86400000 {
+                _ = sync_lxc_template_catalog(hdb)
+              }
               time.sleep_ms(hb_ms)
               _ = poll_all_nodes_once(hdb, hb_client, hb_tok)
               _ = poll_server_monitors_once(hdb, hb_client, hb_tok)

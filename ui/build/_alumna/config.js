@@ -314,6 +314,7 @@ export default {
 			"ui/Dialog",
 			"layouts/Dash",
 			"Sidebar",
+			"OsIcon",
 			"views/ServersView"
 		],
 		"/dns": [
