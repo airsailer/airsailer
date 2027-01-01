@@ -637,7 +637,7 @@ pub class SetupRunner {
 
   pub fn step_network: StepReport {
     nr = NetReconciler.new(self.runner)
-    switch nr.reconcile(self.config.container_subnet, self.config.peer_routes) {
+    switch nr.reconcile(self.config.container_subnet, self.config.peer_routes, self.config.cluster_container_cidr) {
       case err: SailError {
         return StepReport { name: "network", status: StepStatus.failed, detail: err.message() }
       }
@@ -647,12 +647,34 @@ pub class SetupRunner {
     }
   }
 
+  pub fn step_nginx_tuning(path: String = "/etc/nginx/conf.d/00-airsailer-tuning.conf"): StepReport {
+    if !fs.is_dir("/etc/nginx/conf.d") {
+      return StepReport { name: "nginx_tuning", status: StepStatus.skipped, detail: "/etc/nginx/conf.d not present" }
+    }
+    want = render_nginx_tuning_conf()
+    cur = switch fs.read(path) {
+      case s: String { s }
+      else { "" }
+    }
+    if cur == want {
+      return StepReport { name: "nginx_tuning", status: StepStatus.already_ok, detail: "${path} already matches desired Nginx tuning" }
+    }
+    switch atomic_write_file(path, want, 420) {
+      case err: SailError {
+        return StepReport { name: "nginx_tuning", status: StepStatus.failed, detail: err.message() }
+      }
+      else { }
+    }
+    StepReport { name: "nginx_tuning", status: StepStatus.applied, detail: "wrote ${path}" }
+  }
+
   pub fn run_all(is_10g: Bool = false, thinpool_gb: Int = 0): Array(StepReport) {
     [
       self.step_sysctl(is_10g),
       self.step_lxcfs(),
       self.step_lvm_thinpool(thinpool_gb),
-      self.step_network()
+      self.step_network(),
+      self.step_nginx_tuning()
     ]
   }
 }

@@ -272,7 +272,7 @@ fn main {
     }
 
     // Reconcile host routes/NAT idempotently on startup (init-system agnostic).
-    switch NetReconciler.system().reconcile(cfg.container_subnet, cfg.peer_routes) {
+    switch NetReconciler.system().reconcile(cfg.container_subnet, cfg.peer_routes, cfg.cluster_container_cidr) {
       case err: SailError {
         puts("network reconciliation failed: ${err.message()}")
         if cfg.mode == AgentMode.production {

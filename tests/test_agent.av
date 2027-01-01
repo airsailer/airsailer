@@ -71,11 +71,11 @@ fn main {
       case err: SailError { t.fail(err.message()) }
       else { }
     }
-    // 1 sysctl + 3x(check+add) iptables + 2 ip route replace = 9 commands
-    t.check_eq(cmds.size, 9, "9 commands on fresh host")
+    // 1 sysctl + 1 legacy-NAT check + 3x(check+add) iptables + 2 ip route replace = 10 commands
+    t.check_eq(cmds.size, 10, "10 commands on fresh host")
     t.check(cmds[0].starts_with("sysctl -w net.ipv4.ip_forward=1"), "sysctl first")
-    t.check(cmds[7].starts_with("ip route replace 10.0.2.0/23 via 192.168.0.2 dev enp1s1"), "10G peer route")
-    t.check(cmds[8].starts_with("ip route replace 10.0.4.0/23 via 192.168.0.3 dev wg0"), "wireguard peer route")
+    t.check(cmds[8].starts_with("ip route replace 10.0.2.0/23 via 192.168.0.2 dev enp1s1"), "10G peer route")
+    t.check(cmds[9].starts_with("ip route replace 10.0.4.0/23 via 192.168.0.3 dev wg0"), "wireguard peer route")
     nil
   })
 

@@ -2283,10 +2283,11 @@ pub class ControlApi {
       return err_resp(400, "password must be 8-72 characters")
     }
     reset_totp = doc.bool("reset_totp") ?? false
-    ok = switch cdb.update_user_admin(uid, role, new_pw, reset_totp) {
+    ok = switch cdb.update_user_admin(sess.role, uid, role, new_pw, reset_totp) {
       case b: Bool { b }
       case err: ControlError {
         msg = err.message()
+        if msg.starts_with("forbidden: ") { return err_resp(403, msg.slice(11, msg.size)) }
         if msg.starts_with("conflict: ") { return err_resp(409, msg.slice(10, msg.size)) }
         return err_resp(400, msg)
       }
@@ -2365,7 +2366,7 @@ pub class ControlApi {
       case nil { return err_resp(404, "dns zone not found") }
       case err: ControlError { return err_resp(500, err.message()) }
     }
-    if !self.can_manage_project(cdb, sess, zone.project_id) {
+    if !self.can_write_project(cdb, sess, zone.project_id) {
       return err_resp(403, "project access denied")
     }
     doc = switch json.Json.parse(body) {
@@ -4118,6 +4119,16 @@ pub class ControlApi {
         }
       }
 
+      // Sync per-project nftables isolation before Phase 2/3 so multi-node service members can talk.
+      if prov_err.size == 0 && created_nodes.size > 0 {
+        sn_attrs = switch cdb.get_node_cluster_and_cordon(created_nodes[0].id) {
+          case xs: Array(String) { xs }
+          case ControlError { ["cls_hil1"] }
+        }
+        s_cid = if sn_attrs.size > 0 && sn_attrs[0].size > 0 { sn_attrs[0] } else { "cls_hil1" }
+        self.sync_cluster_isolation_policies(cdb, s_cid)
+      }
+
       // Phase 2: Run per-container Debian 13 bootstrap script inside each created container.
       if prov_err.size == 0 {
         for i in 0..created_cids.size {
@@ -4245,6 +4256,8 @@ pub class ControlApi {
     // Tear down any live containers owned by this managed service. Preserve DB rows
     // (and IP reservations) for any container whose host agent is revoked or unreachable.
     failed_cids: Array(String) = []
+    deleted_ips: Array(String) = []
+    deleted_cluster_id = ""
     first_err = ""
     switch json.Json.parse(svc.config_json) {
       case cfg_doc: json.Json {
@@ -4278,6 +4291,18 @@ pub class ControlApi {
                     else { }
                   }
                   if can_delete_row {
+                    if ct.primary_ip.size > 0 {
+                      deleted_ips.push(ct.primary_ip)
+                    }
+                    if deleted_cluster_id.size == 0 {
+                      dn_attrs = switch cdb.get_node_cluster_and_cordon(ct.node_id) {
+                        case xs: Array(String) { xs }
+                        case ControlError { ["cls_hil1"] }
+                      }
+                      if dn_attrs.size > 0 && dn_attrs[0].size > 0 {
+                        deleted_cluster_id = dn_attrs[0]
+                      }
+                    }
                     _ = cdb.delete_container(cid)
                   } else {
                     _ = cdb.update_container_state(cid, "ERROR")
@@ -4291,6 +4316,9 @@ pub class ControlApi {
         }
       }
       case json.JsonError { }
+    }
+    if deleted_ips.size > 0 {
+      self.sync_cluster_isolation_policies(cdb, deleted_cluster_id, deleted_ips)
     }
     if failed_cids.size > 0 {
       rem_b = json.Json.object()
@@ -4462,12 +4490,46 @@ fn maybe_compress_json(req: http.Request, resp: http.Response): http.Response {
     .header("Cache-Control", hdrs.get("cache-control") ?? "no-store")
 }
 
+fn hex_nibble(b: Int): Int {
+  if b >= 48 && b <= 57 { return b - 48 }
+  if b >= 65 && b <= 70 { return b - 55 }
+  if b >= 97 && b <= 102 { return b - 87 }
+  -1
+}
+
+fn url_decode_query_component(raw: String): String {
+  bs = raw.bytes
+  out = Buf.new()
+  i = 0
+  while i < bs.size {
+    b = bs[i]
+    if b == 43 {
+      out.push_byte(32)
+      i = i + 1
+    } else if b == 37 && i + 2 < bs.size {
+      hi = hex_nibble(bs[i + 1])
+      lo = hex_nibble(bs[i + 2])
+      if hi >= 0 && lo >= 0 {
+        out.push_byte((hi << 4) | lo)
+        i = i + 3
+      } else {
+        out.push_byte(b)
+        i = i + 1
+      }
+    } else {
+      out.push_byte(b)
+      i = i + 1
+    }
+  }
+  out.to_bytes().to_s()
+}
+
 fn query_param_value(query: String, key: String): String {
   prefix = "${key}="
   for part in query.split("&") {
     p = part.strip()
     if p.starts_with(prefix) {
-      return p.slice(prefix.size, p.size).strip()
+      return url_decode_query_component(p.slice(prefix.size, p.size)).strip()
     }
   }
   ""

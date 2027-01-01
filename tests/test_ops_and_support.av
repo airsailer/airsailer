@@ -9,7 +9,7 @@ import std.time
 import control.agent_client { AgentClient, AgentHttpReply }
 import control.api { ControlApi }
 import control.crypto { ControlError, derive_master_key, random_token_hex }
-import control.db { ControlDb, NodeRow, ProjectRow, ServerMonitorRow, SessionRow, UserRow }
+import control.db { ControlDb, DnsZoneRow, NodeRow, NotificationRow, ProjectRow, ServerMonitorRow, SessionRow, UserRow }
 import control.join_firewall { JoinFirewall, NftExecResult }
 import control.join_service { JoinService }
 import control.ops_engine {
@@ -351,7 +351,7 @@ fn test_smtp_reset_support_notifications_and_monitor_api {
 }
 
 fn test_isolation_sync_monitor_loop_and_fw_cache {
-  key32 = switch derive_master_key("test-master-key-wave3-1234567890") {
+  key32 = switch derive_master_key("test-master-key-ops-monitor-123456") {
     case k: Bytes { k }
     case ControlError { return }
   }
@@ -432,6 +432,59 @@ fn test_isolation_sync_monitor_loop_and_fw_cache {
   _ = poll_server_monitors_once(cdb, ag, "tok", fail_probe, t0 + 21000)
   mon_after = switch cdb.get_server_monitor(cid) { case m: ServerMonitorRow { m.state } else { "" } }
   assert_true(mon_after == "CIRCUIT_OPEN", "poll_server_monitors_once transitions to CIRCUIT_OPEN after max_reboots")
+
+  // Verify auto-recovery monitor created an account notification for boss (owner_user_id, not account_id)
+  boss_notifs: Array(NotificationRow) = switch cdb.list_notifications(boss.id) {
+    case xs: Array(NotificationRow) { xs }
+    case ControlError { [] }
+  }
+  assert_true(boss_notifs.size >= 2, "poll_server_monitors_once persists reboot and circuit_open notifications for owner user_id")
+
+  // Regular admin cannot overwrite super_admin password, reset TOTP, or demote super_admin (403)
+  reg_admin = switch cdb.create_user("regadmin@airsailer.io", "RegAdmin123!", "admin") {
+    case u: UserRow { u }
+    case ControlError { return }
+  }
+  reg_tok = switch cdb.create_session(reg_admin.id, true) { case t: String { t } case ControlError { "" } }
+  assert_true(api.handle(http.Request.build("PATCH", "/api/v1/users/${boss.id}", [
+    http.Header { name: "Authorization", value: "Bearer ${reg_tok}" }
+  ], "{\"password\":\"Hijacked123!\",\"reset_totp\":true}".bytes), true).status == 403, "regular admin cannot reset super_admin password or TOTP")
+  assert_true(api.handle(http.Request.build("PATCH", "/api/v1/users/${boss.id}", [
+    http.Header { name: "Authorization", value: "Bearer ${reg_tok}" }
+  ], "{\"role\":\"user\"}".bytes), true).status == 403, "regular admin cannot demote super_admin")
+
+  // URL-encoded GET /api/v1/audit?q=admin%40airsailer.io decodes %40 and matches actor_email
+  r_aud_enc = api.handle(http.Request.build("GET", "/api/v1/audit?q=admin%40airsailer.io", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ]), true)
+  assert_true(r_aud_enc.status == 200 && (r_aud_enc.body_text() ?? "").contains("admin@airsailer.io"), "GET /api/v1/audit URL-decodes percent-encoded email queries")
+
+  // Deleting a project with an active DNS zone returns 409 Conflict
+  _ = cdb.set_setting("dns_enabled", "1")
+  r_pr_dns = api.handle(http.Request.build("POST", "/api/v1/projects", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"name\":\"proj-with-dns\"}".bytes), true)
+  pr_dns_id = if doc = json.Json.parse(r_pr_dns.body_text() ?? "") { doc.str("id") ?? "" } else { "" }
+  r_zn = api.handle(http.Request.build("POST", "/api/v1/dns/zones", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"project_id\":\"${pr_dns_id}\",\"domain\":\"guard-test.example\"}".bytes), true)
+  zn_id = if doc = json.Json.parse(r_zn.body_text() ?? "") { doc.str("id") ?? "" } else { "" }
+  assert_true(r_zn.status == 201 && zn_id.size > 0, "DNS zone created in project")
+  assert_true(api.handle(http.Request.build("DELETE", "/api/v1/projects/${pr_dns_id}", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ]), true).status == 409, "DELETE /api/v1/projects/:id rejects project with active DNS zone (409)")
+
+  // PUT /api/v1/dns/zones/:id/records/:rid bumps SOA serial and preserves 30s TTL
+  r_rec = api.handle(http.Request.build("POST", "/api/v1/dns/zones/${zn_id}/records", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"name\":\"www\",\"rtype\":\"A\",\"value\":\"203.0.113.10\",\"ttl\":60}".bytes), true)
+  rec_id = if doc = json.Json.parse(r_rec.body_text() ?? "") { doc.str("id") ?? "" } else { "" }
+  ser_before = switch cdb.get_dns_zone(zn_id) { case z: DnsZoneRow { z.serial } else { 0 } }
+  r_rec_upd = api.handle(http.Request.build("PUT", "/api/v1/dns/zones/${zn_id}/records/${rec_id}", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"name\":\"www\",\"rtype\":\"A\",\"value\":\"203.0.113.11\",\"ttl\":30}".bytes), true)
+  ser_after = switch cdb.get_dns_zone(zn_id) { case z: DnsZoneRow { z.serial } else { 0 } }
+  assert_true(r_rec_upd.status == 200 && ser_after > ser_before, "PUT DNS record bumps SOA serial")
 
   // Deleting the container pushes /v1/firewall/isolation with targeted flush_ips
   r_d = api.handle(http.Request.build("DELETE", "/api/v1/containers/${cid}", [

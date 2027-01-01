@@ -28,6 +28,7 @@ pub struct AgentConfig {
   pub auth_token: String = ""
   pub private_ip: String = "127.0.0.1"
   pub container_subnet: String = "10.0.0.0/23"
+  pub cluster_container_cidr: String = "10.100.0.0/16"
   pub public_iface: String = "eth0"
   pub private_iface: String = ""
   pub reserved_cores: Int = 1
@@ -53,6 +54,7 @@ pub struct AgentConfig {
       listen_addr: "127.0.0.1:9443",
       private_ip: "127.0.0.1",
       container_subnet: "10.0.0.0/23",
+      cluster_container_cidr: "10.100.0.0/16",
       reserved_cores: 0,
       shared_pool_cores: 1,
       reserved_ram_mb: 512
@@ -141,6 +143,7 @@ pub fn load_agent_config(path: String): AgentConfig | String {
     auth_token: doc.str("auth_token") ?? "",
     private_ip: doc.str("private_ip") ?? "127.0.0.1",
     container_subnet: doc.str("container_subnet") ?? "10.0.0.0/23",
+    cluster_container_cidr: doc.str("cluster_container_cidr") ?? "10.100.0.0/16",
     public_iface: doc.str("public_iface") ?? "eth0",
     private_iface: doc.str("private_iface") ?? "",
     reserved_cores: doc.int("reserved_cores") ?? 1,

@@ -70,6 +70,22 @@ pub class NetReconciler {
     }
     excl_cidr = if is_valid_cidr_or_ip(cluster_container_cidr) { cluster_container_cidr } else { container_subnet }
 
+    // Remove legacy per-node MASQUERADE rule on upgraded nodes so it cannot shadow cluster-wide exclusion.
+    if excl_cidr != container_subnet {
+      chk_old = self.runner.run("iptables", [
+        "-t", "nat", "-C", "POSTROUTING",
+        "-s", container_subnet, "!", "-d", container_subnet,
+        "-j", "MASQUERADE"
+      ])?
+      if chk_old.status == 0 {
+        _ = self.runner.run("iptables", [
+          "-t", "nat", "-D", "POSTROUTING",
+          "-s", container_subnet, "!", "-d", container_subnet,
+          "-j", "MASQUERADE"
+        ])
+      }
+    }
+
     // 1. POSTROUTING MASQUERADE (exclude entire cluster container CIDR)
     chk1 = self.runner.run("iptables", [
       "-t", "nat", "-C", "POSTROUTING",
@@ -119,9 +135,13 @@ pub class NetReconciler {
     }
   }
 
-  pub fn reconcile(container_subnet: String, routes: Array(PeerRoute)): Void | SailError {
+  pub fn reconcile(
+    container_subnet: String,
+    routes: Array(PeerRoute),
+    cluster_container_cidr: String = "10.100.0.0/16"
+  ): Void | SailError {
     self.ensure_ip_forward()?
-    self.ensure_nat(container_subnet)?
+    self.ensure_nat(container_subnet, cluster_container_cidr)?
     self.ensure_peer_routes(routes)?
   }
 }

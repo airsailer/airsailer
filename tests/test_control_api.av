@@ -188,17 +188,18 @@ fn main {
 
     ct1_r = api.handle(make_req("POST", "/api/v1/containers", "{\"node_id\":\"${nid}\",\"name\":\"web-1\",\"vcpus\":1,\"ram_mb\":512,\"disk_gb\":10,\"primary_ip\":\"10.0.0.10\"}", tok))
     t.check_eq(ct1_r.status, 200, "create container 200")
-    t.check_eq(agent_calls.size, 1, "agent called for container create")
+    // Container create calls POST /v1/containers + POST /v1/firewall/isolation
+    t.check_eq(agent_calls.size, 2, "agent called for container create and isolation sync")
 
     // Duplicate IP must fail 409 BEFORE calling agent
     ct_dup = api.handle(make_req("POST", "/api/v1/containers", "{\"node_id\":\"${nid}\",\"name\":\"web-2\",\"vcpus\":1,\"ram_mb\":512,\"disk_gb\":10,\"primary_ip\":\"10.0.0.10\"}", tok))
     t.check_eq(ct_dup.status, 409, "duplicate IP rejected 409")
-    t.check_eq(agent_calls.size, 1, "agent not called on IP conflict")
+    t.check_eq(agent_calls.size, 2, "agent not called on IP conflict")
 
     // 6. Proxy creation fans out to node agent
     prx_r = api.handle(make_req("POST", "/api/v1/proxies", "{\"name\":\"vdb-web\",\"kind\":\"http\",\"visibility\":\"public\",\"domains_json\":\"[\\\"vaideblack.com.br\\\"]\",\"backends_json\":\"[{\\\"node_id\\\":\\\"n1\\\",\\\"ip\\\":\\\"10.0.0.10\\\",\\\"port\\\":8080}]\"}", tok))
     t.check_eq(prx_r.status, 200, "create proxy 200")
-    t.check_eq(agent_calls.size, 2, "agent called for proxy reconcile")
+    t.check_eq(agent_calls.size, 3, "agent called for proxy reconcile")
 
     // 7. Audit log recorded actions
     aud_r = api.handle(make_req("GET", "/api/v1/audit", "", tok))
@@ -246,7 +247,7 @@ fn main {
     prx_id = prx_doc.str("id") ?? ""
     del_prx = api.handle(make_req("DELETE", "/api/v1/proxies/${prx_id}", "", tok))
     t.check_eq(del_prx.status, 200, "delete proxy 200")
-    t.check_eq(agent_calls.size, 3, "delete proxy fanned out to agent")
+    t.check_eq(agent_calls.size, 4, "delete proxy fanned out to agent")
     del_missing = api.handle(make_req("DELETE", "/api/v1/proxies/prx_nonexistent", "", tok))
     t.check_eq(del_missing.status, 404, "delete missing proxy 404")
 
