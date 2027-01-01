@@ -220,7 +220,7 @@
               <button class="menu-item" style="flex: 1" type="button" role="menuitem" onclick={(e) => pickProject(e, p.id)}>
                 <span style="flex: 1; text-align: left">{p.name}{p.id === store.activeProject ? ' ✓' : ''}</span>
               </button>
-              <button class="button button-ghost button-icon button-sm" type="button" title="Rename project" aria-label={`Rename ${p.name}`} onclick={(e) => openRenameProject(e, p)}>✎</button>
+              <button class="button button-ghost button-icon button-sm" type="button" title="Rename project" aria-label={`Rename ${p.name}`} onclick={(e) => openRenameProject(e, p)}><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M15.7279 9.57627L14.3137 8.16206L5 17.4758V18.89H6.41421L15.7279 9.57627ZM17.1421 8.16206L18.5563 6.74785L17.1421 5.33363L15.7279 6.74785L17.1421 8.16206ZM7.24264 20.89H3V16.6473L16.435 3.21231C16.8256 2.82179 17.4587 2.82179 17.8492 3.21231L20.6777 6.04074C21.0682 6.43126 21.0682 7.06443 20.6777 7.45495L7.24264 20.89Z"></path></svg></button>
             </div>
           {/each}
         {/if}
@@ -235,7 +235,7 @@
                 <button class="menu-item" style="flex: 1" type="button" role="menuitem" onclick={(e) => pickProject(e, p.id)}>
                   <span style="flex: 1; text-align: left">{p.name}{p.id === store.activeProject ? ' ✓' : ''}</span>
                 </button>
-                <button class="button button-ghost button-icon button-sm" type="button" title="Rename project" aria-label={`Rename ${p.name}`} onclick={(e) => openRenameProject(e, p)}>✎</button>
+                <button class="button button-ghost button-icon button-sm" type="button" title="Rename project" aria-label={`Rename ${p.name}`} onclick={(e) => openRenameProject(e, p)}><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M15.7279 9.57627L14.3137 8.16206L5 17.4758V18.89H6.41421L15.7279 9.57627ZM17.1421 8.16206L18.5563 6.74785L17.1421 5.33363L15.7279 6.74785L17.1421 8.16206ZM7.24264 20.89H3V16.6473L16.435 3.21231C16.8256 2.82179 17.4587 2.82179 17.8492 3.21231L20.6777 6.04074C21.0682 6.43126 21.0682 7.06443 20.6777 7.45495L7.24264 20.89Z"></path></svg></button>
               </div>
             {:else}
               <div class="as-muted" style="padding: 0.25rem 0.5rem; font-size: var(--text-xs)">No projects yet</div>

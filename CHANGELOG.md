@@ -1,5 +1,20 @@
 # Airsailer changelog
 
+## 0.3.0 - 2027-01-01
+
+### Added
+* **airsailer-tether zero-trust admin tunnel:** Added `airsailer-tether` CLI (`enroll`, `ui`) with CA-pinned ephemeral mTLS device enrollment, HTTP/1.1 keep-alive pipelining over a persistent TLS 1.3 socket, end-to-end gzip compression, and transport enforcement that locks `super_admin`, `admin`, and staff logins exclusively to Tether once a device is enrolled (with temporary `super_admin` bootstrap mode before first enrollment).
+* **alumna frontend + shadcn web ui:** Rebuilt the embedded Web UI using Alumna Frontend (Svelte 5) and Alumna ShadCN with Light default theme + Light/Dark toggle on Dashboard and Login, pre-rendered SSG `/login`, separated REST + SWR caching, collapsible `.sidebar-sub` Platform Admin navigation (`Infrastructure`, `Platform Services`, `Commercial`, `Users & Access`), responsive mobile/tablet/desktop breakpoints, monochrome OS distribution cards, and reusable wizard and live operation steppers.
+* **paas managed services, recipes & declarative manifests:** Added built-in single-node and clustered PaaS recipes (MongoDB, MariaDB Galera, PostgreSQL, Valkey, Microsoft Garnet, NATS JetStream, Garage S3, LavinMQ, and application runtimes), hardware-aware `auto_tune` engine (`control/autotune.av`), elastic service resize/scale with quorum validation, Git onboarding wizard, backup migration workflow, and declarative `airsailer.toml` manifest diff planner (`control/manifest.av`).
+* **regions, visibility & per-node plan eligibility:** Added full Regions CRUD with `public` vs. `staff_only` visibility enforcement across listing and placement paths, pre-configured SSD/HDD plans + flexible exclusive resource pricing, dual SSD/HDD LVM thin-pool detection and telemetry, and per-node `allowed_plan_modes` (`all`, `preconfigured`, `flexible`) scheduler enforcement.
+* **optional managed dns & multi-node nsd replication:** Added optional authoritative NSD DNS service (`Infrastructure -> DNS`, BIND zonefile import, NS ownership verification, external `A`/`AAAA` DNS recommendations for dual-stack IPv4+IPv6 nodes) and multi-node NSD AXFR/IXFR TSIG cluster replication configuration.
+* **support desk, custom staff roles & notifications:** Added optional customer Support Desk with responsive ticket table, live typing indicators (`<Name> is writing…`), audience-aware system timeline markers (join, takeover, handover/reassign, resolve/close), live ticket-list auto-refresh, reactive close handling, optional user first/last names, reusable Custom Staff Roles & Permissions (`/admin/roles`, split Staff/User tables in `/admin/users`), and expanded unread notifications.
+* **per-node public ip pools, bandwidth shaping, backups & custom templates:** Added per-node dedicated and floating Public IP pools with automatic secondary IPv4 detection, `Managed` On/Off toggle (blocked while assigned), 1:1 DNAT/SNAT assignment, `tc cake` speed-tier bandwidth shaping, Garage S3 full-backup service configuration and policy APIs, versioned custom LXC templates, `airsailer-agent leave`, and automatic daily native HTTPS OS template catalog sync.
+
+### Changed & Fixed
+* **networking & performance:** Added BBR + `fq` sysctl tuning, transparent Nginx keepalive proxy templates, per-project `nftables` isolation sync with targeted conntrack flush, background auto-recovery server monitors, persistent SQLite connections per worker with 11 additional covering indexes, N+1 query elimination across user/scheduler/telemetry paths, and reversible RAM resize ordering before LVM disk extension.
+* **security hardening:** Enforced consistent `cert:<project_id>` AES-GCM AAD across all certificate encryption/decryption sites, fail-closed cluster visibility and node metadata checks, strict `support.read` scoping on staff notifications and transfer lists, and `BEGIN IMMEDIATE` atomicity across IP pool updates and assignments.
+
 ## 0.2.0 - 2026-12-30
 
 ### Added

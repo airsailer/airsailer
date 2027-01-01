@@ -1,6 +1,6 @@
 [package]
 name = "airsailer"
-version = "0.2.0"
+version = "0.3.0"
 
 [dependencies]
 sail_containers = { git = "https://github.com/airsailer/sail-containers.git", tag = "v0.3.0" }
