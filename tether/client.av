@@ -1,0 +1,392 @@
+// Zero-trust sysadmin control-plane tether client (`airsailer-tether`).
+// Enrolls a workstation once using ephemeral IP-whitelisted join + Cluster CA SHA-256
+// pinning (zero TOFU), then tunnels a local loopback Web UI proxy strictly over native
+// mutual TLS (Cluster CA client cert) to airsailer-control's tether port (default 9445).
+
+import std.base64
+import std.digest
+import std.fs
+import std.http
+import std.json
+import std.zlib
+import agent.config { is_loopback_host }
+import agent.join_client { JoinControlTarget, fetch_presented_certs_pem, parse_join_control_url }
+import control.cluster_ca {
+  NodeCsrBundle,
+  cert_fingerprint_sha256,
+  generate_node_csr,
+  normalize_sha256_fingerprint,
+  write_public_file_0644,
+  write_secret_file_0600
+}
+import control.crypto { ControlError }
+import control.mtls_http { MtlsHttpReply, mtls_http_request }
+
+pub struct TetherConfig {
+  pub device_id: String
+  pub device_name: String
+  pub device_secret: String = ""
+  pub control_tether_url: String
+  pub ca_file: String
+  pub cert_file: String
+  pub key_file: String
+}
+
+pub struct TetherCliArgs {
+  pub control_url: String
+  pub join_token: String
+  pub ca_sha256: String
+  pub config_dir: String
+  pub listen_addr: String
+}
+
+pub struct TetherListenTarget {
+  pub host: String
+  pub port: Int
+}
+
+pub fn parse_tether_cli_args(args: Array(String), default_dir: String): TetherCliArgs {
+  control_url = ""
+  join_token = ""
+  ca_sha256 = ""
+  config_dir = default_dir
+  listen_addr = "127.0.0.1:8080"
+  for i in 2..args.size {
+    a = args[i]
+    if a.starts_with("--control=") { control_url = a.slice(10, a.size).strip() }
+    if a.starts_with("--token=") { join_token = a.slice(8, a.size).strip() }
+    if a.starts_with("--ca-sha256=") { ca_sha256 = a.slice(12, a.size).strip() }
+    if a.starts_with("--dir=") { config_dir = a.slice(6, a.size).strip() }
+    if a.starts_with("--listen=") { listen_addr = a.slice(9, a.size).strip() }
+  }
+  TetherCliArgs {
+    control_url: control_url,
+    join_token: join_token,
+    ca_sha256: ca_sha256,
+    config_dir: config_dir,
+    listen_addr: listen_addr
+  }
+}
+
+// Parses a local loopback listen address (strictly 127.0.0.1 / localhost / [::1]) so
+// the unencrypted local Web UI proxy is never accidentally exposed on a LAN or public IP.
+pub fn parse_tether_listen_addr(addr: String): TetherListenTarget | ControlError {
+  s = addr.strip()
+  host = ""
+  port_str = ""
+  if s.starts_with("[") {
+    close = switch s.index_of("]:") {
+      case idx: Int { idx }
+      case nil { return ControlError.new_err("invalid IPv6 listen address '${addr}' (expected [::1]:PORT)") }
+    }
+    host = s.slice(1, close)
+    port_str = s.slice(close + 2, s.size)
+  } else {
+    colon = switch s.last_index_of(":") {
+      case idx: Int { idx }
+      case nil { return ControlError.new_err("invalid listen address '${addr}' (expected 127.0.0.1:PORT)") }
+    }
+    host = s.slice(0, colon)
+    port_str = s.slice(colon + 1, s.size)
+  }
+  port = port_str.to_i() ?? 0
+  if port < 1 || port > 65535 {
+    return ControlError.new_err("invalid listen port in '${addr}'")
+  }
+  if !is_loopback_host(host) {
+    return ControlError.new_err("refusing to bind airsailer-tether local UI on non-loopback host '${host}'")
+  }
+  TetherListenTarget { host: host, port: port }
+}
+
+pub fn save_tether_config(cfg_dir: String, cfg: TetherConfig): String | ControlError {
+  b = json.Json.object()
+  b.set("device_id", cfg.device_id)
+  b.set("device_name", cfg.device_name)
+  b.set("device_secret", cfg.device_secret)
+  b.set("control_tether_url", cfg.control_tether_url)
+  b.set("ca_file", cfg.ca_file)
+  b.set("cert_file", cfg.cert_file)
+  b.set("key_file", cfg.key_file)
+  path = "${cfg_dir}/config.json"
+  write_secret_file_0600(cfg_dir, path, "${b.end().to_s()}\n")?
+  path
+}
+
+pub fn load_tether_config(cfg_dir: String): TetherConfig | ControlError {
+  path = "${cfg_dir}/config.json"
+  raw = switch fs.read(path) {
+    case s: String { s }
+    case err: IoError { return ControlError.new_err("tether config '${path}' not found (run `airsailer-tether enroll` first): ${err.message()}") }
+  }
+  doc = switch json.Json.parse(raw) {
+    case v: json.Json { v }
+    case err: json.JsonError { return ControlError.new_err("invalid JSON in '${path}': ${err.message}") }
+  }
+  url = (doc.str("control_tether_url") ?? "").strip()
+  ca_f = (doc.str("ca_file") ?? "").strip()
+  crt_f = (doc.str("cert_file") ?? "").strip()
+  key_f = (doc.str("key_file") ?? "").strip()
+  if url.size == 0 || ca_f.size == 0 || crt_f.size == 0 || key_f.size == 0 {
+    return ControlError.new_err("incomplete tether config in '${path}'")
+  }
+  TetherConfig {
+    device_id: doc.str("device_id") ?? "",
+    device_name: doc.str("device_name") ?? "",
+    device_secret: doc.str("device_secret") ?? "",
+    control_tether_url: url,
+    ca_file: ca_f,
+    cert_file: crt_f,
+    key_file: key_f
+  }
+}
+
+// Executes the zero-trust tether enrollment flow:
+// 1. Verifies presented server CA cert matches --ca-sha256 BEFORE sending join_token.
+// 2. Generates local ECDSA keypair + CSR.
+// 3. Posts CSR + join_token to /v1/tether/enroll over pinned TLS.
+// 4. Re-verifies returned ca_cert_pem matches --ca-sha256 before persisting 0600 key & config.
+pub fn execute_tether_enroll(
+  control_url: String,
+  join_token: String,
+  ca_sha256_raw: String,
+  cfg_dir: String,
+  probe_certs_fn: fn(String, Int): Array(String) | ControlError,
+  post_enroll_fn: fn(String, String, String): MtlsHttpReply | ControlError
+): TetherConfig | ControlError {
+  if control_url.size == 0 || join_token.size == 0 || ca_sha256_raw.size == 0 {
+    return ControlError.new_err("--control, --token, and --ca-sha256 are required")
+  }
+  expected_fp = switch normalize_sha256_fingerprint(ca_sha256_raw) {
+    case f: String { f }
+    case nil { return ControlError.new_err("invalid --ca-sha256 fingerprint '${ca_sha256_raw}'") }
+  }
+  target = parse_join_control_url(control_url)?
+  certs = probe_certs_fn(target.host, target.port)?
+
+  pinned_ca_pem = ""
+  for pem in certs {
+    switch cert_fingerprint_sha256(pem) {
+      case fp: String {
+        if fp == expected_fp {
+          pinned_ca_pem = pem
+          break
+        }
+      }
+      case ControlError { }
+    }
+  }
+  if pinned_ca_pem.size == 0 {
+    return ControlError.new_err("presented TLS chain at ${target.host}:${target.port} does not match --ca-sha256=${expected_fp} (possible MITM; aborting before sending token)")
+  }
+  pin_path = "${cfg_dir}/ca-pin.crt"
+  write_public_file_0644(cfg_dir, pin_path, pinned_ca_pem)?
+
+  csr = generate_node_csr("tether-client", ["127.0.0.1"])?
+  jb = json.Json.object()
+  jb.set("join_token", join_token)
+  jb.set("csr_pem", csr.csr_pem)
+
+  host_disp = if target.host.contains(":") { "[${target.host}]" } else { target.host }
+  enroll_url = "https://${host_disp}:${target.port}/v1/tether/enroll"
+  rep = post_enroll_fn(enroll_url, jb.end().to_s(), pin_path)?
+  if rep.status < 200 || rep.status >= 300 {
+    return ControlError.new_err("tether enrollment rejected (HTTP ${rep.status}): ${rep.body}")
+  }
+
+  doc = switch json.Json.parse(rep.body) {
+    case v: json.Json { v }
+    case err: json.JsonError { return ControlError.new_err("invalid JSON from tether enrollment: ${err.message}") }
+  }
+  dev_id = doc.str("device_id") ?? ""
+  dev_name = doc.str("device_name") ?? ""
+  dev_secret = doc.str("device_secret") ?? ""
+  cert_pem = doc.str("cert_pem") ?? ""
+  ca_pem = doc.str("ca_cert_pem") ?? ""
+  t_host = (doc.str("tether_host") ?? "").strip()
+  if t_host.size == 0 { t_host = target.host }
+  t_port = doc.int("tether_port") ?? 9445
+  if dev_id.size == 0 || dev_secret.size == 0 || cert_pem.size == 0 || ca_pem.size == 0 {
+    return ControlError.new_err("incomplete tether enrollment response from control plane")
+  }
+  actual_ca_fp = cert_fingerprint_sha256(ca_pem)?
+  if actual_ca_fp != expected_fp {
+    return ControlError.new_err("returned ca_cert_pem fingerprint mismatch (expected ${expected_fp}, got ${actual_ca_fp})")
+  }
+
+  ca_path = "${cfg_dir}/ca.crt"
+  crt_path = "${cfg_dir}/tether.crt"
+  key_path = "${cfg_dir}/tether.key"
+  write_public_file_0644(cfg_dir, ca_path, ca_pem)?
+  write_public_file_0644(cfg_dir, crt_path, cert_pem)?
+  write_secret_file_0600(cfg_dir, key_path, csr.key_pem)?
+  _ = fs.delete(pin_path)
+
+  t_disp = if t_host.contains(":") { "[${t_host}]" } else { t_host }
+  cfg = TetherConfig {
+    device_id: dev_id,
+    device_name: dev_name,
+    device_secret: dev_secret,
+    control_tether_url: "https://${t_disp}:${t_port}",
+    ca_file: ca_path,
+    cert_file: crt_path,
+    key_file: key_path
+  }
+  _ = save_tether_config(cfg_dir, cfg)?
+  cfg
+}
+
+pub fn execute_tether_enroll_live(
+  control_url: String,
+  join_token: String,
+  ca_sha256_raw: String,
+  cfg_dir: String
+): TetherConfig | ControlError {
+  execute_tether_enroll(
+    control_url,
+    join_token,
+    ca_sha256_raw,
+    cfg_dir,
+    (host, port) { fetch_presented_certs_pem(host, port) },
+    (url, body, ca_path) { mtls_http_request("POST", url, body, "", ca_path, "", "", 15000) }
+  )
+}
+
+// Returns true for immutable/static embedded UI assets safe to cache in browser & tether memory.
+// Rejects query strings to keep the in-memory cache strictly bounded to canonical asset paths.
+pub fn is_cacheable_tether_asset(method: String, path: String): Bool {
+  if method != "GET" || path.contains("?") || path.ends_with(".html") { return false }
+  path.starts_with("/_alumna/") || path.starts_with("/components/") || path.starts_with("/css/") || path.starts_with("/middlewares/")
+}
+
+// Returns the upstream mTLS timeout in milliseconds for a Tether UI request.
+// Mutating API calls (such as live multi-node service/container provisioning) can
+// legitimately run up to 300s, while reads and static assets stay fast at 15s.
+pub fn tether_request_timeout_ms(method: String, path: String): Int {
+  if path.starts_with("/api/v1/") && (method == "POST" || method == "PUT" || method == "PATCH" || method == "DELETE") {
+    return 300000
+  }
+  15000
+}
+
+// Computes the strict CSP header for HTML responses, dynamically pinning the exact
+// SHA-256 hash of every inline `<script>...</script>` block (such as the theme-sync
+// snippet and Alumna's `<script type="importmap">`) without enabling `'unsafe-inline'`.
+pub fn build_tether_html_csp(html: String): String {
+  parts: Array(String) = ["'self'"]
+  pos = 0
+  while pos < html.size {
+    rest = html.slice(pos, html.size)
+    open_rel = switch rest.index_of("<script") {
+      case idx: Int { idx }
+      case nil { break }
+    }
+    tag_start = pos + open_rel
+    after_open = html.slice(tag_start, html.size)
+    gt_rel = switch after_open.index_of(">") {
+      case idx: Int { idx }
+      case nil { break }
+    }
+    attrs = after_open.slice(7, gt_rel)
+    body_start = tag_start + gt_rel + 1
+    after_gt = html.slice(body_start, html.size)
+    close_rel = switch after_gt.index_of("</script>") {
+      case idx: Int { idx }
+      case nil { break }
+    }
+    if !attrs.contains("src=") && close_rel > 0 {
+      inner = after_gt.slice(0, close_rel)
+      h = digest.sha256(inner.bytes).to_base64()
+      parts.push("'sha256-${h}'")
+    }
+    pos = body_start + close_rel + 9
+  }
+  script_src = parts.join(" ")
+  "default-src 'self'; script-src ${script_src}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'"
+}
+
+// Formats an upstream MtlsHttpReply into a browser-facing http.Response with strict
+// security headers (CSP with SHA-256 inline script hashes on HTML, X-Frame-Options,
+// X-Content-Type-Options) and appropriate Cache-Control headers. Passes pre-gzipped
+// responses straight through when the local client advertises gzip, or decompresses
+// transparently for non-gzip clients.
+pub fn build_tether_http_response(
+  method: String,
+  raw_path: String,
+  rep: MtlsHttpReply,
+  accept_gzip: Bool = true
+): http.Response {
+  cc = if rep.status == 200 && is_cacheable_tether_asset(method, raw_path) {
+    if raw_path.starts_with("/_alumna/vendor/") {
+      "private, max-age=31536000, immutable"
+    } else {
+      "private, max-age=3600"
+    }
+  } else {
+    "no-store"
+  }
+  if rep.content_encoding == "gzip" && rep.raw_body.size > 0 && !rep.content_type.starts_with("text/html") {
+    if accept_gzip {
+      return http.Response.bytes(rep.raw_body, rep.status)
+        .header("Content-Type", rep.content_type)
+        .header("Content-Encoding", "gzip")
+        .header("Vary", "Accept-Encoding")
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Cache-Control", cc)
+    }
+    plain = switch rep.raw_body.gzip_uncompress() {
+      case bs: Bytes { bs }
+      case zlib.ZlibError {
+        return http.Response.json("{\"error\":\"tether upstream decompression failed\"}", 502)
+          .header("Cache-Control", "no-store")
+      }
+    }
+    return http.Response.bytes(plain, rep.status)
+      .header("Content-Type", rep.content_type)
+      .header("X-Content-Type-Options", "nosniff")
+      .header("Cache-Control", cc)
+  }
+  r = http.Response.text(rep.body, rep.status)
+    .header("Content-Type", rep.content_type)
+    .header("X-Content-Type-Options", "nosniff")
+    .header("Cache-Control", cc)
+  if rep.content_type.starts_with("text/html") {
+    return r
+      .header("X-Frame-Options", "DENY")
+      .header("Content-Security-Policy", build_tether_html_csp(rep.body))
+  }
+  r
+}
+
+// Forwards a local loopback browser HTTP request over native mTLS to airsailer-control.
+pub fn forward_tether_ui_request(
+  cfg: TetherConfig,
+  req: http.Request,
+  call_fn: fn(String, String, String, String, String, String, String, String): MtlsHttpReply | ControlError
+): http.Response {
+  auth_hdr = req.header("authorization") ?? ""
+  bearer = if auth_hdr.starts_with("Bearer ") {
+    auth_hdr.slice(7, auth_hdr.size).strip()
+  } else {
+    ""
+  }
+  body = req.body_text() ?? ""
+  base = if cfg.control_tether_url.ends_with("/") {
+    cfg.control_tether_url.slice(0, cfg.control_tether_url.size - 1)
+  } else {
+    cfg.control_tether_url
+  }
+  raw_path = if req.path.starts_with("/") { req.path } else { "/${req.path}" }
+  q = req.query() ?? ""
+  path = if q.size > 0 { "${raw_path}?${q}" } else { raw_path }
+  target_url = "${base}${path}"
+  accept_gzip = (req.header("accept-encoding") ?? "").to_lower().contains("gzip")
+  switch call_fn(req.method, target_url, body, bearer, cfg.ca_file, cfg.cert_file, cfg.key_file, cfg.device_secret) {
+    case rep: MtlsHttpReply { build_tether_http_response(req.method, raw_path, rep, accept_gzip) }
+    case err: ControlError {
+      b = json.Json.object()
+      b.set("error", "tether upstream failed: ${err.message()}")
+      http.Response.json(b.end().to_s(), 502)
+    }
+  }
+}

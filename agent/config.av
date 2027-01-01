@@ -24,10 +24,13 @@ pub struct AgentConfig {
   pub lxc_base_path: String = "/var/lib/lxc"
   pub lvm_vg: String = "vg"
   pub lvm_thinpool: String = "airsailer"
+  pub lvm_hdd_vg: String = ""
+  pub lvm_hdd_thinpool: String = "airsailer_hdd"
   pub listen_addr: String = "127.0.0.1:9443"
   pub auth_token: String = ""
   pub private_ip: String = "127.0.0.1"
   pub container_subnet: String = "10.0.0.0/23"
+  pub cluster_container_cidr: String = "10.100.0.0/16"
   pub public_iface: String = "eth0"
   pub private_iface: String = ""
   pub reserved_cores: Int = 1
@@ -36,6 +39,7 @@ pub struct AgentConfig {
   pub reserved_ram_mb: Int = 1024
   pub nginx_http_dir: String = "/etc/nginx/sites-enabled"
   pub nginx_stream_dir: String = "/etc/nginx/stream.d"
+  pub nginx_worker_connections: Int = 0
   pub certs_dir: String = "/etc/airsailer/certs"
   pub acme_webroot: String = "/var/lib/airsailer/acme-challenges"
   pub tls_cert_path: String = ""
@@ -53,6 +57,7 @@ pub struct AgentConfig {
       listen_addr: "127.0.0.1:9443",
       private_ip: "127.0.0.1",
       container_subnet: "10.0.0.0/23",
+      cluster_container_cidr: "10.100.0.0/16",
       reserved_cores: 0,
       shared_pool_cores: 1,
       reserved_ram_mb: 512
@@ -137,10 +142,13 @@ pub fn load_agent_config(path: String): AgentConfig | String {
     lxc_base_path: doc.str("lxc_base_path") ?? "/var/lib/lxc",
     lvm_vg: doc.str("lvm_vg") ?? "vg",
     lvm_thinpool: doc.str("lvm_thinpool") ?? "airsailer",
+    lvm_hdd_vg: doc.str("lvm_hdd_vg") ?? "",
+    lvm_hdd_thinpool: doc.str("lvm_hdd_thinpool") ?? "airsailer_hdd",
     listen_addr: doc.str("listen_addr") ?? "127.0.0.1:9443",
     auth_token: doc.str("auth_token") ?? "",
     private_ip: doc.str("private_ip") ?? "127.0.0.1",
     container_subnet: doc.str("container_subnet") ?? "10.0.0.0/23",
+    cluster_container_cidr: doc.str("cluster_container_cidr") ?? "10.100.0.0/16",
     public_iface: doc.str("public_iface") ?? "eth0",
     private_iface: doc.str("private_iface") ?? "",
     reserved_cores: doc.int("reserved_cores") ?? 1,
@@ -149,6 +157,7 @@ pub fn load_agent_config(path: String): AgentConfig | String {
     reserved_ram_mb: doc.int("reserved_ram_mb") ?? 1024,
     nginx_http_dir: doc.str("nginx_http_dir") ?? "/etc/nginx/sites-enabled",
     nginx_stream_dir: doc.str("nginx_stream_dir") ?? "/etc/nginx/stream.d",
+    nginx_worker_connections: doc.int("nginx_worker_connections") ?? 0,
     certs_dir: doc.str("certs_dir") ?? "/etc/airsailer/certs",
     acme_webroot: doc.str("acme_webroot") ?? "/var/lib/airsailer/acme-challenges",
     tls_cert_path: doc.str("tls_cert_path") ?? "",

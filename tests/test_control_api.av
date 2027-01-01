@@ -53,20 +53,54 @@ fn main {
 
     api = ControlApi.new(db_path, key32, "secret-agent-tok", fake_agent)
 
-    // 1. Admin UI served at / and /app.js with strict CSP (no unsafe-inline scripts)
+    // 1. Embedded Alumna Frontend (Svelte 5 + Alumna ShadCN) Web UI served with strict CSP
     ui_r = api.handle(make_req("GET", "/"))
     t.check_eq(ui_r.status, 200, "UI 200")
     ui_html = ui_r.body_text() ?? ""
     t.check(ui_html.contains("Airsailer"), "UI has brand")
-    t.check(ui_html.contains("/app.js"), "UI loads external app.js")
+    t.check(ui_html.contains("/_alumna/runtime.js"), "UI loads Alumna Frontend runtime.js")
     t.check(!ui_html.contains("onclick="), "UI has no inline onclick handlers")
-    js_r = api.handle(make_req("GET", "/app.js"))
-    t.check_eq(js_r.status, 200, "app.js 200")
-    ui_js = js_r.body_text() ?? ""
-    t.check(ui_js.contains("Provision LXC Container"), "UI has container create modal")
-    t.check(ui_js.contains("Enable TOTP 2FA"), "UI has 2FA setup modal")
-    t.check(ui_js.contains("Create HA Proxy"), "UI has proxy create modal")
-    t.check(ui_js.contains("sessionStorage"), "UI uses sessionStorage for bearer token")
+    t.check((ui_r.headers().get("content-security-policy") ?? "").contains("sha256-"), "UI pins importmap SHA-256 in CSP")
+    rt_r = api.handle(make_req("GET", "/_alumna/runtime.js"))
+    t.check_eq(rt_r.status, 200, "Alumna runtime.js 200")
+    login_html_r = api.handle(make_req("GET", "/login"))
+    t.check_eq(login_html_r.status, 200, "SSG /login HTML 200")
+    t.check((login_html_r.body_text() ?? "").contains("Remember me for 30 days"), "SSG /login pre-renders login form HTML")
+    login_js_r = api.handle(make_req("GET", "/components/Login.js"))
+    t.check_eq(login_js_r.status, 200, "Login.js 200")
+    dash_r = api.handle(make_req("GET", "/components/layouts/Dash.js"))
+    t.check_eq(dash_r.status, 200, "layouts/Dash.js 200")
+    side_r = api.handle(make_req("GET", "/components/Sidebar.js"))
+    t.check_eq(side_r.status, 200, "Sidebar.js 200")
+    auth_mw_r = api.handle(make_req("GET", "/middlewares/auth.js"))
+    t.check_eq(auth_mw_r.status, 200, "middlewares/auth.js 200")
+    srv_r = api.handle(make_req("GET", "/components/views/ServersView.js"))
+    t.check_eq(srv_r.status, 200, "ServersView.js 200")
+    t.check((srv_r.body_text() ?? "").contains("Create Cloud Server"), "ServersView has Create Cloud Server modal")
+    prof_r = api.handle(make_req("GET", "/components/views/ProfileView.js"))
+    t.check_eq(prof_r.status, 200, "ProfileView.js 200")
+    t.check((prof_r.body_text() ?? "").contains("2FA QR Code"), "ProfileView renders offline SVG 2FA QR code")
+    store_r = api.handle(make_req("GET", "/components/store.js"))
+    t.check_eq(store_r.status, 200, "store.js 200")
+    t.check((store_r.body_text() ?? "").contains("sessionStorage"), "store uses sessionStorage for default bearer token")
+    t.check_eq(api.handle(make_req("GET", "/css/alumna.css")).status, 200, "alumna.css 200")
+    t.check_eq(api.handle(make_req("GET", "/css/alumna-shadcn.css")).status, 200, "alumna-shadcn.css 200")
+    t.check_eq(api.handle(make_req("GET", "/css/airsailer.css")).status, 200, "airsailer.css 200")
+    cfg_r = api.handle(make_req("GET", "/_alumna/config.js"))
+    t.check_eq(cfg_r.status, 200, "config.js 200")
+    t.check((cfg_r.body_text() ?? "").contains("\"css\": []"), "config.js emits css manifest so style-less components skip .css probes")
+    t.check_eq(api.handle(make_req("GET", "/components/store.css")).status, 404, "no synthetic empty store.css sidecar needed")
+    t.check(ui_html.contains("<link rel=\"modulepreload\" href=\"/components/Sidebar.js\">"), "SPA shell preloads Sidebar.js")
+    t.check_eq(api.handle(make_req("GET", "/servers")).status, 200, "deep-linked SPA route /servers returns 200")
+    t.check_eq(api.handle(make_req("GET", "/_alumna/spa.html")).status, 404, "raw /_alumna/spa.html is not exposed without CSP")
+    t.check(api.handle(make_req("GET", "/login/index.html")).status != 200, "raw /login/index.html is not exposed without CSP")
+    t.check(api.handle(make_req("GET", "/totp/index.html")).status != 200, "raw /totp/index.html is not exposed without CSP")
+    gz_r = api.handle(http.Request.build("GET", "/css/alumna-shadcn.css", [
+      http.Header { name: "Accept-Encoding", value: "gzip, deflate" }
+    ]))
+    t.check_eq(gz_r.status, 200, "pre-gzipped CSS 200")
+    t.check_eq(gz_r.headers().get("content-encoding") ?? "", "gzip", "pre-gzipped CSS sets Content-Encoding: gzip")
+    t.check_eq(gz_r.headers().get("vary") ?? "", "Accept-Encoding", "pre-gzipped CSS sets Vary: Accept-Encoding")
 
     // 2. Protected route rejects unauthenticated
     unauth = api.handle(make_req("GET", "/api/v1/nodes"))
@@ -154,17 +188,18 @@ fn main {
 
     ct1_r = api.handle(make_req("POST", "/api/v1/containers", "{\"node_id\":\"${nid}\",\"name\":\"web-1\",\"vcpus\":1,\"ram_mb\":512,\"disk_gb\":10,\"primary_ip\":\"10.0.0.10\"}", tok))
     t.check_eq(ct1_r.status, 200, "create container 200")
-    t.check_eq(agent_calls.size, 1, "agent called for container create")
+    // Container create calls POST /v1/containers + POST /v1/firewall/isolation
+    t.check_eq(agent_calls.size, 2, "agent called for container create and isolation sync")
 
     // Duplicate IP must fail 409 BEFORE calling agent
     ct_dup = api.handle(make_req("POST", "/api/v1/containers", "{\"node_id\":\"${nid}\",\"name\":\"web-2\",\"vcpus\":1,\"ram_mb\":512,\"disk_gb\":10,\"primary_ip\":\"10.0.0.10\"}", tok))
     t.check_eq(ct_dup.status, 409, "duplicate IP rejected 409")
-    t.check_eq(agent_calls.size, 1, "agent not called on IP conflict")
+    t.check_eq(agent_calls.size, 2, "agent not called on IP conflict")
 
     // 6. Proxy creation fans out to node agent
     prx_r = api.handle(make_req("POST", "/api/v1/proxies", "{\"name\":\"vdb-web\",\"kind\":\"http\",\"visibility\":\"public\",\"domains_json\":\"[\\\"vaideblack.com.br\\\"]\",\"backends_json\":\"[{\\\"node_id\\\":\\\"n1\\\",\\\"ip\\\":\\\"10.0.0.10\\\",\\\"port\\\":8080}]\"}", tok))
     t.check_eq(prx_r.status, 200, "create proxy 200")
-    t.check_eq(agent_calls.size, 2, "agent called for proxy reconcile")
+    t.check_eq(agent_calls.size, 3, "agent called for proxy reconcile")
 
     // 7. Audit log recorded actions
     aud_r = api.handle(make_req("GET", "/api/v1/audit", "", tok))
@@ -212,7 +247,7 @@ fn main {
     prx_id = prx_doc.str("id") ?? ""
     del_prx = api.handle(make_req("DELETE", "/api/v1/proxies/${prx_id}", "", tok))
     t.check_eq(del_prx.status, 200, "delete proxy 200")
-    t.check_eq(agent_calls.size, 3, "delete proxy fanned out to agent")
+    t.check_eq(agent_calls.size, 4, "delete proxy fanned out to agent")
     del_missing = api.handle(make_req("DELETE", "/api/v1/proxies/prx_nonexistent", "", tok))
     t.check_eq(del_missing.status, 404, "delete missing proxy 404")
 

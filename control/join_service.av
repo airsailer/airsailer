@@ -26,6 +26,9 @@ import control.db {
   JoinTicketRow,
   NodeRow,
   SessionRow,
+  TetherDeviceRow,
+  TetherTicketIssued,
+  TetherTicketRow,
   WgMeshPeerRow
 }
 import control.join_firewall { JoinFirewall }
@@ -46,6 +49,8 @@ pub struct ControlCliFlags {
   pub join_host: String
   pub join_port: Int
   pub join_firewall: Bool
+  pub tether_host: String
+  pub tether_port: Int
   pub heartbeat_sec: Int
   pub out_path: String
   pub email: String
@@ -60,6 +65,8 @@ pub fn parse_control_cli_flags(args: Array(String)): ControlCliFlags {
   join_host = ""
   join_port = 9444
   join_firewall = false
+  tether_host = ""
+  tether_port = 9445
   heartbeat_sec = 30
   out_path = ""
   email = ""
@@ -73,6 +80,8 @@ pub fn parse_control_cli_flags(args: Array(String)): ControlCliFlags {
     if a.starts_with("--join-host=") { join_host = a.slice(12, a.size) }
     if a.starts_with("--join-port=") { join_port = a.slice(12, a.size).to_i() ?? 9444 }
     if a == "--join-firewall" { join_firewall = true }
+    if a.starts_with("--tether-host=") { tether_host = a.slice(14, a.size) }
+    if a.starts_with("--tether-port=") { tether_port = a.slice(14, a.size).to_i() ?? 9445 }
     if a.starts_with("--heartbeat-sec=") { heartbeat_sec = a.slice(16, a.size).to_i() ?? 30 }
     if a.starts_with("--out=") { out_path = a.slice(6, a.size) }
     if a.starts_with("--email=") { email = a.slice(8, a.size) }
@@ -86,6 +95,8 @@ pub fn parse_control_cli_flags(args: Array(String)): ControlCliFlags {
     join_host: join_host,
     join_port: join_port,
     join_firewall: join_firewall,
+    tether_host: tether_host,
+    tether_port: tether_port,
     heartbeat_sec: heartbeat_sec,
     out_path: out_path,
     email: email,
@@ -93,10 +104,15 @@ pub fn parse_control_cli_flags(args: Array(String)): ControlCliFlags {
   }
 }
 
-pub fn resolve_effective_mtls_dir(mtls_dir: String, join_host: String, db_path: String): String {
+pub fn resolve_effective_mtls_dir(
+  mtls_dir: String,
+  join_host: String,
+  db_path: String,
+  tether_host: String = ""
+): String {
   if mtls_dir.size > 0 {
     mtls_dir
-  } else if join_host.size > 0 {
+  } else if join_host.size > 0 || tether_host.size > 0 {
     "${db_path}.pki"
   } else {
     ""
@@ -126,7 +142,7 @@ pub fn dispatch_join_tls_request(
   j_fw: Bool,
   req: tls.HttpsRequest
 ): tls.HttpsReply {
-  if req.method != "POST" || req.path != "/v1/join" {
+  if req.method != "POST" || (req.path != "/v1/join" && req.path != "/v1/tether/enroll") {
     return tls.HttpsReply {
       status: 404,
       content_type: "application/json",
@@ -149,7 +165,11 @@ pub fn dispatch_join_tls_request(
   // kernel nftables `inet airsailer_join` enforces expected_ip at L3/L4; on loopback,
   // peer is strictly 127.0.0.1.
   peer_ip = if j_fw { "" } else { "127.0.0.1" }
-  resp = j_svc.handle_join_exchange(cdb, body, peer_ip, j_fw)
+  resp = if req.path == "/v1/tether/enroll" {
+    j_svc.handle_tether_enroll(cdb, body, peer_ip, j_fw)
+  } else {
+    j_svc.handle_join_exchange(cdb, body, peer_ip, j_fw)
+  }
   tls.HttpsReply {
     status: resp.status,
     content_type: "application/json",
@@ -163,7 +183,8 @@ pub fn bootstrap_control_pki(
   cdb: ControlDb,
   key32: Bytes,
   mtls_dir: String,
-  join_host: String = ""
+  join_host: String = "",
+  tether_host: String = ""
 ): ControlPkiPaths | ControlError {
   ca = ensure_cluster_ca(cdb, key32)?
   ca_file = "${mtls_dir}/ca.crt"
@@ -172,11 +193,14 @@ pub fn bootstrap_control_pki(
   if !fs.exists(ctrl_chain_file) || !fs.exists(ctrl_key_file) {
     san_ips: Array(String) = ["127.0.0.1"]
     san_dns: Array(String) = []
-    if join_host.size > 0 && join_host != "0.0.0.0" && join_host != "::" && join_host != "127.0.0.1" {
-      if is_valid_canonical_ip(join_host) {
-        san_ips.push(join_host)
-      } else if is_valid_cert_domain(join_host) {
-        san_dns.push(join_host)
+    hosts = [join_host, tether_host]
+    for h in hosts {
+      if h.size > 0 && h != "0.0.0.0" && h != "::" && h != "127.0.0.1" {
+        if is_valid_canonical_ip(h) {
+          if !san_ips.has(h) { san_ips.push(h) }
+        } else if is_valid_cert_domain(h) {
+          if !san_dns.has(h) { san_dns.push(h) }
+        }
       }
     }
     cb = issue_control_cert(key32, ca.ca_cert_pem, ca.ca_key_enc, san_ips, 90, san_dns)?
@@ -238,6 +262,9 @@ pub class JoinService {
   pub control_join_host: String
   pub sync_firewall: Bool
   pub fw_gate: Mutex(Int)?
+  pub tether_host: String
+  pub tether_port: Int
+  pub fw_cache: Mutex(Array(String))?
 
   pub fn self.create(
     enc_key32: Bytes,
@@ -245,22 +272,49 @@ pub class JoinService {
     join_port: Int = 9444,
     control_join_host: String = "127.0.0.1",
     sync_firewall: Bool = false,
-    fw_gate: Mutex(Int)? = nil
+    fw_gate: Mutex(Int)? = nil,
+    tether_host: String = "",
+    tether_port: Int = 9445,
+    fw_cache: Mutex(Array(String))? = nil
   ): JoinService {
-    JoinService.new(enc_key32, firewall, join_port, control_join_host, sync_firewall, fw_gate)
+    eff_th = if tether_host.size > 0 { tether_host } else { control_join_host }
+    JoinService.new(enc_key32, firewall, join_port, control_join_host, sync_firewall, fw_gate, eff_th, tether_port, fw_cache)
   }
 
-  fn initialize(self.enc_key32, self.firewall, self.join_port, self.control_join_host, self.sync_firewall, self.fw_gate) {
+  fn initialize(
+    self.enc_key32,
+    self.firewall,
+    self.join_port,
+    self.control_join_host,
+    self.sync_firewall,
+    self.fw_gate,
+    self.tether_host = "",
+    self.tether_port = 9445,
+    self.fw_cache = nil
+  ) {
   }
 
   // Synchronizes `table inet airsailer_join` with all currently active pending join IPs,
   // serialized by `fw_gate` when provided so concurrent 8080/9444 handlers cannot race.
+  // When `fw_cache` is provided, skips spawning `nft -f` if the sorted allowed-IP set is unchanged.
   pub fn sync_active_firewall(cdb: ControlDb): Void | ControlError {
     if !self.sync_firewall {
       return
     }
     do_sync = (): Void | ControlError {
       ips = cdb.active_join_allowed_ips()?
+      key = ips.join(",")
+      if cache = self.fw_cache {
+        unchanged = cache.with((arr: Array(String)): Bool { arr.size > 0 && arr[0] == key })
+        if unchanged {
+          return
+        }
+        self.firewall.sync_allowed_ips(self.join_port, ips)?
+        cache.with((arr: Array(String)) {
+          if arr.size > 0 { arr[0] = key } else { arr.push(key) }
+        })
+        return
+      }
       self.firewall.sync_allowed_ips(self.join_port, ips)
     }
     if gate = self.fw_gate {
@@ -531,6 +585,147 @@ pub class JoinService {
       _ = b.end()
     }
     _ = b.end()
+    join_ok_json(b.end().to_s(), 201)
+  }
+
+  // --- Airsailer Tether Enrollment & Device Management ---
+
+  pub fn handle_create_tether_ticket(cdb: ControlDb, sess: SessionRow, body: String, tether_port: Int = 9445): http.Response {
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return join_err_json(400, "invalid JSON: ${err.message}") }
+    }
+    dev_name = (doc.str("device_name") ?? "").strip()
+    expected_ip = (doc.str("expected_ip") ?? "").strip()
+    ttl = doc.int("ttl_seconds") ?? 300
+    if !is_valid_agent_segment(dev_name) {
+      return join_err_json(400, "invalid device_name '${dev_name}'")
+    }
+    if !is_valid_canonical_ip(expected_ip) {
+      return join_err_json(400, "invalid expected_ip '${expected_ip}'")
+    }
+    ca = switch ensure_cluster_ca(cdb, self.enc_key32) {
+      case c: ClusterCaRow { c }
+      case err: ControlError { return join_err_json(500, err.message()) }
+    }
+    issued = switch cdb.create_tether_ticket(dev_name, expected_ip, ttl, sess.user_id) {
+      case t: TetherTicketIssued { t }
+      case err: ControlError { return join_err_json(400, err.message()) }
+    }
+    switch self.sync_active_firewall(cdb) {
+      case err: ControlError {
+        _ = cdb.revoke_tether_ticket(issued.ticket.id)
+        return join_err_json(500, "failed to apply join firewall whitelist: ${err.message()}")
+      }
+      else { }
+    }
+    _ = cdb.record_audit(sess.user_id, "tether.ticket_create", "${issued.ticket.id}:${dev_name}:${expected_ip}")
+    host_disp = if self.control_join_host.contains(":") {
+      "[${self.control_join_host}]"
+    } else {
+      self.control_join_host
+    }
+    enroll_cmd = "airsailer-tether enroll --control=https://${host_disp}:${self.join_port} --token=${issued.raw_token} --ca-sha256=${ca.ca_fingerprint}"
+    b = json.Json.object()
+    b.set("id", issued.ticket.id)
+    b.set("device_name", issued.ticket.device_name)
+    b.set("expected_ip", issued.ticket.expected_ip)
+    b.set("status", issued.ticket.status)
+    b.set("expires_at", issued.ticket.expires_at)
+    b.set("join_token", issued.raw_token)
+    b.set("ca_sha256", ca.ca_fingerprint)
+    eff_th = if self.tether_host.size > 0 { self.tether_host } else { self.control_join_host }
+    eff_tp = if tether_port > 0 && tether_port != 9445 { tether_port } else { self.tether_port }
+    b.set("tether_host", eff_th)
+    b.set("tether_port", eff_tp)
+    b.set("enroll_command", enroll_cmd)
+    join_ok_json(b.end().to_s(), 201)
+  }
+
+  pub fn handle_list_tether_devices(cdb: ControlDb): http.Response {
+    devs = switch cdb.list_tether_devices() {
+      case xs: Array(TetherDeviceRow) { xs }
+      case err: ControlError { return join_err_json(500, err.message()) }
+    }
+    parts: Array(String) = []
+    for d in devs {
+      b = json.Json.object()
+      b.set("id", d.id)
+      b.set("name", d.name)
+      b.set("serial_hex", d.serial_hex)
+      b.set("issued_at", d.issued_at)
+      b.set("expires_at", d.expires_at)
+      b.set("revoked", d.revoked)
+      parts.push(b.end().to_s())
+    }
+    join_ok_json("[${parts.join(",")}]")
+  }
+
+  pub fn handle_revoke_tether_device(cdb: ControlDb, sess: SessionRow, id: String): http.Response {
+    rev = switch cdb.revoke_tether_device(id) {
+      case ok: Bool { ok }
+      case err: ControlError { return join_err_json(500, err.message()) }
+    }
+    if !rev {
+      return join_err_json(404, "tether device '${id}' not found")
+    }
+    _ = cdb.record_audit(sess.user_id, "tether.device_revoke", id)
+    join_ok_json("{\"revoked\":true,\"id\":\"${id}\"}")
+  }
+
+  pub fn handle_tether_enroll(
+    cdb: ControlDb,
+    body: String,
+    source_ip: String,
+    firewall_enforced: Bool = false,
+    tether_port: Int = 9445
+  ): http.Response {
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return join_err_json(400, "invalid JSON: ${err.message}") }
+    }
+    raw_token = (doc.str("join_token") ?? "").strip()
+    csr_pem = (doc.str("csr_pem") ?? "").strip()
+    if raw_token.size == 0 || csr_pem.size == 0 {
+      return join_err_json(400, "join_token and csr_pem are required")
+    }
+    if !csr_pem.contains("-----BEGIN CERTIFICATE REQUEST-----") {
+      return join_err_json(400, "csr_pem missing BEGIN CERTIFICATE REQUEST header")
+    }
+    check_ip = !firewall_enforced
+    ticket = switch cdb.consume_tether_ticket(raw_token, source_ip, check_ip) {
+      case t: TetherTicketRow { t }
+      case err: ControlError { return join_err_json(401, err.message()) }
+    }
+    _ = self.sync_active_firewall(cdb)
+
+    ca = switch ensure_cluster_ca(cdb, self.enc_key32) {
+      case c: ClusterCaRow { c }
+      case err: ControlError { return join_err_json(500, err.message()) }
+    }
+    dev_id = "tth_${random_token_hex(8)}"
+    dev_secret = random_token_hex(32)
+    signed = switch sign_node_csr(self.enc_key32, ca.ca_cert_pem, ca.ca_key_enc, csr_pem, dev_id, ["127.0.0.1"], 90) {
+      case s: SignedNodeCert { s }
+      case err: ControlError { return join_err_json(400, "CSR signing failed: ${err.message()}") }
+    }
+    dev = switch cdb.create_tether_device(dev_id, ticket.device_name, signed.serial_hex, signed.cert_pem, dev_secret, ticket.created_by, signed.expires_at) {
+      case d: TetherDeviceRow { d }
+      case err: ControlError { return join_err_json(500, "failed to save tether device: ${err.message()}") }
+    }
+    _ = cdb.record_audit(ticket.created_by, "tether.enroll_complete", "${dev.id}:${dev.name}:${ticket.expected_ip}")
+    eff_th = if self.tether_host.size > 0 { self.tether_host } else { self.control_join_host }
+    eff_tp = if tether_port > 0 && tether_port != 9445 { tether_port } else { self.tether_port }
+    b = json.Json.object()
+    b.set("device_id", dev.id)
+    b.set("device_name", dev.name)
+    b.set("device_secret", dev_secret)
+    b.set("ca_cert_pem", ca.ca_cert_pem)
+    b.set("cert_pem", signed.cert_pem)
+    b.set("serial_hex", signed.serial_hex)
+    b.set("expires_at", signed.expires_at)
+    b.set("tether_host", eff_th)
+    b.set("tether_port", eff_tp)
     join_ok_json(b.end().to_s(), 201)
   }
 }

@@ -1,0 +1,148 @@
+// Live PaaS service bootstrapper for Debian 13 (Trixie) LXC containers.
+// Generates deterministic, idempotent shell bootstrap scripts and post-start cluster
+// formation commands using the real auto-allocated container IPs across cluster nodes.
+
+import control.crypto { ControlError }
+
+const nats_version = "v2.15.4"
+const nats_url = "https://github.com/nats-io/nats-server/releases/download/v2.15.4/nats-server-v2.15.4-linux-amd64.tar.gz"
+const garnet_version = "v2.2.15"
+const garnet_url = "https://github.com/microsoft/garnet/releases/download/v2.2.15/linux-x64-based.tar.xz"
+
+// Renders the per-container bootstrap script executed inside each Debian 13 container
+// right after `airsailer-agent` creates and starts it.
+pub fn render_service_bootstrap_script(
+  recipe_id: String,
+  topology: String,
+  service_name: String,
+  member_index: Int,
+  member_ip: String,
+  all_ips: Array(String),
+  auth_secret: String
+): String {
+  wait_net = "rm -f /etc/resolv.conf && printf 'nameserver 1.1.1.1\\nnameserver 8.8.8.8\\n' > /etc/resolv.conf; for _i in 1 2 3 4 5 6 7 8 9 10; do getent hosts deb.debian.org >/dev/null 2>&1 && break; sleep 1; done"
+
+  if recipe_id == "mariadb" {
+    return "set -e; ${wait_net}; apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq mariadb-server && mkdir -p /etc/mysql/mariadb.conf.d && printf '[mysqld]\\nbind-address = 0.0.0.0\\n' > /etc/mysql/mariadb.conf.d/99-airsailer.cnf && systemctl enable --now mariadb && systemctl restart mariadb && mariadb -e \"CREATE DATABASE IF NOT EXISTS app; CREATE USER IF NOT EXISTS 'app'@'%' IDENTIFIED BY '${auth_secret}'; GRANT ALL PRIVILEGES ON app.* TO 'app'@'%'; FLUSH PRIVILEGES;\""
+  }
+
+  if recipe_id == "postgresql" {
+    return "set -e; ${wait_net}; apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq postgresql && PG_CONF=$(find /etc/postgresql -name postgresql.conf | head -n1) && PG_HBA=$(find /etc/postgresql -name pg_hba.conf | head -n1) && grep -q \"^listen_addresses = '*'\" \"$PG_CONF\" || echo \"listen_addresses = '*'\" >> \"$PG_CONF\" && grep -q '^host all all 0.0.0.0/0' \"$PG_HBA\" || echo 'host all all 0.0.0.0/0 scram-sha-256' >> \"$PG_HBA\" && systemctl enable --now postgresql && systemctl restart postgresql && su - postgres -c \"psql -tc \\\"SELECT 1 FROM pg_roles WHERE rolname='app'\\\" | grep -q 1 || psql -c \\\"CREATE ROLE app WITH LOGIN PASSWORD '${auth_secret}'\\\"\" && su - postgres -c \"psql -tc \\\"SELECT 1 FROM pg_database WHERE datname='app'\\\" | grep -q 1 || createdb -O app app\""
+  }
+
+  if recipe_id == "valkey" {
+    cluster_lines = if topology == "cluster" {
+      "cluster-enabled yes\\ncluster-config-file /var/lib/valkey/nodes.conf\\ncluster-node-timeout 5000\\ncluster-announce-ip ${member_ip}\\n"
+    } else {
+      ""
+    }
+    return "set -e; ${wait_net}; apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq valkey-server valkey-tools && printf 'bind 0.0.0.0\\nport 6379\\nprotected-mode no\\ndaemonize no\\nsupervised systemd\\ndir /var/lib/valkey\\nappendonly yes\\nrequirepass ${auth_secret}\\nmasterauth ${auth_secret}\\n${cluster_lines}' > /etc/valkey/valkey.conf && chown valkey:valkey /etc/valkey/valkey.conf && printf '[Unit]\\nDescription=Valkey Server\\nAfter=network-online.target\\n[Service]\\nType=notify\\nUser=valkey\\nGroup=valkey\\nRuntimeDirectory=valkey\\nExecStart=/usr/bin/valkey-server /etc/valkey/valkey.conf --supervised systemd --daemonize no\\nRestart=always\\nLimitNOFILE=65535\\n[Install]\\nWantedBy=multi-user.target\\n' > /etc/systemd/system/valkey-server.service && systemctl daemon-reload && systemctl enable --now valkey-server && systemctl restart valkey-server"
+  }
+
+  if recipe_id == "garnet" {
+    cluster_flag = if topology == "cluster" {
+      " --cluster --checkpointdir /var/lib/garnet --cluster-username default --cluster-password ${auth_secret}"
+    } else {
+      ""
+    }
+    return "set -e; ${wait_net}; apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ca-certificates curl xz-utils libicu76 libstdc++6 libaio1t64 liburing2 valkey-tools && ln -sf /usr/lib/x86_64-linux-gnu/libaio.so.1t64 /usr/lib/x86_64-linux-gnu/libaio.so.1 && curl -fsSL https://dot.net/v1/dotnet-install.sh | bash -s -- --runtime dotnet --channel 10.0 --install-dir /usr/share/dotnet && mkdir -p /opt/garnet /var/lib/garnet && curl -fsSL '${garnet_url}' -o /tmp/garnet.tar.xz && tar -xJf /tmp/garnet.tar.xz -C /opt/garnet && rm -f /tmp/garnet.tar.xz && GBIN=$(find /opt/garnet -maxdepth 3 -type f -name GarnetServer | head -n1) && GDIR=$(dirname \"$GBIN\") && mkdir -p \"$GDIR/runtimes/linux-x64/native\" && ln -sf \"$GDIR/libnative_device.so\" \"$GDIR/runtimes/linux-x64/native/libnative_device.so\" && chmod +x \"$GBIN\" && printf '[Unit]\\nDescription=Microsoft Garnet\\nAfter=network-online.target\\n[Service]\\nWorkingDirectory=%s\\nEnvironment=DOTNET_ROOT=/usr/share/dotnet\\nEnvironment=LD_LIBRARY_PATH=%s\\nExecStart=%s --bind 0.0.0.0 --port 6379 --auth Password --password ${auth_secret}${cluster_flag}\\nRestart=always\\n[Install]\\nWantedBy=multi-user.target\\n' \"$GDIR\" \"$GDIR\" \"$GBIN\" > /etc/systemd/system/garnet.service && systemctl daemon-reload && systemctl enable --now garnet && for _i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do valkey-cli -p 6379 -a '${auth_secret}' --no-auth-warning PING 2>/dev/null | grep -q PONG && exit 0; sleep 1; done; exit 1"
+  }
+
+  if recipe_id == "nats" {
+    cluster_block = if topology == "cluster" {
+      r_parts: Array(String) = []
+      for ip in all_ips {
+        r_parts.push("nats://${ip}:6222")
+      }
+      "cluster {\\n  name: \"${service_name}\"\\n  listen: 0.0.0.0:6222\\n  routes: [${r_parts.join(", ")}]\\n}\\n"
+    } else {
+      ""
+    }
+    return "set -e; ${wait_net}; apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ca-certificates curl && curl -fsSL '${nats_url}' -o /tmp/nats.tar.gz && tar -xzf /tmp/nats.tar.gz -C /tmp && install -m 0755 /tmp/nats-server-${nats_version}-linux-amd64/nats-server /usr/local/bin/nats-server && rm -rf /tmp/nats.tar.gz /tmp/nats-server-${nats_version}-linux-amd64 && mkdir -p /etc/nats /var/lib/nats && printf 'server_name: \"${service_name}-${member_index + 1}\"\\nport: 4222\\nhttp_port: 8222\\njetstream { store_dir: \"/var/lib/nats\" }\\nauthorization { token: \"${auth_secret}\" }\\n${cluster_block}' > /etc/nats/nats.conf && printf '[Unit]\\nDescription=NATS Server\\nAfter=network-online.target\\n[Service]\\nExecStart=/usr/local/bin/nats-server -c /etc/nats/nats.conf\\nRestart=always\\n[Install]\\nWantedBy=multi-user.target\\n' > /etc/systemd/system/nats.service && systemctl daemon-reload && systemctl enable --now nats && for _i in 1 2 3 4 5 6 7 8 9 10; do curl -fsS http://127.0.0.1:8222/varz >/dev/null 2>&1 && exit 0; sleep 1; done; exit 1"
+  }
+
+  if recipe_id == "app-laravel" {
+    // PHP 8.4-FPM + Nginx + PDO (MySQL/PostgreSQL) + phpredis + Laravel-compatible runtime scaffold.
+    return "set -e; ${wait_net}; apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nginx php-fpm php-cli php-mysql php-pgsql php-redis php-mbstring php-xml php-curl php-zip unzip curl && systemctl enable --now php8.4-fpm && mkdir -p /var/www/app/public && printf '<?php\\nheader(\"Content-Type: application/json\");\\n$out = [\"app\" => \"${service_name}\", \"php\" => PHP_VERSION, \"status\" => \"ok\", \"extensions\" => [\"pdo_mysql\" => extension_loaded(\"pdo_mysql\"), \"pdo_pgsql\" => extension_loaded(\"pdo_pgsql\"), \"redis\" => extension_loaded(\"redis\")]];\\nif (getenv(\"DB_DSN\")) { try { $pdo = new PDO(getenv(\"DB_DSN\"), getenv(\"DB_USER\") ?: \"app\", getenv(\"DB_PASS\") ?: \"\"); $out[\"db\"] = $pdo->query(\"SELECT 1\")->fetchColumn() == 1 ? \"ok\" : \"err\"; } catch (Throwable $e) { $out[\"db\"] = $e->getMessage(); } }\\nif (getenv(\"REDIS_HOST\")) { try { $r = new Redis(); $r->connect(getenv(\"REDIS_HOST\"), (int)(getenv(\"REDIS_PORT\") ?: 6379), 2.0); if (getenv(\"REDIS_PASS\")) $r->auth(getenv(\"REDIS_PASS\")); $out[\"cache\"] = $r->ping() ? \"ok\" : \"err\"; } catch (Throwable $e) { $out[\"cache\"] = $e->getMessage(); } }\\necho json_encode($out);\\n' > /var/www/app/public/index.php && SOCK=$(find /run/php -name 'php*-fpm.sock' 2>/dev/null | head -n1 || echo '/run/php/php8.4-fpm.sock') && printf 'server {\\n  listen 8000 default_server;\\n  root /var/www/app/public;\\n  index index.php;\\n  location / { try_files $uri $uri/ /index.php?$query_string; }\\n  location ~ \\\\.php$ { include fastcgi_params; fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name; fastcgi_pass unix:%s; }\\n}\\n' \"$SOCK\" > /etc/nginx/sites-enabled/default && systemctl enable --now nginx && systemctl restart php8.4-fpm nginx"
+  }
+
+  // Generic lightweight fallback for custom/other recipes
+  _ = member_index
+  "set -e; ${wait_net}; echo 'airsailer service ${service_name} container ready'"
+}
+
+// Renders the post-start cluster-formation script run once on member 0 after all
+// member containers have started and finished their individual bootstrap scripts.
+// Returns "" if the recipe/topology needs no post-start cluster command.
+pub fn render_service_cluster_init_script(
+  recipe_id: String,
+  topology: String,
+  all_ips: Array(String),
+  auth_secret: String
+): String {
+  if topology != "cluster" || all_ips.size < 2 {
+    return ""
+  }
+  if recipe_id == "valkey" && all_ips.size >= 6 {
+    addrs: Array(String) = []
+    for ip in all_ips { addrs.push("${ip}:6379") }
+    repl = (all_ips.size - 3) / 3
+    return "set -e; sleep 2; valkey-cli -a '${auth_secret}' --no-auth-warning --cluster create ${addrs.join(" ")} --cluster-replicas ${repl} --cluster-yes"
+  }
+  if recipe_id == "garnet" && all_ips.size >= 6 {
+    // Assign 16384 slots across the first 3 primaries (0..5460, 5461..10922, 10923..16383)
+    // and meet all peers via RESP CLUSTER commands.
+    p0 = all_ips[0]
+    p1 = all_ips[1]
+    p2 = all_ips[2]
+    meet_cmds: Array(String) = []
+    for i in 1..all_ips.size {
+      meet_cmds.push("valkey-cli -h ${p0} -p 6379 -a '${auth_secret}' --no-auth-warning CLUSTER MEET ${all_ips[i]} 6379")
+    }
+    return "set -e; sleep 2; valkey-cli -h ${p0} -p 6379 -a '${auth_secret}' --no-auth-warning CLUSTER ADDSLOTSRANGE 0 5460 && valkey-cli -h ${p1} -p 6379 -a '${auth_secret}' --no-auth-warning CLUSTER ADDSLOTSRANGE 5461 10922 && valkey-cli -h ${p2} -p 6379 -a '${auth_secret}' --no-auth-warning CLUSTER ADDSLOTSRANGE 10923 16383 && ${meet_cmds.join(" && ")}"
+  }
+  ""
+}
+
+// Formats a live connection summary using the real auto-allocated container IPs.
+pub fn format_live_connection_summary(
+  recipe_id: String,
+  topology: String,
+  all_ips: Array(String),
+  port: Int,
+  auth_secret: String
+): String {
+  if all_ips.size == 0 { return "" }
+  first = all_ips[0]
+  if recipe_id == "mariadb" {
+    return "mysql://app:${auth_secret}@${first}:${port}/app"
+  }
+  if recipe_id == "postgresql" {
+    return "postgres://app:${auth_secret}@${first}:${port}/app"
+  }
+  if recipe_id == "valkey" {
+    if topology == "cluster" {
+      hs: Array(String) = []
+      for ip in all_ips { hs.push("${ip}:${port}") }
+      return "valkey://:${auth_secret}@${hs.join(",")} (cluster)"
+    }
+    return "valkey://:${auth_secret}@${first}:${port}"
+  }
+  if recipe_id == "garnet" {
+    if topology == "cluster" {
+      hs: Array(String) = []
+      for ip in all_ips { hs.push("${ip}:${port}") }
+      return "redis://:${auth_secret}@${hs.join(",")} (garnet-cluster)"
+    }
+    return "redis://:${auth_secret}@${first}:${port}"
+  }
+  if recipe_id == "nats" {
+    hs: Array(String) = []
+    for ip in all_ips { hs.push("nats://${auth_secret}@${ip}:${port}") }
+    return hs.join(",")
+  }
+  if recipe_id == "app-laravel" {
+    return "http://${first}:${port}/"
+  }
+  "${first}:${port}"
+}

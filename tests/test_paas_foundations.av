@@ -1,0 +1,372 @@
+// Unit & integration tests for reserved identifiers, hybrid LAN/WireGuard cluster
+// topology planning, pure-LAN unique subnet allocation, and Organizations/RBAC.
+
+import std.fs
+import std.http
+import std.json
+import control.agent_client { AgentClient, AgentHttpReply }
+import control.api { ControlApi }
+import control.crypto { ControlError, derive_master_key, random_token_hex }
+import control.db { ControlDb, JoinTicketIssued, NodeRow, UserRow }
+import control.join_firewall { JoinFirewall, NftExecResult }
+import control.join_service { JoinService }
+import control.topology { NodePeerPlan, NodeTopologyInfo, compute_node_peer_plan, compute_project_isolation_policies }
+import control.validation { is_reserved_email_local_part, is_reserved_identifier, is_valid_lan_group }
+
+fn assert_true(cond: Bool, label: String) {
+  if cond {
+    puts("PASS ${label}")
+  } else {
+    puts("FAIL ${label}")
+    exit(1)
+  }
+}
+
+fn test_reserved_identifiers_and_lan_group_validation {
+  assert_true(is_reserved_identifier("admin"), "admin is reserved")
+  assert_true(is_reserved_identifier("Super-Admin"), "Super-Admin lookalike is reserved")
+  assert_true(is_reserved_identifier("r.o.o.t"), "r.o.o.t lookalike is reserved")
+  assert_true(is_reserved_identifier("airsailer"), "airsailer is reserved")
+  assert_true(is_reserved_identifier("ns1"), "ns1 is reserved")
+  assert_true(!is_reserved_identifier("paulo"), "paulo is allowed")
+  assert_true(!is_reserved_identifier("acme-cloud"), "acme-cloud is allowed")
+
+  assert_true(is_reserved_email_local_part("admin@example.com"), "admin@ email is reserved")
+  assert_true(is_reserved_email_local_part("super_admin+ops@example.com"), "super_admin+tag@ email is reserved")
+  assert_true(is_reserved_email_local_part("root@example.com"), "root@ email is reserved")
+  assert_true(!is_reserved_email_local_part("paulo@airsailer.io"), "paulo@ email is allowed")
+
+  assert_true(is_valid_lan_group(""), "empty lan_group allowed")
+  assert_true(is_valid_lan_group("rack-1"), "rack-1 lan_group valid")
+  assert_true(is_valid_lan_group("dc_paris_a"), "dc_paris_a lan_group valid")
+  assert_true(!is_valid_lan_group("-bad"), "leading dash lan_group rejected")
+  assert_true(!is_valid_lan_group("UPPER"), "uppercase lan_group rejected")
+}
+
+fn test_hybrid_cluster_topology_planner {
+  // 1. Pure-LAN cluster (3 nodes all in rack-1 -> ZERO WireGuard!)
+  lan_nodes = [
+    NodeTopologyInfo { node_id: "n1", node_name: "r1a", private_ip: "10.10.0.1", public_ip: "", container_subnet: "10.100.1.0/24", lan_group: "rack-1", lan_ip: "10.10.0.1", wg_public_key: "", wg_endpoint_port: 51820 },
+    NodeTopologyInfo { node_id: "n2", node_name: "r1b", private_ip: "10.10.0.2", public_ip: "", container_subnet: "10.100.2.0/24", lan_group: "rack-1", lan_ip: "10.10.0.2", wg_public_key: "", wg_endpoint_port: 51820 },
+    NodeTopologyInfo { node_id: "n3", node_name: "r1c", private_ip: "10.10.0.3", public_ip: "", container_subnet: "10.100.3.0/24", lan_group: "rack-1", lan_ip: "10.10.0.3", wg_public_key: "", wg_endpoint_port: 51820 }
+  ]
+  lan_plan = compute_node_peer_plan(lan_nodes[0], lan_nodes)
+  assert_true(!lan_plan.needs_wireguard && lan_plan.wg_peers.size == 0 && lan_plan.lan_routes.size == 2, "pure-LAN cluster uses 2 direct LAN routes and 0 WireGuard peers")
+
+  // 2. Hybrid cluster: r1a & r1b share rack-1 LAN; dc2a is in another DC (empty lan_group)
+  hybrid_nodes = [
+    NodeTopologyInfo { node_id: "n1", node_name: "r1a", private_ip: "10.99.0.1", public_ip: "198.51.100.1", container_subnet: "10.100.1.0/24", lan_group: "rack-1", lan_ip: "10.10.0.1", wg_public_key: "PUB1", wg_endpoint_port: 51820 },
+    NodeTopologyInfo { node_id: "n2", node_name: "r1b", private_ip: "10.99.0.2", public_ip: "198.51.100.2", container_subnet: "10.100.2.0/24", lan_group: "rack-1", lan_ip: "10.10.0.2", wg_public_key: "PUB2", wg_endpoint_port: 51820 },
+    NodeTopologyInfo { node_id: "n3", node_name: "dc2a", private_ip: "10.99.0.3", public_ip: "203.0.113.3", container_subnet: "10.100.3.0/24", lan_group: "", lan_ip: "", wg_public_key: "PUB3", wg_endpoint_port: 51820 }
+  ]
+  hyb_r1a = compute_node_peer_plan(hybrid_nodes[0], hybrid_nodes)
+  assert_true(
+    hyb_r1a.needs_wireguard && hyb_r1a.lan_routes.size == 1 && hyb_r1a.lan_routes[0].via_ip == "10.10.0.2" && hyb_r1a.wg_peers.size == 1 && hyb_r1a.wg_peers[0].node_name == "dc2a",
+    "hybrid node r1a uses direct LAN route to rack-1 peer r1b and WireGuard tunnel to remote dc2a"
+  )
+  hyb_dc2 = compute_node_peer_plan(hybrid_nodes[2], hybrid_nodes)
+  assert_true(hyb_dc2.needs_wireguard && hyb_dc2.lan_routes.size == 0 && hyb_dc2.wg_peers.size == 2, "remote node dc2a connects to both rack-1 nodes over WireGuard")
+}
+
+fn test_orgs_reserved_api_and_lan_subnets {
+  tmp_db = "/tmp/airsailer-test-paas1-${random_token_hex(6)}.db"
+  defer {
+    _ = fs.delete(tmp_db)
+    _ = fs.delete("${tmp_db}-wal")
+    _ = fs.delete("${tmp_db}-shm")
+  }
+  key32 = switch derive_master_key("test-paas1-master-key-0123456789abcdef") {
+    case k: Bytes { k }
+    case err: ControlError {
+      puts("FAIL key: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  cdb = switch ControlDb.open(tmp_db, true) {
+    case d: ControlDb { d }
+    case err: ControlError {
+      puts("FAIL db: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  defer cdb.close()
+
+  // CLI reset_superadmin still allows admin@airsailer.io
+  boss = switch cdb.reset_superadmin("admin@airsailer.io", "BossPass123!") {
+    case u: UserRow { u }
+    case err: ControlError {
+      puts("FAIL reset_superadmin: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  alice = switch cdb.create_user("alice@example.com", "AlicePass123!", "user") {
+    case u: UserRow { u }
+    case err: ControlError {
+      puts("FAIL alice: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  bob = switch cdb.create_user("bob@example.com", "BobPass123!", "user") {
+    case u: UserRow { u }
+    case err: ControlError {
+      puts("FAIL bob: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  boss_tok = switch cdb.create_session(boss.id, true) {
+    case t: String { t }
+    case ControlError { "" }
+  }
+  alice_tok = switch cdb.create_session(alice.id, true) {
+    case t: String { t }
+    case ControlError { "" }
+  }
+  bob_tok = switch cdb.create_session(bob.id, true) {
+    case t: String { t }
+    case ControlError { "" }
+  }
+
+  // Pure-LAN join tickets allocate distinct non-overlapping container subnets
+  t_lan1 = switch cdb.create_join_ticket("lan-1", "10.10.0.1", "lan", 300, boss.id) {
+    case t: JoinTicketIssued { t }
+    case err: ControlError {
+      puts("FAIL lan1: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  t_lan2 = switch cdb.create_join_ticket("lan-2", "10.10.0.2", "lan", 300, boss.id) {
+    case t: JoinTicketIssued { t }
+    case err: ControlError {
+      puts("FAIL lan2: ${err.message()}")
+      exit(1)
+      return
+    }
+  }
+  assert_true(
+    t_lan1.ticket.allocated_wg_ip == "" && t_lan2.ticket.allocated_wg_ip == "" && t_lan1.ticket.allocated_subnet.size > 0 && t_lan2.ticket.allocated_subnet.size > 0 && t_lan1.ticket.allocated_subnet != t_lan2.ticket.allocated_subnet,
+    "pure-LAN join tickets skip WG IP and allocate unique non-overlapping container subnets"
+  )
+
+  fake_fw = JoinFirewall.new((_c: String, _a: Array(String)): NftExecResult { NftExecResult { status: 0, stderr: "" } })
+  jsvc = JoinService.create(key32, fake_fw, 9444, "127.0.0.1", false)
+  ag = AgentClient.new((_m, _u, _b, _t) { AgentHttpReply { status: 200, body: "{\"ok\":true}" } })
+  api = ControlApi.new(tmp_db, key32, "tok", ag, jsvc)
+
+  // Reserved names rejected in API
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/users", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"email\":\"root@example.com\",\"password\":\"StrongPass123!\",\"role\":\"user\"}".bytes)).status == 400, "POST /api/v1/users rejects reserved root@ email")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/users", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"email\":\"super-admin@example.com\",\"password\":\"StrongPass123!\",\"role\":\"user\"}".bytes)).status == 400, "POST /api/v1/users rejects reserved super-admin@ email")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/orgs", [
+    http.Header { name: "Authorization", value: "Bearer ${alice_tok}" }
+  ], "{\"name\":\"admin\"}".bytes)).status == 400, "POST /api/v1/orgs rejects reserved org name")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/projects", [
+    http.Header { name: "Authorization", value: "Bearer ${alice_tok}" }
+  ], "{\"name\":\"system\"}".bytes)).status == 400, "POST /api/v1/projects rejects reserved project name")
+
+  // Alice creates org "acme-cloud", invites Bob, Bob sees org project automatically
+  r_org = api.handle(http.Request.build("POST", "/api/v1/orgs", [
+    http.Header { name: "Authorization", value: "Bearer ${alice_tok}" }
+  ], "{\"name\":\"acme-cloud\"}".bytes))
+  assert_true(r_org.status == 201, "POST /api/v1/orgs creates organization")
+  org_id = switch json.Json.parse(r_org.body_text() ?? "") {
+    case v: json.Json { v.str("id") ?? "" }
+    case json.JsonError { "" }
+  }
+  r_add = api.handle(http.Request.build("POST", "/api/v1/orgs/${org_id}/members", [
+    http.Header { name: "Authorization", value: "Bearer ${alice_tok}" }
+  ], "{\"email\":\"bob@example.com\",\"role\":\"admin\"}".bytes))
+  assert_true(r_add.status == 200, "POST /api/v1/orgs/:id/members adds Bob as org admin")
+
+  r_bob_orgs = api.handle(http.Request.build("GET", "/api/v1/orgs", [
+    http.Header { name: "Authorization", value: "Bearer ${bob_tok}" }
+  ]))
+  assert_true(r_bob_orgs.status == 200 && (r_bob_orgs.body_text() ?? "").contains("acme-cloud"), "Bob sees organization after invitation")
+
+  // Org admin (Bob) cannot escalate himself to owner, demote Alice, or remove Alice
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/orgs/${org_id}/members", [
+    http.Header { name: "Authorization", value: "Bearer ${bob_tok}" }
+  ], "{\"email\":\"bob@example.com\",\"role\":\"owner\"}".bytes)).status == 403, "org admin cannot promote self to owner")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/orgs/${org_id}/members", [
+    http.Header { name: "Authorization", value: "Bearer ${bob_tok}" }
+  ], "{\"email\":\"alice@example.com\",\"role\":\"member\"}".bytes)).status == 403, "org admin cannot demote owner")
+  assert_true(api.handle(http.Request.build("DELETE", "/api/v1/orgs/${org_id}/members/${alice.id}", [
+    http.Header { name: "Authorization", value: "Bearer ${bob_tok}" }
+  ])).status == 403, "org admin cannot remove owner")
+
+  // Cannot demote or remove last owner (Alice)
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/orgs/${org_id}/members", [
+    http.Header { name: "Authorization", value: "Bearer ${alice_tok}" }
+  ], "{\"email\":\"alice@example.com\",\"role\":\"admin\"}".bytes)).status == 400, "cannot demote last organization owner")
+  assert_true(api.handle(http.Request.build("DELETE", "/api/v1/orgs/${org_id}/members/${alice.id}", [
+    http.Header { name: "Authorization", value: "Bearer ${alice_tok}" }
+  ])).status == 400, "cannot remove last organization owner")
+
+  // Project viewer RBAC: Alice adds Bob as viewer on Alice's project -> Bob cannot add members or mutate
+  alice_projs = switch cdb.list_projects_for_user(alice.id) {
+    case ps: Array(ProjectRow) { ps }
+    case ControlError {
+      empty: Array(ProjectRow) = []
+      empty
+    }
+  }
+  alice_pid = if alice_projs.size > 0 { alice_projs[0].id } else { "" }
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/projects/${alice_pid}/members", [
+    http.Header { name: "Authorization", value: "Bearer ${alice_tok}" }
+  ], "{\"email\":\"bob@example.com\",\"role\":\"viewer\"}".bytes)).status == 200, "project owner can add viewer")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/projects/${alice_pid}/members", [
+    http.Header { name: "Authorization", value: "Bearer ${bob_tok}" }
+  ], "{\"email\":\"bob@example.com\",\"role\":\"admin\"}".bytes)).status == 403, "project viewer cannot escalate self to project admin")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/dns/zones", [
+    http.Header { name: "Authorization", value: "Bearer ${bob_tok}" }
+  ], "{\"project_id\":\"${alice_pid}\",\"domain\":\"viewer-blocked.example\"}".bytes)).status == 403, "project viewer cannot create DNS zone in read-only project")
+  // Promote Bob to developer -> still cannot rename Alice's project (requires project admin / manage)
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/projects/${alice_pid}/members", [
+    http.Header { name: "Authorization", value: "Bearer ${alice_tok}" }
+  ], "{\"email\":\"bob@example.com\",\"role\":\"developer\"}".bytes)).status == 200, "project owner can promote viewer to developer")
+  assert_true(api.handle(http.Request.build("PATCH", "/api/v1/projects/${alice_pid}", [
+    http.Header { name: "Authorization", value: "Bearer ${bob_tok}" }
+  ], "{\"name\":\"hijacked\"}".bytes)).status == 403, "project developer cannot rename project (requires manage permission)")
+  assert_true(api.handle(http.Request.build("PATCH", "/api/v1/projects/${alice_pid}", [
+    http.Header { name: "Authorization", value: "Bearer ${alice_tok}" }
+  ], "{\"name\":\"alice-prod\"}".bytes)).status == 200, "project owner can rename project")
+
+  // Punctuation bypass rejected on org/project names
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/orgs", [
+    http.Header { name: "Authorization", value: "Bearer ${alice_tok}" }
+  ], "{\"name\":\"admin!\"}".bytes)).status == 400, "POST /api/v1/orgs rejects punctuation bypass")
+
+  // Can remove Bob
+  assert_true(api.handle(http.Request.build("DELETE", "/api/v1/orgs/${org_id}/members/${bob.id}", [
+    http.Header { name: "Authorization", value: "Bearer ${alice_tok}" }
+  ])).status == 200, "DELETE /api/v1/orgs/:id/members/:uid removes member")
+
+  // Node lan_group & topology API
+  n1 = switch cdb.register_node("rack1-a", "10.99.0.1", "198.51.100.1", "https://10.99.0.1:9443", "10.100.1.0/24") {
+    case n: NodeRow { n }
+    case ControlError { return }
+  }
+  n2 = switch cdb.register_node("rack1-b", "10.99.0.2", "198.51.100.2", "https://10.99.0.2:9443", "10.100.2.0/24") {
+    case n: NodeRow { n }
+    case ControlError { return }
+  }
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/nodes/${n1.id}/lan-group", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"lan_group\":\"rack-1\",\"lan_ip\":\"\"}".bytes)).status == 400, "POST /api/v1/nodes/:id/lan-group rejects empty lan_ip when lan_group is set")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/nodes/${n1.id}/lan-group", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"lan_group\":\"rack-1\",\"lan_ip\":\"10.10.0.1\"}".bytes)).status == 200, "POST /api/v1/nodes/:id/lan-group sets rack-1 on n1")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/nodes/${n2.id}/lan-group", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"lan_group\":\"rack-1\",\"lan_ip\":\"10.10.0.2\"}".bytes)).status == 200, "POST /api/v1/nodes/:id/lan-group sets rack-1 on n2")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/containers", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"node_id\":\"${n1.id}\",\"name\":\"root\",\"ram_mb\":512,\"disk_gb\":10}".bytes)).status == 400, "POST /api/v1/containers rejects reserved container name 'root'")
+  r_top = api.handle(http.Request.build("GET", "/api/v1/nodes/${n1.id}/topology", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ]))
+  top_body = r_top.body_text() ?? ""
+  assert_true(r_top.status == 200 && top_body.contains("\"needs_wireguard\":false") && top_body.contains("10.10.0.2"), "GET /api/v1/nodes/:id/topology computes direct LAN route with needs_wireguard=false")
+
+  // Container templates catalog + admin CRUD
+  r_tpls = api.handle(http.Request.build("GET", "/api/v1/templates", [
+    http.Header { name: "Authorization", value: "Bearer ${alice_tok}" }
+  ]))
+  tpl_body = r_tpls.body_text() ?? ""
+  assert_true(r_tpls.status == 200 && tpl_body.contains("\"trixie\"") && tpl_body.contains("\"13\""), "GET /api/v1/templates returns seeded Debian 13 trixie")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/templates", [
+    http.Header { name: "Authorization", value: "Bearer ${alice_tok}" }
+  ], "{\"distro\":\"fedora\",\"release\":\"41\",\"version_prefix\":\"41\"}".bytes)).status == 403, "non-admin blocked from creating templates")
+  r_tpl_add = api.handle(http.Request.build("POST", "/api/v1/templates", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"distro\":\"fedora\",\"release\":\"41\",\"version_prefix\":\"41\"}".bytes))
+  assert_true(r_tpl_add.status == 201, "admin can create container template")
+  new_tid = switch json.Json.parse(r_tpl_add.body_text() ?? "") {
+    case v: json.Json { v.str("id") ?? "" }
+    case json.JsonError { "" }
+  }
+  assert_true(api.handle(http.Request.build("PATCH", "/api/v1/templates/${new_tid}", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"version_prefix\":\"41-lts\",\"enabled\":true}".bytes)).status == 200, "admin can update template version_prefix")
+  assert_true(api.handle(http.Request.build("DELETE", "/api/v1/templates/${new_tid}", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ])).status == 200, "admin can delete template")
+
+  // Progressive automatic CPU allocation (4-core node n1)
+  _ = cdb.update_node_telemetry(n1.id, "online", true, 4, 8192, 1024, 10.0, 5.0, "ok")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/containers", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"node_id\":\"${n1.id}\",\"name\":\"excl-a\",\"vcpus\":2,\"millicores\":2000,\"shared_cpu\":false,\"ram_mb\":512,\"disk_gb\":10}".bytes)).status == 200, "progressive CPU allows 2 exclusive cores on 4-core node")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/containers", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"node_id\":\"${n1.id}\",\"name\":\"sh-a\",\"vcpus\":1,\"millicores\":250,\"shared_cpu\":true,\"ram_mb\":512,\"disk_gb\":10}".bytes)).status == 200, "progressive CPU allows 0.25 shared container (claims 1 shared physical core)")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/containers", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"node_id\":\"${n1.id}\",\"name\":\"excl-over\",\"vcpus\":2,\"millicores\":2000,\"shared_cpu\":false,\"ram_mb\":512,\"disk_gb\":10}".bytes)).status == 409, "progressive CPU rejects 2 exclusive cores when only 1 unallocated core remains")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/containers", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"node_id\":\"${n1.id}\",\"name\":\"excl-b\",\"vcpus\":1,\"millicores\":1000,\"shared_cpu\":false,\"ram_mb\":512,\"disk_gb\":10}".bytes)).status == 200, "progressive CPU allows last 1 exclusive core")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/containers", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"node_id\":\"${n1.id}\",\"name\":\"sh-over\",\"vcpus\":2,\"millicores\":1000,\"shared_cpu\":true,\"ram_mb\":512,\"disk_gb\":10}".bytes)).status == 409, "progressive CPU rejects 1000m shared when only 750m remains")
+
+  // Regions/Clusters, Server Plans (hiding internal cpu_share_pct from non-admins), Flexible Pricing, & Auto-Placement
+  r_cls = api.handle(http.Request.build("GET", "/api/v1/clusters", [
+    http.Header { name: "Authorization", value: "Bearer ${alice_tok}" }
+  ]))
+  assert_true(r_cls.status == 200 && (r_cls.body_text() ?? "").contains("\"hil1\""), "GET /api/v1/clusters returns seeded hil1 region")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/clusters", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"code\":\"ash1\",\"display_name\":\"US East — Ashburn 1\",\"country\":\"US\",\"city\":\"Ashburn\"}".bytes)).status == 201, "admin can create new region ash1")
+  assert_true(api.handle(http.Request.build("DELETE", "/api/v1/clusters/cls_ash1", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ])).status == 200, "admin can delete empty region ash1")
+
+  r_pl_user = api.handle(http.Request.build("GET", "/api/v1/plans", [
+    http.Header { name: "Authorization", value: "Bearer ${alice_tok}" }
+  ]))
+  pl_user_body = r_pl_user.body_text() ?? ""
+  assert_true(r_pl_user.status == 200 && pl_user_body.contains("\"cs.small\"") && !pl_user_body.contains("cpu_share_pct"), "GET /api/v1/plans hides internal cpu_share_pct from regular users")
+  r_pl_admin = api.handle(http.Request.build("GET", "/api/v1/plans", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ]))
+  assert_true(r_pl_admin.status == 200 && (r_pl_admin.body_text() ?? "").contains("\"cpu_share_pct\":25"), "GET /api/v1/plans exposes internal cpu_share_pct to admins")
+
+  assert_true(api.handle(http.Request.build("PUT", "/api/v1/pricing/flexible", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"cpu_cents_mo\":900,\"ram_gb_cents_mo\":450,\"ssd_gb_cents_mo\":25,\"hdd_gb_cents_mo\":6}".bytes)).status == 200, "PUT /api/v1/pricing/flexible updates rates")
+
+  // Automatic placement skips cordoned n1 and places cs.small server on healthy n2
+  _ = cdb.update_node_telemetry(n2.id, "online", true, 8, 16384, 1024, 5.0, 2.0, "ok", 500, 25)
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/nodes/${n1.id}/cordon", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"cordoned\":true}".bytes)).status == 200, "POST /api/v1/nodes/:id/cordon cordons n1")
+  r_auto = api.handle(http.Request.build("POST", "/api/v1/containers", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"cluster_id\":\"cls_hil1\",\"plan_id\":\"pln_cs_small\",\"name\":\"auto-web\"}".bytes))
+  assert_true(r_auto.status == 200, "POST /api/v1/containers auto-places cs.small on uncordoned node n2")
+
+  // Explicit node_id enforces the same RAM and storage headroom checks as automatic placement.
+  r_over_ram = api.handle(http.Request.build("POST", "/api/v1/containers", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"node_id\":\"${n2.id}\",\"name\":\"too-much-ram\",\"vcpus\":1,\"ram_mb\":32768,\"disk_gb\":20}".bytes))
+  assert_true(r_over_ram.status == 409, "explicit node_id rejects container exceeding node RAM headroom with 409")
+  r_over_disk = api.handle(http.Request.build("POST", "/api/v1/containers", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"node_id\":\"${n2.id}\",\"name\":\"too-much-disk\",\"vcpus\":1,\"ram_mb\":512,\"disk_gb\":600}".bytes))
+  assert_true(r_over_disk.status == 409, "explicit node_id rejects container exceeding node SSD storage headroom with 409")
+}
+
+fn main {
+  test_reserved_identifiers_and_lan_group_validation()
+  test_hybrid_cluster_topology_planner()
+  test_orgs_reserved_api_and_lan_subnets()
+}

@@ -1,0 +1,927 @@
+// Tests for Auto-Recovery Monitors, Hardware Abuse Guardrails, SMTP & Password Reset,
+// Notifications Center, Staff Permissions, and Optional Support System.
+
+import std.fs
+import std.http
+import std.json
+import std.sync { Mutex }
+import std.time
+import control.agent_client { AgentClient, AgentHttpReply }
+import control.api { ControlApi }
+import control.crypto { ControlError, derive_master_key, random_token_hex }
+import control.db { ContainerTemplateRow, ControlDb, DnsZoneRow, NodeRow, NotificationRow, ProjectRow, ServerMonitorRow, SessionRow, UserRow }
+import control.join_firewall { JoinFirewall, NftExecResult }
+import control.join_service { JoinService }
+import control.autotune { render_service_tuning_script, validate_service_scale_count }
+import control.manifest { AirsailerManifest, parse_airsailer_manifest }
+import control.ops_engine {
+  AbusePolicy,
+  AbuseState,
+  MonitorConfig,
+  MonitorRuntimeState,
+  evaluate_abuse_sample,
+  evaluate_monitor_tick,
+  poll_server_monitors_once
+}
+
+fn assert_true(cond: Bool, msg: String) {
+  if cond {
+    puts("PASS ${msg}")
+  } else {
+    puts("FAIL ${msg}")
+    exit(1)
+  }
+}
+
+fn test_monitor_and_abuse_state_machines {
+  cfg = MonitorConfig { enabled: true, fail_threshold: 2, max_reboots: 2, window_minutes: 60, cooldown_sec: 30 }
+  st0 = MonitorRuntimeState { paused_reason: "", grace_until_ms: 0, consecutive_failures: 0, auto_reboots: 0, window_start_ms: 0, state: "ACTIVE" }
+
+  // 1st failure -> fail, 2nd failure -> reboot + grace period
+  o1 = evaluate_monitor_tick(cfg, st0, false, 100000)
+  assert_true(o1.action == "fail" && o1.next.consecutive_failures == 1, "monitor 1st failure increments counter")
+  o2 = evaluate_monitor_tick(cfg, o1.next, false, 110000)
+  assert_true(o2.action == "reboot" && o2.next.auto_reboots == 1 && o2.next.grace_until_ms == 140000, "monitor triggers reboot and sets cooldown grace")
+
+  // During grace window -> skip (prevents infinite reboot loop!)
+  o_grace = evaluate_monitor_tick(cfg, o2.next, false, 120000)
+  assert_true(o_grace.action == "skip", "monitor skips probes during post-reboot grace window")
+
+  // After grace window, 2 more failures -> 2nd reboot; then 2 more -> circuit_open
+  o3 = evaluate_monitor_tick(cfg, o2.next, false, 150000)
+  o4 = evaluate_monitor_tick(cfg, o3.next, false, 160000)
+  assert_true(o4.action == "reboot" && o4.next.auto_reboots == 2, "monitor triggers 2nd reboot within window")
+  o5 = evaluate_monitor_tick(cfg, o4.next, false, 200000)
+  o6 = evaluate_monitor_tick(cfg, o5.next, false, 210000)
+  assert_true(o6.action == "circuit_open" && o6.next.state == "CIRCUIT_OPEN", "monitor opens circuit after max_reboots")
+
+  // Manual stop pauses monitor completely
+  st_paused = MonitorRuntimeState { paused_reason: "manual_stop", grace_until_ms: 0, consecutive_failures: 0, auto_reboots: 0, window_start_ms: 0, state: "ACTIVE" }
+  assert_true(evaluate_monitor_tick(cfg, st_paused, false, 300000).action == "skip", "monitor skips probes when manually stopped")
+
+  // Hardware abuse guardrail: warn -> reboot -> suspend_shutdown
+  pol = AbusePolicy { max_load_per_vcpu: 4.0, max_reboots: 2, window_minutes: 360 }
+  a0 = AbuseState { abuse_reboots: 0, window_start_ms: 0, warned: false }
+  // Exclusive CPU at 100% with normal load is legitimate -> ok
+  d_ok = evaluate_abuse_sample(pol, a0, 2, false, 2.5, true, 1000)
+  assert_true(d_ok.action == "ok", "exclusive CPU at 100% with normal load is allowed")
+  // Shared CPU sustained 100% -> warn -> reboot -> reboot -> suspend_shutdown
+  d1 = evaluate_abuse_sample(pol, a0, 1, true, 1.0, true, 2000)
+  assert_true(d1.action == "warn", "abuse guardrail warns first")
+  d2 = evaluate_abuse_sample(pol, d1.next, 1, true, 1.0, true, 3000)
+  assert_true(d2.action == "reboot" && d2.next.abuse_reboots == 1, "abuse guardrail triggers 1st reboot")
+  d3 = evaluate_abuse_sample(pol, d2.next, 1, true, 1.0, true, 4000)
+  assert_true(d3.action == "reboot" && d3.next.abuse_reboots == 2, "abuse guardrail triggers 2nd reboot")
+  d4 = evaluate_abuse_sample(pol, d3.next, 1, true, 1.0, true, 5000)
+  assert_true(d4.action == "suspend_shutdown", "abuse guardrail forces shutdown after max_reboots")
+}
+
+fn test_smtp_reset_support_notifications_and_monitor_api {
+  tmp_db = "/tmp/airsailer-test-ops-${random_token_hex(6)}.db"
+  defer {
+    _ = fs.delete(tmp_db)
+    _ = fs.delete("${tmp_db}-wal")
+    _ = fs.delete("${tmp_db}-shm")
+  }
+  key32 = switch derive_master_key("test-ops-master-key-0123456789abcdef") {
+    case k: Bytes { k }
+    case ControlError { return }
+  }
+  cdb = switch ControlDb.open(tmp_db, true) {
+    case d: ControlDb { d }
+    case ControlError { return }
+  }
+  defer cdb.close()
+
+  boss = switch cdb.reset_superadmin("admin@airsailer.io", "BossPass123!") {
+    case u: UserRow { u }
+    case ControlError { return }
+  }
+  alice = switch cdb.create_user("alice@example.com", "AlicePass123!", "user") {
+    case u: UserRow { u }
+    case ControlError { return }
+  }
+  staff = switch cdb.create_user("helper@example.com", "HelperPass123!", "user") {
+    case u: UserRow { u }
+    case ControlError { return }
+  }
+  boss_tok = switch cdb.create_session(boss.id, true) { case t: String { t } case ControlError { "" } }
+  alice_tok = switch cdb.create_session(alice.id, true) { case t: String { t } case ControlError { "" } }
+  staff_tok = switch cdb.create_session(staff.id, true) { case t: String { t } case ControlError { "" } }
+
+  fake_fw = JoinFirewall.new((_c: String, _a: Array(String)): NftExecResult { NftExecResult { status: 0, stderr: "" } })
+  jsvc = JoinService.create(key32, fake_fw, 9444, "127.0.0.1", false)
+  ag = AgentClient.new((_m, _u, _b, _t) { AgentHttpReply { status: 200, body: "{\"ok\":true}" } })
+  api = ControlApi.new(tmp_db, key32, "tok", ag, jsvc)
+
+  // SMTP config (encrypted at rest)
+  assert_true(api.handle(http.Request.build("PUT", "/api/v1/admin/smtp", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"host\":\"smtp.example.com\",\"port\":587,\"tls_mode\":\"starttls\",\"username\":\"mailer\",\"password\":\"SecretSmtp123!\",\"from_email\":\"noreply@example.com\"}".bytes)).status == 200, "admin can configure SMTP settings")
+  r_smtp = api.handle(http.Request.build("GET", "/api/v1/admin/smtp", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ]))
+  assert_true(r_smtp.status == 200 && (r_smtp.body_text() ?? "").contains("\"password_configured\":true") && !(r_smtp.body_text() ?? "").contains("SecretSmtp123!"), "GET /api/v1/admin/smtp masks encrypted password")
+
+  // Support gated until enabled; staff permissions grant queue access
+  assert_true(api.handle(http.Request.build("GET", "/api/v1/support/tickets", [
+    http.Header { name: "Authorization", value: "Bearer ${alice_tok}" }
+  ])).status == 403, "support tickets blocked (403) when support_enabled is false")
+  assert_true(api.handle(http.Request.build("PUT", "/api/v1/admin/support-service", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"support_enabled\":true}".bytes)).status == 200, "admin enables support service")
+  assert_true(api.handle(http.Request.build("PUT", "/api/v1/admin/staff/${staff.id}/permissions", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"permissions\":\"customers.read,support.read,support.reply,support.transfer,support.close\"}".bytes)).status == 200, "admin grants staff support permissions")
+
+  // Alice creates ticket -> staff sees in unassigned queue -> takes -> replies -> Alice gets notification -> closes
+  r_tk = api.handle(http.Request.build("POST", "/api/v1/support/tickets", [
+    http.Header { name: "Authorization", value: "Bearer ${alice_tok}" }
+  ], "{\"subject\":\"Server help\",\"message\":\"My web server needs attention\"}".bytes))
+  assert_true(r_tk.status == 201, "customer creates support ticket")
+  tid = switch json.Json.parse(r_tk.body_text() ?? "") { case v: json.Json { v.str("id") ?? "" } case json.JsonError { "" } }
+  r_q = api.handle(http.Request.build("GET", "/api/v1/support/tickets?view=unassigned", [
+    http.Header { name: "Authorization", value: "Bearer ${staff_tok}" }
+  ]), true)
+  assert_true(r_q.status == 200 && (r_q.body_text() ?? "").contains(tid), "staff sees ticket in unassigned queue")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/support/tickets/${tid}/action", [
+    http.Header { name: "Authorization", value: "Bearer ${staff_tok}" }
+  ], "{\"action\":\"take\"}".bytes), true).status == 200, "staff takes support ticket")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/support/tickets/${tid}/messages", [
+    http.Header { name: "Authorization", value: "Bearer ${staff_tok}" }
+  ], "{\"message\":\"Looking into it now!\"}".bytes), true).status == 201, "staff replies to support ticket")
+  r_ntf = api.handle(http.Request.build("GET", "/api/v1/notifications", [
+    http.Header { name: "Authorization", value: "Bearer ${alice_tok}" }
+  ]))
+  assert_true(r_ntf.status == 200 && (r_ntf.body_text() ?? "").contains("New reply on"), "staff reply creates account notification for customer")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/notifications/read-all", [
+    http.Header { name: "Authorization", value: "Bearer ${alice_tok}" }
+  ])).status == 200, "customer marks notifications read")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/support/tickets/${tid}/action", [
+    http.Header { name: "Authorization", value: "Bearer ${staff_tok}" }
+  ], "{\"action\":\"close\"}".bytes), true).status == 200, "staff closes support ticket")
+
+  // Server monitor lifecycle coupling (manual stop pauses, manual start resumes with grace)
+  n1 = switch cdb.register_node("mon-node", "10.99.0.10", "198.51.100.10", "https://10.99.0.10:9443", "10.100.10.0/24") {
+    case n: NodeRow { n }
+    case ControlError { return }
+  }
+  r_ct = api.handle(http.Request.build("POST", "/api/v1/containers", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"node_id\":\"${n1.id}\",\"name\":\"mon-app\",\"ram_mb\":512,\"disk_gb\":10}".bytes))
+  cid = switch json.Json.parse(r_ct.body_text() ?? "") { case v: json.Json { v.str("id") ?? "" } case json.JsonError { "" } }
+  assert_true(api.handle(http.Request.build("PUT", "/api/v1/containers/${cid}/monitor", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"enabled\":true,\"check_port\":8080,\"check_path\":\"/health\",\"max_reboots\":3,\"window_minutes\":60,\"cooldown_sec\":45}".bytes)).status == 200, "PUT /api/v1/containers/:id/monitor enables server monitor")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/containers/${cid}/stop", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ])).status == 200, "manual stop succeeds")
+  m_stopped = switch cdb.get_server_monitor(cid) {
+    case m: ServerMonitorRow { m.paused_reason == "manual_stop" }
+    else { false }
+  }
+  assert_true(m_stopped, "manual stop automatically pauses server monitor")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/containers/${cid}/start", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ])).status == 200, "manual start succeeds")
+  m_started = switch cdb.get_server_monitor(cid) {
+    case m: ServerMonitorRow { m.paused_reason == "" && m.grace_until_ms > 0 }
+    else { false }
+  }
+  assert_true(m_started, "manual start resumes server monitor with startup grace window")
+
+  // Password reset token flow revokes active sessions
+  raw_rst = switch cdb.create_password_reset_token("alice@example.com", 30) {
+    case t: String { t }
+    else { "" }
+  }
+  assert_true(raw_rst.size >= 32, "create_password_reset_token issues 256-bit token")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/auth/password-reset/confirm", [], "{\"token\":\"${raw_rst}\",\"new_password\":\"NewAlicePass456!\"}".bytes)).status == 200, "password reset confirm succeeds")
+  assert_true(api.handle(http.Request.build("GET", "/api/v1/auth/me", [
+    http.Header { name: "Authorization", value: "Bearer ${alice_tok}" }
+  ])).status == 401, "old session revoked after password reset")
+
+  // Auto-IP allocation skips network/.1/node IPs and assigns sequential free hosts
+  ct_ip1 = switch json.Json.parse(r_ct.body_text() ?? "") { case v: json.Json { v.str("primary_ip") ?? "" } case json.JsonError { "" } }
+  assert_true(ct_ip1 == "10.100.10.2", "first auto-IP container receives .2 (skipping .0 and .1 gateway)")
+  r_ct2 = api.handle(http.Request.build("POST", "/api/v1/containers", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"node_id\":\"${n1.id}\",\"name\":\"mon-app-2\",\"ram_mb\":512,\"disk_gb\":10}".bytes))
+  ct_ip2 = switch json.Json.parse(r_ct2.body_text() ?? "") { case v: json.Json { v.str("primary_ip") ?? "" } case json.JsonError { "" } }
+  assert_true(r_ct2.status == 200 && ct_ip2 == "10.100.10.3", "second auto-IP container receives .3")
+
+  // Project rename (PATCH /api/v1/projects/:id) + reserved name rejection
+  r_me = api.handle(http.Request.build("GET", "/api/v1/auth/me", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ]))
+  assert_true(r_me.status == 200 && (r_me.body_text() ?? "").contains("\"tether_bootstrap_warning\":true"), "super_admin without tether devices sees tether_bootstrap_warning=true")
+  boss_projs = switch cdb.list_projects_for_user(boss.id) {
+    case ps: Array(ProjectRow) { ps }
+    case ControlError {
+      empty_ps: Array(ProjectRow) = []
+      empty_ps
+    }
+  }
+  def_pid = if boss_projs.size > 0 { boss_projs[0].id } else { "" }
+  assert_true(def_pid.size > 0, "default project id loaded")
+  assert_true(api.handle(http.Request.build("PATCH", "/api/v1/projects/${def_pid}", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"name\":\"admin\"}".bytes)).status == 400, "PATCH /api/v1/projects/:id rejects reserved name")
+  assert_true(api.handle(http.Request.build("PATCH", "/api/v1/projects/${def_pid}", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"name\":\"Production\"}".bytes)).status == 200, "PATCH /api/v1/projects/:id renames default project")
+
+  // Plan editing (PUT /api/v1/plans/:id) with optional 0 price + show_pricing toggle
+  assert_true(api.handle(http.Request.build("PUT", "/api/v1/plans/pln_cs_small", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"price_cents_mo\":0,\"name\":\"cs.small\"}".bytes)).status == 200, "PUT /api/v1/plans/:id allows optional 0 price")
+  assert_true(api.handle(http.Request.build("PUT", "/api/v1/admin/pricing/settings", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ], "{\"show_pricing\":false}".bytes)).status == 200, "PUT /api/v1/admin/pricing/settings disables pricing display")
+  r_feat_p = api.handle(http.Request.build("GET", "/api/v1/features", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ]))
+  assert_true((r_feat_p.body_text() ?? "").contains("\"show_pricing\":false"), "GET /api/v1/features reflects show_pricing=false")
+
+  // Remember-me login + password-change endpoint
+  r_rem = api.handle(http.Request.build("POST", "/api/v1/auth/login", [], "{\"email\":\"alice@example.com\",\"password\":\"NewAlicePass456!\",\"remember_me\":true}".bytes))
+  rem_body = r_rem.body_text() ?? ""
+  assert_true(r_rem.status == 200 && rem_body.contains("\"remember_me\":true"), "regular user login with remember_me=true succeeds on public Web UI")
+  alice_tok2 = switch json.Json.parse(rem_body) { case v: json.Json { v.str("token") ?? "" } case json.JsonError { "" } }
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/auth/password-change", [
+    http.Header { name: "Authorization", value: "Bearer ${alice_tok2}" }
+  ], "{\"current_password\":\"WrongPass!\",\"new_password\":\"AlicePass789!\"}".bytes)).status == 401, "password-change rejects wrong current_password")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/auth/password-change", [
+    http.Header { name: "Authorization", value: "Bearer ${alice_tok2}" }
+  ], "{\"current_password\":\"NewAlicePass456!\",\"new_password\":\"AlicePass789!\"}".bytes)).status == 200, "password-change updates password and keeps current session")
+
+  // Tether-only privileged login enforcement + bootstrap ratchet:
+  // With 0 active tether devices, staff is still blocked on public Web UI (only super_admin gets bootstrap).
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/auth/login", [], "{\"email\":\"helper@example.com\",\"password\":\"HelperPass123!\"}".bytes), false).status == 403, "staff login blocked on public Web UI even in bootstrap mode")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/auth/login", [], "{\"email\":\"helper@example.com\",\"password\":\"HelperPass123!\"}".bytes), true).status == 200, "staff login allowed via airsailer-tether")
+  // Once a Tether device is enrolled, super_admin is also blocked on public Web UI and allowed via Tether,
+  // AND pre-existing / replayed privileged sessions are immediately rejected on !via_tether (while logout still works).
+  _ = cdb.create_tether_device("tdv_test1", "ws-1", "deadbeef", "CERT", "secret-123", "cli-root", time.now().unix_ms() + 86400000)
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/auth/login", [], "{\"email\":\"admin@airsailer.io\",\"password\":\"BossPass123!\"}".bytes), false).status == 403, "super_admin login blocked on public Web UI once a Tether device is enrolled")
+  r_teth_login = api.handle(http.Request.build("POST", "/api/v1/auth/login", [], "{\"email\":\"admin@airsailer.io\",\"password\":\"BossPass123!\"}".bytes), true)
+  assert_true(r_teth_login.status == 200, "super_admin login succeeds via airsailer-tether")
+  teth_tok = switch json.Json.parse(r_teth_login.body_text() ?? "") { case v: json.Json { v.str("token") ?? "" } case json.JsonError { "" } }
+  assert_true(api.handle(http.Request.build("GET", "/api/v1/auth/me", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ]), false).status == 403, "pre-existing super_admin bootstrap session is rejected on public HTTP once Tether is enrolled")
+  assert_true(api.handle(http.Request.build("GET", "/api/v1/auth/me", [
+    http.Header { name: "Authorization", value: "Bearer ${teth_tok}" }
+  ]), false).status == 403, "Tether-issued super_admin token cannot be replayed on public HTTP")
+  assert_true(api.handle(http.Request.build("GET", "/api/v1/auth/me", [
+    http.Header { name: "Authorization", value: "Bearer ${teth_tok}" }
+  ]), true).status == 200, "Tether-issued super_admin token works over airsailer-tether")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/auth/logout", [
+    http.Header { name: "Authorization", value: "Bearer ${boss_tok}" }
+  ]), false).status == 200, "blocked bootstrap session can still cleanly log out")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/auth/login", [], "{\"email\":\"alice@example.com\",\"password\":\"AlicePass789!\"}".bytes), false).status == 200, "regular customer user still logs in on public Web UI after Tether enrollment")
+
+  // Cloning a container does not burn an unused auto-IP in SQLite
+  r_cln = api.handle(http.Request.build("POST", "/api/v1/containers/${cid}/clone", [
+    http.Header { name: "Authorization", value: "Bearer ${teth_tok}" }
+  ], "{\"target_name\":\"mon-app-clone\"}".bytes), true)
+  assert_true(r_cln.status == 200, "clone container succeeds with target_name")
+  r_ct3 = api.handle(http.Request.build("POST", "/api/v1/containers", [
+    http.Header { name: "Authorization", value: "Bearer ${teth_tok}" }
+  ], "{\"node_id\":\"${n1.id}\",\"name\":\"mon-app-3\",\"ram_mb\":512,\"disk_gb\":10}".bytes), true)
+  ct_ip3 = switch json.Json.parse(r_ct3.body_text() ?? "") { case v: json.Json { v.str("primary_ip") ?? "" } case json.JsonError { "" } }
+  assert_true(r_ct3.status == 200 && ct_ip3 == "10.100.10.4", "clone did not consume .4 so next auto-IP container receives .4")
+
+  // remember_me 30-day and default 12-hour session TTLs are preserved across TOTP 2FA rotation
+  // (both rotate_session_totp_verified and live-path consume_totp_and_rotate_session).
+  rem_pre = switch cdb.create_session(alice.id, false, 2592000000) { case t: String { t } case ControlError { "" } }
+  rem_rot = switch cdb.rotate_session_totp_verified(rem_pre, alice.id, false) { case t: String { t } case ControlError { "" } }
+  rem_sess_ok = switch cdb.get_session(rem_rot) {
+    case s: SessionRow { (s.expires_at - time.now().unix_ms()) > 1000000000 }
+    else { false }
+  }
+  assert_true(rem_sess_ok, "rotate_session_totp_verified preserves 30-day remember_me TTL")
+
+  rem_pre2 = switch cdb.create_session(alice.id, false, 2592000000) { case t: String { t } case ControlError { "" } }
+  rem_rot2 = switch cdb.consume_totp_and_rotate_session(rem_pre2, alice.id, 100001) { case t: String { t } case ControlError { "" } }
+  rem_sess2_ok = switch cdb.get_session(rem_rot2) {
+    case s: SessionRow { (s.expires_at - time.now().unix_ms()) > 1000000000 }
+    else { false }
+  }
+  assert_true(rem_sess2_ok, "consume_totp_and_rotate_session preserves 30-day remember_me TTL")
+
+  short_pre = switch cdb.create_session(alice.id, false, 43200000) { case t: String { t } case ControlError { "" } }
+  short_rot = switch cdb.consume_totp_and_rotate_session(short_pre, alice.id, 100002) { case t: String { t } case ControlError { "" } }
+  short_sess_ok = switch cdb.get_session(short_rot) {
+    case s: SessionRow {
+      rem_ms = s.expires_at - time.now().unix_ms()
+      rem_ms > 0 && rem_ms <= 43200000
+    }
+    else { false }
+  }
+  assert_true(short_sess_ok, "consume_totp_and_rotate_session preserves 12-hour default TTL without extending to 24h")
+
+  // PATCH /api/v1/clusters/:id renames existing region
+  r_cl = api.handle(http.Request.build("PATCH", "/api/v1/clusters/cls_hil1", [
+    http.Header { name: "Authorization", value: "Bearer ${teth_tok}" }
+  ], "{\"code\":\"hil1\",\"display_name\":\"US West — Hillsboro Main\",\"country\":\"US\",\"city\":\"Hillsboro\",\"wg_cidr\":\"100.64.0.0/16\",\"container_cidr\":\"10.100.0.0/16\",\"enabled\":true}".bytes), true)
+  assert_true(r_cl.status == 200, "PATCH /api/v1/clusters/:id renames region")
+
+  // PATCH /api/v1/users/:id updates role and resets TOTP
+  r_usr_upd = api.handle(http.Request.build("PATCH", "/api/v1/users/${alice.id}", [
+    http.Header { name: "Authorization", value: "Bearer ${teth_tok}" }
+  ], "{\"role\":\"user\",\"reset_totp\":true}".bytes), true)
+  assert_true(r_usr_upd.status == 200, "PATCH /api/v1/users/:id updates user attributes")
+
+  // POST + PATCH + DELETE /api/v1/orgs/:id
+  r_og_new = api.handle(http.Request.build("POST", "/api/v1/orgs", [
+    http.Header { name: "Authorization", value: "Bearer ${teth_tok}" }
+  ], "{\"name\":\"Temp Org\"}".bytes), true)
+  og_id = if doc = json.Json.parse(r_og_new.body_text() ?? "") { doc.str("id") ?? "" } else { "" }
+  assert_true(r_og_new.status == 201 && og_id.size > 0, "POST /api/v1/orgs creates org")
+  assert_true(api.handle(http.Request.build("PATCH", "/api/v1/orgs/${og_id}", [
+    http.Header { name: "Authorization", value: "Bearer ${teth_tok}" }
+  ], "{\"name\":\"Renamed Org\"}".bytes), true).status == 200, "PATCH /api/v1/orgs/:id renames org")
+  assert_true(api.handle(http.Request.build("DELETE", "/api/v1/orgs/${og_id}", [
+    http.Header { name: "Authorization", value: "Bearer ${teth_tok}" }
+  ]), true).status == 200, "DELETE /api/v1/orgs/:id deletes empty org")
+
+  // GET /api/v1/audit?q=cluster.update resolves actor_email and filters
+  r_aud = api.handle(http.Request.build("GET", "/api/v1/audit?limit=10&q=cluster.update", [
+    http.Header { name: "Authorization", value: "Bearer ${teth_tok}" }
+  ]), true)
+  assert_true(r_aud.status == 200 && (r_aud.body_text() ?? "").contains("actor_email") && (r_aud.body_text() ?? "").contains("cluster.update"), "GET /api/v1/audit filters by query and includes actor_email")
+}
+
+fn test_isolation_sync_monitor_loop_and_fw_cache {
+  key32 = switch derive_master_key("test-master-key-ops-monitor-123456") {
+    case k: Bytes { k }
+    case ControlError { return }
+  }
+  tmp_db = "/tmp/airsailer-test-ops-w3-${random_token_hex(4)}.db"
+  defer {
+    _ = fs.delete(tmp_db)
+    _ = fs.delete("${tmp_db}-wal")
+    _ = fs.delete("${tmp_db}-shm")
+  }
+  cdb = switch ControlDb.open(tmp_db, true) {
+    case d: ControlDb { d }
+    case ControlError { return }
+  }
+  defer cdb.close()
+
+  boss = switch cdb.reset_superadmin("admin@airsailer.io", "BossPass123!") {
+    case u: UserRow { u }
+    case ControlError { return }
+  }
+  tok = switch cdb.create_session(boss.id, true) { case t: String { t } case ControlError { "" } }
+  n1 = switch cdb.register_node("node-iso", "10.99.0.10", "203.0.113.10", "http://127.0.0.1:9999", "10.100.10.0/23") {
+    case n: NodeRow { n }
+    case ControlError { return }
+  }
+
+  // Record every agent HTTP call (URL + body) to verify isolation sync and monitor reboot calls.
+  calls: Array(String) = []
+  ag = AgentClient.new((_m, u, b, _t) {
+    calls.push("${u}|${b}")
+    AgentHttpReply { status: 200, body: "{\"ok\":true}" }
+  })
+  nft_count: Array(Int) = [0]
+  fw = JoinFirewall.new((_c: String, _a: Array(String)): NftExecResult {
+    nft_count[0] = nft_count[0] + 1
+    NftExecResult { status: 0, stderr: "" }
+  })
+  fw_gate = Mutex(Int).new(0)
+  fw_cache = Mutex(Array(String)).new(["__uninit__"])
+  jsvc = JoinService.create(key32, fw, 9444, "127.0.0.1", true, fw_gate, "", 9445, fw_cache)
+
+  // JoinFirewall cache: first sync runs nft, second unchanged sync is skipped, ticket addition triggers nft again.
+  _ = jsvc.sync_active_firewall(cdb)
+  assert_true(nft_count[0] == 1, "fw_cache runs nft on first sync")
+  _ = jsvc.sync_active_firewall(cdb)
+  assert_true(nft_count[0] == 1, "fw_cache skips nft when allowed IP set is unchanged")
+  _ = cdb.create_tether_ticket("ws-cache", "203.0.113.5", 300, boss.id)
+  _ = jsvc.sync_active_firewall(cdb)
+  assert_true(nft_count[0] == 2, "fw_cache runs nft when allowed IP set changes")
+
+  api = ControlApi.new(tmp_db, key32, "tok", ag, jsvc)
+  r_c = api.handle(http.Request.build("POST", "/api/v1/containers", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"node_id\":\"${n1.id}\",\"name\":\"iso-web\",\"ram_mb\":512,\"disk_gb\":10}".bytes), true)
+  cid = if doc = json.Json.parse(r_c.body_text() ?? "") { doc.str("id") ?? "" } else { "" }
+  cip = if doc = json.Json.parse(r_c.body_text() ?? "") { doc.str("primary_ip") ?? "" } else { "" }
+  assert_true(r_c.status == 200 && cid.size > 0 && cip == "10.100.10.2", "container created with auto-IP 10.100.10.2")
+  saw_iso_create = false
+  for c in calls {
+    if c.contains("/v1/firewall/isolation") && c.contains("10.100.10.2") { saw_iso_create = true }
+  }
+  assert_true(saw_iso_create, "container create pushes per-project /v1/firewall/isolation policy to agent")
+
+  // Enable server monitor and drive live poll_server_monitors_once through reboot -> circuit_open
+  _ = cdb.upsert_server_monitor(cid, true, 80, "/health", 30, 2, 1, 60, 10)
+  fail_probe = (_ip: String, _p: Int, _path: String): Bool { false }
+  t0 = 1700000000000
+  assert_true(poll_server_monitors_once(cdb, ag, "tok", fail_probe, t0) == 1, "monitor poll tick 1 evaluated")
+  assert_true(poll_server_monitors_once(cdb, ag, "tok", fail_probe, t0 + 1000) == 1, "monitor poll tick 2 triggers auto-reboot")
+  saw_restart = false
+  for c in calls {
+    if c.contains("/v1/containers/iso-web/restart") { saw_restart = true }
+  }
+  assert_true(saw_restart, "poll_server_monitors_once issues agent /restart on failure threshold")
+  // During 10s grace window, monitor is skipped
+  assert_true(poll_server_monitors_once(cdb, ag, "tok", fail_probe, t0 + 5000) == 0, "poll_server_monitors_once respects post-reboot grace window")
+  // After grace window, 2 more failures open the circuit breaker (max_reboots=1)
+  _ = poll_server_monitors_once(cdb, ag, "tok", fail_probe, t0 + 20000)
+  _ = poll_server_monitors_once(cdb, ag, "tok", fail_probe, t0 + 21000)
+  mon_after = switch cdb.get_server_monitor(cid) { case m: ServerMonitorRow { m.state } else { "" } }
+  assert_true(mon_after == "CIRCUIT_OPEN", "poll_server_monitors_once transitions to CIRCUIT_OPEN after max_reboots")
+
+  // Verify auto-recovery monitor created an account notification for boss (owner_user_id, not account_id)
+  boss_notifs: Array(NotificationRow) = switch cdb.list_notifications(boss.id) {
+    case xs: Array(NotificationRow) { xs }
+    case ControlError { [] }
+  }
+  assert_true(boss_notifs.size >= 2, "poll_server_monitors_once persists reboot and circuit_open notifications for owner user_id")
+
+  // Regular admin cannot overwrite super_admin password, reset TOTP, or demote super_admin (403)
+  reg_admin = switch cdb.create_user("regadmin@airsailer.io", "RegAdmin123!", "admin") {
+    case u: UserRow { u }
+    case ControlError { return }
+  }
+  reg_tok = switch cdb.create_session(reg_admin.id, true) { case t: String { t } case ControlError { "" } }
+  assert_true(api.handle(http.Request.build("PATCH", "/api/v1/users/${boss.id}", [
+    http.Header { name: "Authorization", value: "Bearer ${reg_tok}" }
+  ], "{\"password\":\"Hijacked123!\",\"reset_totp\":true}".bytes), true).status == 403, "regular admin cannot reset super_admin password or TOTP")
+  assert_true(api.handle(http.Request.build("PATCH", "/api/v1/users/${boss.id}", [
+    http.Header { name: "Authorization", value: "Bearer ${reg_tok}" }
+  ], "{\"role\":\"user\"}".bytes), true).status == 403, "regular admin cannot demote super_admin")
+
+  // URL-encoded GET /api/v1/audit?q=admin%40airsailer.io decodes %40 and matches actor_email
+  r_aud_enc = api.handle(http.Request.build("GET", "/api/v1/audit?q=admin%40airsailer.io", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ]), true)
+  assert_true(r_aud_enc.status == 200 && (r_aud_enc.body_text() ?? "").contains("admin@airsailer.io"), "GET /api/v1/audit URL-decodes percent-encoded email queries")
+
+  // Deleting a project with an active DNS zone returns 409 Conflict
+  _ = cdb.set_setting("dns_enabled", "1")
+  r_pr_dns = api.handle(http.Request.build("POST", "/api/v1/projects", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"name\":\"proj-with-dns\"}".bytes), true)
+  pr_dns_id = if doc = json.Json.parse(r_pr_dns.body_text() ?? "") { doc.str("id") ?? "" } else { "" }
+  r_zn = api.handle(http.Request.build("POST", "/api/v1/dns/zones", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"project_id\":\"${pr_dns_id}\",\"domain\":\"guard-test.example\"}".bytes), true)
+  zn_id = if doc = json.Json.parse(r_zn.body_text() ?? "") { doc.str("id") ?? "" } else { "" }
+  assert_true(r_zn.status == 201 && zn_id.size > 0, "DNS zone created in project")
+  assert_true(api.handle(http.Request.build("DELETE", "/api/v1/projects/${pr_dns_id}", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ]), true).status == 409, "DELETE /api/v1/projects/:id rejects project with active DNS zone (409)")
+
+  // PUT /api/v1/dns/zones/:id/records/:rid bumps SOA serial and preserves 30s TTL
+  r_rec = api.handle(http.Request.build("POST", "/api/v1/dns/zones/${zn_id}/records", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"name\":\"www\",\"rtype\":\"A\",\"value\":\"203.0.113.10\",\"ttl\":60}".bytes), true)
+  rec_id = if doc = json.Json.parse(r_rec.body_text() ?? "") { doc.str("id") ?? "" } else { "" }
+  ser_before = switch cdb.get_dns_zone(zn_id) { case z: DnsZoneRow { z.serial } else { 0 } }
+  r_rec_upd = api.handle(http.Request.build("PUT", "/api/v1/dns/zones/${zn_id}/records/${rec_id}", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"name\":\"www\",\"rtype\":\"A\",\"value\":\"203.0.113.11\",\"ttl\":30}".bytes), true)
+  ser_after = switch cdb.get_dns_zone(zn_id) { case z: DnsZoneRow { z.serial } else { 0 } }
+  assert_true(r_rec_upd.status == 200 && ser_after > ser_before, "PUT DNS record bumps SOA serial")
+
+  // Dual-stack IPv6 + unified HTTPS proxy with container_ids + External DNS recommendations (A + AAAA)
+  _ = cdb.update_node_public_ipv6(n1.id, "2604:2dc0:200:3d0::1")
+  r_px_https = api.handle(http.Request.build("POST", "/api/v1/proxies", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"name\":\"unified-https\",\"kind\":\"https\",\"tls_mode\":\"self_signed\",\"visibility\":\"public\",\"domains_json\":\"[\\\"app.external-domain.io\\\"]\",\"container_ids\":[\"${cid}\"],\"target_port\":8080}".bytes), true)
+  px_id = if doc = json.Json.parse(r_px_https.body_text() ?? "") { doc.str("id") ?? "" } else { "" }
+  assert_true(r_px_https.status == 200 && px_id.size > 0, "POST /api/v1/proxies creates unified HTTPS proxy from container_ids + tls_mode")
+  r_dns_rec = api.handle(http.Request.build("GET", "/api/v1/proxies/${px_id}/dns-recommendations", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ]), true)
+  rec_txt = r_dns_rec.body_text() ?? ""
+  assert_true(r_dns_rec.status == 200 && rec_txt.contains("\"rtype\":\"A\"") && rec_txt.contains("203.0.113.10") && rec_txt.contains("\"rtype\":\"AAAA\"") && rec_txt.contains("2604:2dc0:200:3d0::1"), "GET /api/v1/proxies/:id/dns-recommendations returns both A and AAAA records")
+  // Clean up proxy before deleting container (active proxy blocks container deletion 409)
+  assert_true(api.handle(http.Request.build("DELETE", "/api/v1/proxies/${px_id}", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ]), true).status == 200, "DELETE unified HTTPS proxy succeeds")
+
+  // Operation jobs & steps API
+  jid = switch cdb.create_operation_job("", boss.id, "service.resize", "Resize MariaDB", ["Resize LXC", "Run auto_tune"]) {
+    case s: String { s }
+    case ControlError { "" }
+  }
+  _ = cdb.update_operation_step(jid, 0, "done", "resized to 4 GB RAM")
+  _ = cdb.update_operation_step(jid, 1, "running", "applying innodb_buffer_pool_size")
+  r_job = api.handle(http.Request.build("GET", "/api/v1/jobs/${jid}", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ]), true)
+  jtxt = r_job.body_text() ?? ""
+  assert_true(r_job.status == 200 && jtxt.contains("Resize MariaDB") && jtxt.contains("innodb_buffer_pool_size"), "GET /api/v1/jobs/:id returns live multi-step progress")
+
+  // Synced template version prefix mapping (Ubuntu 26.04 resolute -> 26.04)
+  _ = cdb.upsert_synced_template("ubuntu", "resolute", "amd64")
+  all_tpls: Array(ContainerTemplateRow) = switch cdb.list_container_templates(false) { case xs: Array(ContainerTemplateRow) { xs } else { [] } }
+  saw_2604 = false
+  for tp in all_tpls {
+    if tp.distro == "ubuntu" && tp.distro_release == "resolute" && tp.version_prefix == "26.04" { saw_2604 = true }
+  }
+  assert_true(saw_2604, "upsert_synced_template auto-populates 26.04 version_prefix for Ubuntu resolute")
+
+  // Hardware-aware auto_tune engine + quorum validation
+  maria_ssd = render_service_tuning_script("mariadb", 4, 8192, 100, "ssd")
+  maria_hdd = render_service_tuning_script("mariadb", 4, 8192, 100, "hdd")
+  assert_true(maria_ssd.contains("innodb_io_capacity = 2000") && maria_hdd.contains("innodb_io_capacity = 200"), "mariadb auto_tune adapts IO capacity for SSD vs HDD")
+  pg_ssd = render_service_tuning_script("postgresql", 2, 4096, 50, "ssd")
+  assert_true(pg_ssd.contains("shared_buffers = '1024MB'") && pg_ssd.contains("random_page_cost = 1.1"), "postgresql auto_tune calculates shared_buffers and SSD random_page_cost")
+  quorum_err = switch validate_service_scale_count("mongodb", 2) { case ControlError { true } else { false } }
+  assert_true(quorum_err, "validate_service_scale_count rejects even quorum count 2 for MongoDB")
+  quorum_ok = switch validate_service_scale_count("garage", 3) { case ControlError { false } else { true } }
+  assert_true(quorum_ok, "validate_service_scale_count allows 3-node Garage cluster")
+
+  // Declarative airsailer.toml manifest parser + POST /api/v1/manifest/plan
+  sample_toml = "[project]\nname = \"acme-rails\"\nregion = \"hil1\"\n\n[services.db]\nrecipe = \"postgresql\"\ninstances = 1\nram_mb = 4096\nauto_tune = true\n\n[apps.web]\nruntime = \"rails\"\nrepo_url = \"https://github.com/acme/web.git\"\nbranch = \"main\"\ninstances = 2\ndomains = [\"shop.example.com\"]\ntls = \"letsencrypt\"\n"
+  r_plan = api.handle(http.Request.build("POST", "/api/v1/manifest/plan", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], json.Json.object().set("toml", sample_toml).end().to_s().bytes), true)
+  ptxt = r_plan.body_text() ?? ""
+  assert_true(r_plan.status == 200 && ptxt.contains("\"name\":\"db\"") && ptxt.contains("\"action\":\"create\"") && ptxt.contains("\"runtime\":\"rails\""), "POST /api/v1/manifest/plan parses airsailer.toml and computes diff plan")
+
+  // Git onboarding & backup migration endpoints
+  r_git = api.handle(http.Request.build("POST", "/api/v1/apps/deploy-git", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"name\":\"rails-prod\",\"repo_url\":\"https://github.com/acme/web.git\",\"branch\":\"main\",\"runtime\":\"rails\",\"domain\":\"rails.external.io\",\"tls_mode\":\"self_signed\",\"instances\":1,\"app_port\":3000}".bytes), true)
+  gtxt = r_git.body_text() ?? ""
+  assert_true(r_git.status == 200 && gtxt.contains("webhook_secret") && gtxt.contains("job_id"), "POST /api/v1/apps/deploy-git provisions app, HTTPS ingress, and operation job")
+
+  r_mig = api.handle(http.Request.build("POST", "/api/v1/apps/migrate-backup", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"container_id\":\"${cid}\",\"files_url\":\"https://s3.example.com/wp-files.tar.gz\",\"db_dump_url\":\"https://s3.example.com/wp.sql.gz\"}".bytes), true)
+  assert_true(r_mig.status == 200 && (r_mig.body_text() ?? "").contains("job_id"), "POST /api/v1/apps/migrate-backup creates multi-step migration job")
+
+  // Regression tests for audit findings:
+  // 1) Overlapping prefix/suffix path /api/v1/proxies/dns-recommendations returns 404 (no slice trap)
+  assert_true(api.handle(http.Request.build("GET", "/api/v1/proxies/dns-recommendations", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ]), true).status == 404, "GET /api/v1/proxies/dns-recommendations returns 404 without slice crash")
+  // 2) handle_deploy_git_app rejects JSON-injected domain & out-of-range vcpus
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/apps/deploy-git", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"name\":\"bad-dom\",\"repo_url\":\"https://github.com/acme/web.git\",\"domain\":\"a.io\\\",\\\"b.io\"}".bytes), true).status == 400, "POST /api/v1/apps/deploy-git rejects domain injection (400)")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/apps/deploy-git", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"name\":\"bad-cpu\",\"repo_url\":\"https://github.com/acme/web.git\",\"vcpus\":0}".bytes), true).status == 400, "POST /api/v1/apps/deploy-git rejects vcpus=0 (400)")
+
+  // Phases B, B2, C, D, E regression tests:
+  // B) Full-Backup Service (Garage S3 settings, policy, run, retention pruning)
+  assert_true(api.handle(http.Request.build("PUT", "/api/v1/admin/backup-service", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"backup_enabled\":true,\"s3_endpoint\":\"https://s3.hil1.airsailer.io\",\"s3_bucket\":\"bkp\",\"s3_access_key\":\"ak\",\"s3_secret_key\":\"super-secret-s3\",\"price_gb_cents_mo\":5}".bytes), true).status == 200, "PUT /api/v1/admin/backup-service configures Garage S3 backend")
+  r_bkp_get = api.handle(http.Request.build("GET", "/api/v1/admin/backup-service", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ]), true)
+  assert_true(r_bkp_get.status == 200 && !(r_bkp_get.body_text() ?? "").contains("super-secret-s3"), "GET /api/v1/admin/backup-service masks S3 secret")
+  assert_true(api.handle(http.Request.build("PUT", "/api/v1/backups/policies", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"target_kind\":\"container\",\"target_id\":\"${cid}\",\"schedule\":\"daily\",\"retention_count\":1,\"enabled\":true}".bytes), true).status == 200, "PUT /api/v1/backups/policies saves retention policy")
+  _ = api.handle(http.Request.build("POST", "/api/v1/backups/run", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"target_kind\":\"container\",\"target_id\":\"${cid}\",\"retention_count\":1}".bytes), true)
+  r_bkp2 = api.handle(http.Request.build("POST", "/api/v1/backups/run", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"target_kind\":\"container\",\"target_id\":\"${cid}\",\"retention_count\":1}".bytes), true)
+  assert_true(r_bkp2.status == 200 && (r_bkp2.body_text() ?? "").contains("\"pruned\":1"), "POST /api/v1/backups/run executes full backup and prunes beyond retention_count")
+
+  // B2) Multi-node DNS cluster expansion (AXFR/IXFR TSIG replication config)
+  _ = api.handle(http.Request.build("POST", "/api/v1/admin/dns-service/nameservers", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"label\":\"alpha\",\"public_ip\":\"147.135.39.208\"}".bytes), true)
+  _ = api.handle(http.Request.build("POST", "/api/v1/admin/dns-service/nameservers", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"label\":\"beta\",\"public_ip\":\"147.135.39.204\"}".bytes), true)
+  r_dns_cl = api.handle(http.Request.build("GET", "/api/v1/admin/dns-service/cluster-config", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ]), true)
+  dcl_txt = r_dns_cl.body_text() ?? ""
+  assert_true(r_dns_cl.status == 200 && dcl_txt.contains("provide-xfr: 147.135.39.204") && dcl_txt.contains("request-xfr: AXFR 147.135.39.208"), "GET /api/v1/admin/dns-service/cluster-config renders TSIG primary/secondary AXFR config")
+
+  // C) Speed-tier bandwidth shaping
+  assert_true(api.handle(http.Request.build("PUT", "/api/v1/containers/${cid}/bandwidth", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"bandwidth_mbps\":250}".bytes), true).status == 200, "PUT /api/v1/containers/:id/bandwidth shapes container speed tier")
+
+  // D) Dedicated & Floating Public IP pool assign/unassign
+  r_ip_add = api.handle(http.Request.build("POST", "/api/v1/admin/ips", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"ip_address\":\"203.0.113.77\",\"kind\":\"floating\",\"price_cents_mo\":400}".bytes), true)
+  ip_id = if doc = json.Json.parse(r_ip_add.body_text() ?? "") { doc.str("id") ?? "" } else { "" }
+  assert_true(r_ip_add.status == 201 && ip_id.size > 0, "POST /api/v1/admin/ips creates floating public IP")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/ips/${ip_id}/assign", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"container_id\":\"${cid}\"}".bytes), true).status == 200, "POST /api/v1/ips/:id/assign binds 1:1 NAT to container")
+  assert_true(api.handle(http.Request.build("DELETE", "/api/v1/containers/${cid}", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ]), true).status == 409, "DELETE container blocked (409) while public IP is still assigned")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/containers/${cid}/restart", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ]), true).status == 200, "lifecycle restart still succeeds while public IP is assigned")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/ips/${ip_id}/unassign", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ]), true).status == 200, "POST /api/v1/ips/:id/unassign removes 1:1 NAT")
+  // Non-admin user cannot bypass speed-tier bandwidth limits
+  norm_u = switch cdb.create_user("bwuser@airsailer.io", "BwUser123!", "user") {
+    case u: UserRow { u }
+    case ControlError { return }
+  }
+  norm_tok = switch cdb.create_session(norm_u.id, true) { case t: String { t } case ControlError { "" } }
+  assert_true(api.handle(http.Request.build("PUT", "/api/v1/containers/${cid}/bandwidth", [
+    http.Header { name: "Authorization", value: "Bearer ${norm_tok}" }
+  ], "{\"bandwidth_mbps\":0}".bytes), true).status == 403, "non-admin cannot bypass bandwidth limit (403)")
+
+  // E) Custom LXC Templates versioning (v1 -> v2)
+  r_ct1 = api.handle(http.Request.build("POST", "/api/v1/admin/custom-templates", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"name\":\"lean-debian\",\"arch\":\"amd64\",\"artifact_url\":\"s3://airsailer-tpl/lean-debian-v1.tar.zst\",\"sha256\":\"abcd1234\"}".bytes), true)
+  r_ct2 = api.handle(http.Request.build("POST", "/api/v1/admin/custom-templates", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"name\":\"lean-debian\",\"arch\":\"amd64\",\"artifact_url\":\"s3://airsailer-tpl/lean-debian-v2.tar.zst\",\"sha256\":\"ef567890\"}".bytes), true)
+  assert_true(r_ct1.status == 201 && r_ct2.status == 201 && (r_ct2.body_text() ?? "").contains("\"version\":2"), "POST /api/v1/admin/custom-templates auto-increments template version v1 -> v2")
+
+  // Region visibility (staff_only) and per-node allowed_plan_modes enforcement
+  r_cls_m = api.handle(http.Request.build("POST", "/api/v1/clusters", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"code\":\"mng1\",\"display_name\":\"Managed Private\",\"city\":\"Hillsboro\",\"country\":\"US\",\"visibility\":\"staff_only\"}".bytes), true)
+  cls_m_id = if doc = json.Json.parse(r_cls_m.body_text() ?? "") { doc.str("id") ?? "" } else { "" }
+  assert_true(r_cls_m.status == 201 && cls_m_id.size > 0, "POST /api/v1/clusters creates staff_only region")
+  r_cls_user = api.handle(http.Request.build("GET", "/api/v1/clusters", [
+    http.Header { name: "Authorization", value: "Bearer ${norm_tok}" }
+  ]), true)
+  r_cls_adm = api.handle(http.Request.build("GET", "/api/v1/clusters", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ]), true)
+  assert_true(r_cls_user.status == 200 && !(r_cls_user.body_text() ?? "").contains("Managed Private"), "GET /api/v1/clusters hides staff_only regions from regular users")
+  assert_true(r_cls_adm.status == 200 && (r_cls_adm.body_text() ?? "").contains("Managed Private"), "GET /api/v1/clusters shows staff_only regions to admins")
+  r_norm_proj = api.handle(http.Request.build("POST", "/api/v1/projects", [
+    http.Header { name: "Authorization", value: "Bearer ${norm_tok}" }
+  ], "{\"name\":\"norm-vis-proj\"}".bytes), true)
+  norm_pid = if doc = json.Json.parse(r_norm_proj.body_text() ?? "") { doc.str("id") ?? "" } else { "" }
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/containers", [
+    http.Header { name: "Authorization", value: "Bearer ${norm_tok}" }
+  ], "{\"project_id\":\"${norm_pid}\",\"cluster_id\":\"${cls_m_id}\",\"name\":\"blocked-ct\",\"vcpus\":1,\"ram_mb\":512,\"disk_gb\":10}".bytes), true).status == 403, "regular user cannot create container in staff_only region (403)")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/services", [
+    http.Header { name: "Authorization", value: "Bearer ${norm_tok}" }
+  ], "{\"project_id\":\"${norm_pid}\",\"cluster_id\":\"${cls_m_id}\",\"recipe\":\"valkey\",\"name\":\"blocked-cache\",\"topology\":\"single\"}".bytes), true).status == 403, "regular user cannot create managed service in staff_only region (403)")
+
+  // Per-node plan eligibility: flexible-only rejects preconfigured plan; preconfigured-only rejects flexible plan
+  r_plan_def = api.handle(http.Request.build("POST", "/api/v1/plans", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"name\":\"cs.tiny-test\",\"storage_tier\":\"ssd\",\"vcpus\":1,\"cpu_mode\":\"shared\",\"cpu_share_pct\":25,\"ram_mb\":512,\"disk_gb\":10,\"price_cents_mo\":500}".bytes), true)
+  plan_def_id = if doc = json.Json.parse(r_plan_def.body_text() ?? "") { doc.str("id") ?? "" } else { "" }
+  assert_true(r_plan_def.status == 201 && plan_def_id.size > 0, "POST /api/v1/plans creates test preconfigured plan")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/nodes/${n1.id}/cordon", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"allowed_plan_modes\":\"flexible\"}".bytes), true).status == 200, "POST /api/v1/nodes/:id/cordon sets allowed_plan_modes=flexible")
+  r_plan_rej1 = api.handle(http.Request.build("POST", "/api/v1/containers", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"node_id\":\"${n1.id}\",\"plan_id\":\"${plan_def_id}\",\"name\":\"reject-preconf\",\"vcpus\":1,\"ram_mb\":512,\"disk_gb\":10}".bytes), true)
+  assert_true(r_plan_rej1.status == 400 && (r_plan_rej1.body_text() ?? "").contains("only accepts 'flexible' plans"), "flexible-only node rejects preconfigured plan (400)")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/nodes/${n1.id}/cordon", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"allowed_plan_modes\":\"preconfigured\"}".bytes), true).status == 200, "POST /api/v1/nodes/:id/cordon sets allowed_plan_modes=preconfigured")
+  r_plan_rej2 = api.handle(http.Request.build("POST", "/api/v1/containers", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"node_id\":\"${n1.id}\",\"name\":\"reject-flex\",\"vcpus\":1,\"ram_mb\":512,\"disk_gb\":10}".bytes), true)
+  assert_true(r_plan_rej2.status == 400 && (r_plan_rej2.body_text() ?? "").contains("only accepts 'preconfigured' plans"), "preconfigured-only node rejects flexible plan (400)")
+  // Git deploy and managed services create exclusive-CPU (flexible) containers, so they skip preconfigured-only nodes
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/apps/deploy-git", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"name\":\"skip-preconf\",\"repo_url\":\"https://github.com/acme/web.git\"}".bytes), true).status == 400, "POST /api/v1/apps/deploy-git skips preconfigured-only nodes")
+  r_svc_preconf = api.handle(http.Request.build("POST", "/api/v1/services", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"recipe\":\"valkey\",\"name\":\"skip-preconf-svc\",\"topology\":\"single\"}".bytes), true)
+  assert_true(r_svc_preconf.status == 201 && (r_svc_preconf.body_text() ?? "").contains("\"status\":\"PLANNED\""), "POST /api/v1/services does not live-provision exclusive-CPU service onto preconfigured-only node")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/apps/deploy-git", [
+    http.Header { name: "Authorization", value: "Bearer ${norm_tok}" }
+  ], "{\"project_id\":\"${norm_pid}\",\"cluster_id\":\"${cls_m_id}\",\"name\":\"blocked-git\",\"repo_url\":\"https://github.com/acme/web.git\"}".bytes), true).status == 403, "POST /api/v1/apps/deploy-git blocks regular user from staff_only region (403)")
+  // Moving n1 into staff_only cluster hides it from GET /api/v1/nodes for regular users, and cordoning blocks clone (409)
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/nodes/${n1.id}/cordon", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"cluster_id\":\"${cls_m_id}\",\"cordoned\":true,\"allowed_plan_modes\":\"all\"}".bytes), true).status == 200, "move n1 to staff_only region and cordon")
+  r_nd_norm = api.handle(http.Request.build("GET", "/api/v1/nodes", [
+    http.Header { name: "Authorization", value: "Bearer ${norm_tok}" }
+  ]), true)
+  assert_true(r_nd_norm.status == 200 && !(r_nd_norm.body_text() ?? "").contains(n1.id), "GET /api/v1/nodes hides nodes in staff_only region from regular users")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/containers/${cid}/clone", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"target_name\":\"clone-cordoned\"}".bytes), true).status == 409, "POST /api/v1/containers/:id/clone rejects cordoned node (409)")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/nodes/${n1.id}/cordon", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"cluster_id\":\"cls_hil1\",\"cordoned\":false,\"allowed_plan_modes\":\"all\"}".bytes), true).status == 200, "restore n1 to cls_hil1 uncordoned all-plans")
+
+  // Profile first/last name, custom staff roles, staff transfer list, live typing, and per-node managed IP toggle
+  r_prof = api.handle(http.Request.build("PUT", "/api/v1/me/profile", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"first_name\":\"Ada\",\"last_name\":\"Lovelace\"}".bytes), true)
+  assert_true(r_prof.status == 200 && (r_prof.body_text() ?? "").contains("\"display_name\":\"Ada Lovelace\""), "PUT /api/v1/me/profile sets optional first & last name")
+
+  r_srole = api.handle(http.Request.build("POST", "/api/v1/admin/staff-roles", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"name\":\"NOC Ops\",\"description\":\"Network and IP ops\",\"permissions\":\"nodes.read,nodes.manage,support.read\"}".bytes), true)
+  srole_id = if doc = json.Json.parse(r_srole.body_text() ?? "") { doc.str("id") ?? "" } else { "" }
+  assert_true(r_srole.status == 201 && srole_id.size > 0, "POST /api/v1/admin/staff-roles creates custom staff role")
+  assert_true(api.handle(http.Request.build("DELETE", "/api/v1/admin/staff-roles/role_support_agent", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ]), true).status == 409, "DELETE built-in staff role rejected (409)")
+  assert_true(api.handle(http.Request.build("PUT", "/api/v1/admin/users/${norm_u.id}/staff-role", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"staff_role_id\":\"${srole_id}\"}".bytes), true).status == 200, "PUT /api/v1/admin/users/:id/staff-role assigns custom staff role")
+  // POST /api/v1/users accepts optional first_name, last_name, and staff_role_id (and rejects unknown staff_role_id 400)
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/users", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"email\":\"badrole@airsailer.io\",\"password\":\"BadRole123!\",\"role\":\"user\",\"staff_role_id\":\"srole_missing\"}".bytes), true).status == 400, "POST /api/v1/users rejects nonexistent staff_role_id (400)")
+  r_new_st = api.handle(http.Request.build("POST", "/api/v1/users", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"email\":\"agent1@airsailer.io\",\"password\":\"AgentPass123!\",\"role\":\"user\",\"first_name\":\"Grace\",\"last_name\":\"Hopper\",\"staff_role_id\":\"role_support_agent\"}".bytes), true)
+  assert_true(r_new_st.status == 200 && (r_new_st.body_text() ?? "").contains("\"staff_role_id\":\"role_support_agent\""), "POST /api/v1/users creates user with assigned staff_role_id")
+  r_st_list = api.handle(http.Request.build("GET", "/api/v1/support/staff", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ]), true)
+  assert_true(r_st_list.status == 200 && (r_st_list.body_text() ?? "").contains("Ada Lovelace") && (r_st_list.body_text() ?? "").contains("NOC Ops"), "GET /api/v1/support/staff lists staff with display names and role names")
+
+  // Support ticket live typing + customer->staff notification
+  _ = cdb.set_setting("support_enabled", "1")
+  r_tk_n = api.handle(http.Request.build("POST", "/api/v1/support/tickets", [
+    http.Header { name: "Authorization", value: "Bearer ${norm_tok}" }
+  ], "{\"subject\":\"Live typing test\",\"message\":\"Hello support\"}".bytes), true)
+  tk_n_id = if doc = json.Json.parse(r_tk_n.body_text() ?? "") { doc.str("id") ?? "" } else { "" }
+  assert_true(r_tk_n.status == 201 && tk_n_id.size > 0, "customer opens support ticket")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/support/tickets/${tk_n_id}/typing", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ]), true).status == 200, "staff sends live typing indicator")
+  r_live = api.handle(http.Request.build("GET", "/api/v1/support/tickets/${tk_n_id}/live", [
+    http.Header { name: "Authorization", value: "Bearer ${norm_tok}" }
+  ]), true)
+  assert_true(r_live.status == 200 && (r_live.body_text() ?? "").contains("Ada Lovelace"), "GET /api/v1/support/tickets/:id/live shows active typer display name")
+  // Support ticket timeline event markers for take / transfer / close
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/support/tickets/${tk_n_id}/action", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"action\":\"take\"}".bytes), true).status == 200, "staff claims support ticket")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/support/tickets/${tk_n_id}/action", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"action\":\"transfer\",\"to_user_id\":\"${reg_admin.id}\"}".bytes), true).status == 200, "staff transfers support ticket")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/support/tickets/${tk_n_id}/action", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"action\":\"close\"}".bytes), true).status == 200, "staff closes support ticket")
+  r_msgs_ev_staff = api.handle(http.Request.build("GET", "/api/v1/support/tickets/${tk_n_id}/messages", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ]), true)
+  ev_st = r_msgs_ev_staff.body_text() ?? ""
+  assert_true(r_msgs_ev_staff.status == 200 && ev_st.contains("Ada Lovelace joined the conversation") && ev_st.contains("Ada Lovelace reassigned this ticket to") && ev_st.contains("Ada Lovelace closed this ticket"), "staff timeline shows internal phrasing for join, reassign, and close")
+  r_msgs_ev_cust = api.handle(http.Request.build("GET", "/api/v1/support/tickets/${tk_n_id}/messages", [
+    http.Header { name: "Authorization", value: "Bearer ${norm_tok}" }
+  ]), true)
+  ev_cu = r_msgs_ev_cust.body_text() ?? ""
+  assert_true(r_msgs_ev_cust.status == 200 && ev_cu.contains("Ada Lovelace joined the conversation") && ev_cu.contains("Ada Lovelace handed this over to") && ev_cu.contains("Ada Lovelace marked this ticket as resolved"), "customer timeline shows customer-friendly phrasing for join, handover, and resolve")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/support/tickets/${tk_n_id}/messages", [
+    http.Header { name: "Authorization", value: "Bearer ${norm_tok}" }
+  ], "{\"message\":\"Should fail on closed ticket\"}".bytes), true).status == 409, "POST message to closed ticket is rejected (409)")
+  // Staff searches customer (3-char minimum) and opens ticket on behalf of customer
+  r_sc_short = api.handle(http.Request.build("GET", "/api/v1/support/customers?q=bw", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ]), true)
+  assert_true(r_sc_short.status == 200 && (r_sc_short.body_text() ?? "") == "[]", "GET /api/v1/support/customers requires >= 3 characters")
+  r_sc_ok = api.handle(http.Request.build("GET", "/api/v1/support/customers?q=bwuser", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ]), true)
+  assert_true(r_sc_ok.status == 200 && (r_sc_ok.body_text() ?? "").contains("bwuser@airsailer.io"), "GET /api/v1/support/customers returns matching customer")
+  r_bhf = api.handle(http.Request.build("POST", "/api/v1/support/tickets", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"subject\":\"Phone follow-up\",\"message\":\"Summary of our call\",\"on_behalf_of_user_id\":\"${norm_u.id}\"}".bytes), true)
+  bhf_id = if doc = json.Json.parse(r_bhf.body_text() ?? "") { doc.str("id") ?? "" } else { "" }
+  assert_true(r_bhf.status == 201 && bhf_id.size > 0, "staff opens support ticket on behalf of customer")
+  r_bhf_msgs = api.handle(http.Request.build("GET", "/api/v1/support/tickets/${bhf_id}/messages", [
+    http.Header { name: "Authorization", value: "Bearer ${norm_tok}" }
+  ]), true)
+  assert_true(r_bhf_msgs.status == 200 && (r_bhf_msgs.body_text() ?? "").contains("\"sender_kind\":\"staff\"") && (r_bhf_msgs.body_text() ?? "").contains("opened this ticket for you"), "customer sees staff-authored ticket opened on their behalf")
+
+  // Per-node auto-detected unmanaged IP -> cannot assign -> toggle managed=true -> assign -> cannot unmanage while assigned
+  _ = cdb.upsert_detected_node_public_ip("cls_hil1", n1.id, "203.0.113.88")
+  r_ips_adm = api.handle(http.Request.build("GET", "/api/v1/admin/ips", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ]), true)
+  assert_true(r_ips_adm.status == 200 && (r_ips_adm.body_text() ?? "").contains("203.0.113.88") && (r_ips_adm.body_text() ?? "").contains("\"managed\":false"), "auto-detected secondary node IP starts unmanaged")
+  det_ip_id = ""
+  if arr_doc = json.Json.parse(r_ips_adm.body_text() ?? "") {
+    if arr = arr_doc.arr() {
+      for item in arr {
+        if (item.str("ip_address") ?? "") == "203.0.113.88" { det_ip_id = item.str("id") ?? "" }
+      }
+    }
+  }
+  assert_true(det_ip_id.size > 0, "located auto-detected IP entry id")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/ips/${det_ip_id}/assign", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"container_id\":\"${cid}\"}".bytes), true).status == 409, "unmanaged public IP cannot be assigned (409)")
+  // Staff with nodes.manage (via custom NOC Ops role) can toggle managed=true
+  assert_true(api.handle(http.Request.build("PATCH", "/api/v1/admin/ips/${det_ip_id}", [
+    http.Header { name: "Authorization", value: "Bearer ${norm_tok}" }
+  ], "{\"managed\":true}".bytes), true).status == 200, "staff with nodes.manage role can toggle IP managed=true")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/ips/${det_ip_id}/assign", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"container_id\":\"${cid}\"}".bytes), true).status == 200, "managed per-node IP assigns cleanly to server on same node")
+  assert_true(api.handle(http.Request.build("PATCH", "/api/v1/admin/ips/${det_ip_id}", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"managed\":false}".bytes), true).status == 409, "cannot toggle managed=false while IP is assigned to a cloud server (409)")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/ips/${det_ip_id}/unassign", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ]), true).status == 200, "unassign per-node IP succeeds")
+  assert_true(api.handle(http.Request.build("PATCH", "/api/v1/admin/ips/${det_ip_id}", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"managed\":false}".bytes), true).status == 200, "toggle managed=false succeeds after unassign")
+  // Security audit regressions: nonexistent node_id rejected (404), non-admin cannot unassign unassigned IP (403)
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/admin/ips", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"node_id\":\"nd_does_not_exist\",\"ip_address\":\"203.0.113.99\",\"kind\":\"dedicated\"}".bytes), true).status == 404, "POST /api/v1/admin/ips rejects nonexistent node_id (404)")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/ips/${det_ip_id}/unassign", [
+    http.Header { name: "Authorization", value: "Bearer ${norm_tok}" }
+  ]), true).status == 403, "non-admin cannot unassign an unassigned public IP (403)")
+  // Non-support staff role (role_infra_ops) is excluded from GET /api/v1/support/staff
+  assert_true(api.handle(http.Request.build("PUT", "/api/v1/admin/users/${norm_u.id}/staff-role", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"staff_role_id\":\"role_infra_ops\"}".bytes), true).status == 200, "assign role_infra_ops to norm_u")
+  r_st_filtered = api.handle(http.Request.build("GET", "/api/v1/support/staff", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ]), true)
+  assert_true(r_st_filtered.status == 200 && !(r_st_filtered.body_text() ?? "").contains(norm_u.id), "GET /api/v1/support/staff excludes staff roles without support.read")
+  // Clean up custom role assignment on norm_u
+  _ = api.handle(http.Request.build("PUT", "/api/v1/admin/users/${norm_u.id}/staff-role", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"staff_role_id\":\"\"}".bytes), true)
+
+  // Scoped staff customer context (POST /api/v1/auth/act-as) & fresh managed application (POST /api/v1/apps/create-managed)
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/auth/act-as", [
+    http.Header { name: "Authorization", value: "Bearer ${norm_tok}" }
+  ], "{\"user_id\":\"${reg_admin.id}\"}".bytes), true).status == 403, "regular user without customers.read cannot act-as another user (403)")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/auth/act-as", [
+    http.Header { name: "Authorization", value: "Bearer ${reg_tok}" }
+  ], "{\"user_id\":\"${boss.id}\"}".bytes), true).status == 403, "regular admin cannot act-as super_admin (403)")
+  r_act_enter = api.handle(http.Request.build("POST", "/api/v1/auth/act-as", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"user_id\":\"${norm_u.id}\"}".bytes), true)
+  assert_true(r_act_enter.status == 200 && (r_act_enter.body_text() ?? "").contains("bwuser@airsailer.io"), "admin enters scoped act-as customer context")
+  r_act_me = api.handle(http.Request.build("GET", "/api/v1/auth/me", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ]), true)
+  assert_true(r_act_me.status == 200 && (r_act_me.body_text() ?? "").contains("norm-vis-proj") && (r_act_me.body_text() ?? "").contains("\"acting_as_email\":\"bwuser@airsailer.io\""), "GET /api/v1/auth/me scopes projects to target customer while acting-as")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/auth/act-as", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"user_id\":\"\"}".bytes), true).status == 200, "admin exits act-as customer context")
+  // Read-only auditor staff can view customer projects but cannot mutate them (403)
+  aud_u = switch cdb.create_user("auditor1@airsailer.io", "AuditorPass123!", "user") {
+    case u: UserRow { u }
+    case ControlError { return }
+  }
+  _ = cdb.set_user_staff_role(aud_u.id, "role_auditor")
+  aud_tok = switch cdb.create_session(aud_u.id, true) { case t: String { t } case ControlError { "" } }
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/auth/act-as", [
+    http.Header { name: "Authorization", value: "Bearer ${aud_tok}" }
+  ], "{\"user_id\":\"${norm_u.id}\"}".bytes), true).status == 200, "read-only auditor enters act-as customer context")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/containers", [
+    http.Header { name: "Authorization", value: "Bearer ${aud_tok}" }
+  ], "{\"project_id\":\"${norm_pid}\",\"name\":\"aud-blocked\",\"vcpus\":1,\"ram_mb\":512,\"disk_gb\":10}".bytes), true).status == 403, "read-only auditor cannot mutate customer project while acting-as (403)")
+  // Revoking auditor's staff role immediately drops active acting_as scope on next request
+  _ = cdb.set_user_staff_role(aud_u.id, "")
+  r_aud_revoked = api.handle(http.Request.build("GET", "/api/v1/auth/me", [
+    http.Header { name: "Authorization", value: "Bearer ${aud_tok}" }
+  ]), true)
+  assert_true(r_aud_revoked.status == 200 && (r_aud_revoked.body_text() ?? "").contains("\"acting_as_user_id\":\"\"") && !(r_aud_revoked.body_text() ?? "").contains("norm-vis-proj"), "revoking staff role immediately drops active acting_as scope")
+
+  // Fresh managed application creation (WordPress + HTTPS ingress + staff_only guard)
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/apps/create-managed", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"name\":\"bad-preset\",\"preset\":\"unknown\"}".bytes), true).status == 400, "POST /api/v1/apps/create-managed rejects unknown preset (400)")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/apps/create-managed", [
+    http.Header { name: "Authorization", value: "Bearer ${norm_tok}" }
+  ], "{\"project_id\":\"${norm_pid}\",\"cluster_id\":\"${cls_m_id}\",\"name\":\"wp-blocked\",\"preset\":\"wordpress\"}".bytes), true).status == 403, "POST /api/v1/apps/create-managed blocks non-staff from staff_only region (403)")
+  r_mapp = api.handle(http.Request.build("POST", "/api/v1/apps/create-managed", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ], "{\"name\":\"fresh-wp\",\"preset\":\"wordpress\",\"instances\":1,\"domain\":\"wp.external.io\",\"tls_mode\":\"self_signed\"}".bytes), true)
+  mapp_txt = r_mapp.body_text() ?? ""
+  assert_true(r_mapp.status == 201 && mapp_txt.contains("\"preset\":\"wordpress\"") && mapp_txt.contains("job_id") && mapp_txt.contains("proxy_id"), "POST /api/v1/apps/create-managed provisions WordPress server and HTTPS ingress")
+
+  // Deleting the container pushes /v1/firewall/isolation with targeted flush_ips
+  r_d = api.handle(http.Request.build("DELETE", "/api/v1/containers/${cid}", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ]), true)
+  assert_true(r_d.status == 200, "container delete succeeds")
+  saw_iso_flush = false
+  for c in calls {
+    if c.contains("/v1/firewall/isolation") && c.contains("\"flush_ips\":[\"10.100.10.2\"]") { saw_iso_flush = true }
+  }
+  assert_true(saw_iso_flush, "container delete pushes /v1/firewall/isolation with targeted flush_ips")
+}
+
+fn main {
+  test_monitor_and_abuse_state_machines()
+  test_smtp_reset_support_notifications_and_monitor_api()
+  test_isolation_sync_monitor_loop_and_fw_cache()
+}

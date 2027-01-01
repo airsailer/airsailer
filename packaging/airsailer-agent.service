@@ -1,0 +1,18 @@
+[Unit]
+Description=Airsailer Compute Node Agent
+After=network-online.target lxcfs.service
+Wants=network-online.target lxcfs.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/airsailer-agent serve --config=/etc/airsailer/agent.json
+Restart=on-failure
+RestartSec=2s
+Delegate=yes
+LimitNOFILE=1048576
+LimitNPROC=infinity
+TasksMax=infinity
+OOMScoreAdjust=-500
+
+[Install]
+WantedBy=multi-user.target

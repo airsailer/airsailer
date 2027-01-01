@@ -2,13 +2,14 @@
 
 import std.http
 import std.process
-import std.sync { Mutex }
+import std.sync { Channel, Mutex }
 import std.time
 import std.tls
-import control.agent_client { AgentClient }
-import control.api { ControlApi }
+import control.agent_client { AgentClient, is_valid_agent_segment, is_valid_canonical_ip }
+import control.api { ControlApi, dispatch_tether_tls_request_with_db, handle_public_static_or_health, sync_lxc_template_catalog }
+import control.mtls_http { TetherWireReply, serve_tether_keepalive_conn }
 import control.crypto { ControlError, derive_master_key }
-import control.db { ControlDb, UserRow }
+import control.db { ClusterCaRow, ControlDb, TetherTicketIssued, UserRow }
 import control.join_firewall { JoinFirewall }
 import control.join_service {
   ControlCliFlags,
@@ -20,15 +21,25 @@ import control.join_service {
   resolve_effective_mtls_dir,
   validate_control_serve_flags
 }
+import control.ops_engine { poll_server_monitors_once }
 import control.telemetry { poll_all_nodes_once }
+
+struct ControlHttpJob {
+  method: String
+  target: String
+  headers: Array(http.Header)
+  body: Bytes
+  reply: http.HttpReply
+}
 
 fn print_usage {
   puts("airsailer-control — Airsailer multi-node control plane")
   puts("")
   puts("Usage:")
-  puts("  airsailer-control serve [--host=127.0.0.1] [--port=8080] [--db=/var/lib/airsailer/control.db] [--mtls-dir=/var/lib/airsailer/control/pki] [--join-host=HOST] [--join-port=9444] [--join-firewall] [--heartbeat-sec=30]")
+  puts("  airsailer-control serve [--host=127.0.0.1] [--port=8080] [--db=/var/lib/airsailer/control.db] [--mtls-dir=/var/lib/airsailer/control/pki] [--join-host=HOST] [--join-port=9444] [--join-firewall] [--tether-host=HOST] [--tether-port=9445] [--heartbeat-sec=30]")
   puts("  airsailer-control backup --db=/var/lib/airsailer/control.db --out=/var/backups/airsailer-control.db")
   puts("  airsailer-control reset-superadmin --email=ADMIN_EMAIL [--password=NEW_PASS | env AIRSAILER_SUPERADMIN_PASSWORD] [--db=/var/lib/airsailer/control.db]")
+  puts("  airsailer-control tether-ticket --ip=WORKSTATION_IP [--name=workstation] [--ttl=600] [--join-host=HOST] [--join-port=9444] [--join-firewall] [--db=/var/lib/airsailer/control.db]")
   puts("")
   puts("Environment:")
   puts("  AIRSAILER_MASTER_KEY    Secret passphrase used to derive the 32-byte AES-256-GCM key at rest")
@@ -62,6 +73,8 @@ fn main {
   join_host = fl.join_host
   join_port = fl.join_port
   join_firewall = fl.join_firewall
+  tether_host = fl.tether_host
+  tether_port = fl.tether_port
   heartbeat_sec = fl.heartbeat_sec
   out_path = fl.out_path
   email = fl.email
@@ -123,6 +136,82 @@ fn main {
     return
   }
 
+  if cmd == "tether-ticket" {
+    expected_ip = ""
+    dev_name = "recovery-workstation"
+    ttl = 600
+    for i in 2..args.size {
+      a = args[i]
+      if a.starts_with("--ip=") { expected_ip = a.slice(5, a.size).strip() }
+      if a.starts_with("--name=") { dev_name = a.slice(7, a.size).strip() }
+      if a.starts_with("--ttl=") { ttl = a.slice(6, a.size).strip().to_i() ?? 600 }
+    }
+    if !is_valid_canonical_ip(expected_ip) {
+      puts("error: valid --ip=WORKSTATION_IP is required")
+      exit(1)
+    }
+    if !is_valid_agent_segment(dev_name) {
+      puts("error: invalid --name='${dev_name}'")
+      exit(1)
+    }
+    if ttl < 60 || ttl > 900 {
+      puts("error: --ttl must be between 60 and 900 seconds")
+      exit(1)
+    }
+    cdb = switch ControlDb.open(db_path, false) {
+      case d: ControlDb { d }
+      case err: ControlError {
+        puts("error: ${err.message()}")
+        exit(1)
+        return
+      }
+    }
+    defer cdb.close()
+    ca_fp = switch cdb.get_cluster_ca() {
+      case c: ClusterCaRow { c.ca_fingerprint }
+      case nil {
+        puts("error: Cluster CA not initialized yet; start airsailer-control serve with --mtls-dir first")
+        exit(1)
+        return
+      }
+      case err: ControlError {
+        puts("error: ${err.message()}")
+        exit(1)
+        return
+      }
+    }
+    issued = switch cdb.create_tether_ticket(dev_name, expected_ip, ttl, "cli-root") {
+      case t: TetherTicketIssued { t }
+      case err: ControlError {
+        puts("error: ${err.message()}")
+        exit(1)
+        return
+      }
+    }
+    if join_firewall {
+      ips = switch cdb.active_join_allowed_ips() {
+        case xs: Array(String) { xs }
+        case ControlError { [expected_ip] }
+      }
+      fw = JoinFirewall.system()
+      switch fw.sync_allowed_ips(join_port, ips) {
+        case err: ControlError {
+          _ = cdb.revoke_tether_ticket(issued.ticket.id)
+          puts("error: failed to apply join firewall whitelist: ${err.message()}")
+          exit(1)
+          return
+        }
+        else { }
+      }
+    }
+    _ = cdb.record_audit("cli-root", "tether.ticket_cli", "${issued.ticket.id}:${dev_name}:${expected_ip}")
+    eff_host = if join_host.size > 0 { join_host } else { "<control-ip>" }
+    host_disp = if eff_host.contains(":") { "[${eff_host}]" } else { eff_host }
+    puts("Tether enrollment ticket created (id=${issued.ticket.id}, ip=${expected_ip}, ttl=${ttl}s):")
+    puts("airsailer-tether enroll --control=https://${host_disp}:${join_port} --token=${issued.raw_token} --ca-sha256=${ca_fp}")
+    return
+  }
+
   if cmd == "serve" {
     master_key = process.env("AIRSAILER_MASTER_KEY") ?? ""
     if master_key.size < 16 {
@@ -151,12 +240,12 @@ fn main {
     restrict_db_permissions(db_path)
 
     // Bootstrap Cluster CA and control-plane mTLS credentials if --mtls-dir or --join-host is set.
-    eff_mtls_dir = resolve_effective_mtls_dir(mtls_dir, join_host, db_path)
+    eff_mtls_dir = resolve_effective_mtls_dir(mtls_dir, join_host, db_path, tether_host)
     ca_file = ""
     ctrl_chain_file = ""
     ctrl_key_file = ""
     if eff_mtls_dir.size > 0 {
-      pki = switch bootstrap_control_pki(init_db, key32, eff_mtls_dir, join_host) {
+      pki = switch bootstrap_control_pki(init_db, key32, eff_mtls_dir, join_host, tether_host) {
         case p: ControlPkiPaths { p }
         case err: ControlError {
           puts("failed to bootstrap control PKI: ${err.message()}")
@@ -173,6 +262,7 @@ fn main {
 
     join_pub_host = if join_host.size > 0 { join_host } else { "127.0.0.1" }
     fw_gate = Mutex(Int).new(0)
+    fw_cache = Mutex(Array(String)).new(["__uninit__"])
 
     // Enforce fail-closed firewall on non-loopback join listeners & validate heartbeat interval.
     switch validate_control_serve_flags(join_host, join_firewall, heartbeat_sec) {
@@ -184,7 +274,7 @@ fn main {
       else { }
     }
     if join_host.size > 0 && join_firewall {
-      boot_join_svc = JoinService.create(key32, JoinFirewall.system(), join_port, join_pub_host, true, fw_gate)
+      boot_join_svc = JoinService.create(key32, JoinFirewall.system(), join_port, join_pub_host, true, fw_gate, "", 9445, fw_cache)
       switch boot_join_svc.sync_active_firewall(init_db) {
         case err: ControlError {
           puts("error: failed to initialize join firewall default-drop table: ${err.message()}")
@@ -195,6 +285,7 @@ fn main {
       }
     }
     init_db.close()
+    shared_typing = Mutex.new(Hash(String, String).new())
 
     // Launch dedicated ephemeral join TLS listener on port 9444 when --join-host is configured.
     if join_host.size > 0 && ctrl_chain_file.size > 0 && ctrl_key_file.size > 0 {
@@ -208,11 +299,14 @@ fn main {
       j_chain = ctrl_chain_file
       j_key = ctrl_key_file
       j_gate = fw_gate
+      j_cache = fw_cache
+      j_thost = tether_host
+      j_tport = tether_port
       _ = spawn {
         switch tls.listen(j_port, j_chain, j_key, j_host) {
           case j_listener: tls.Listener {
             defer j_listener.close()
-            j_svc = JoinService.create(j_key32, JoinFirewall.system(), j_port, j_pub, j_fw, j_gate)
+            j_svc = JoinService.create(j_key32, JoinFirewall.system(), j_port, j_pub, j_fw, j_gate, j_thost, j_tport, j_cache)
             while true {
               conn = switch j_listener.accept() {
                 case c: tls.Conn { c }
@@ -231,30 +325,86 @@ fn main {
       }
     }
 
+    // Launch dedicated native mTLS tether listener (port 9445) when --tether-host is configured.
+    // Strictly requires a Cluster CA-signed client certificate (never exposes HTTP login to the public internet).
+    if tether_host.size > 0 && ca_file.size > 0 && ctrl_chain_file.size > 0 && ctrl_key_file.size > 0 {
+      puts("airsailer-control mTLS tether endpoint starting on https://${tether_host}:${tether_port} (client cert required)")
+      t_db_path = db_path
+      t_key32 = key32
+      t_tok = agent_token
+      t_host = tether_host
+      t_port = tether_port
+      t_ca = ca_file
+      t_chain = ctrl_chain_file
+      t_key = ctrl_key_file
+      t_jport = join_port
+      t_jpub = join_pub_host
+      t_jfw = join_firewall
+      t_gate = fw_gate
+      t_cache = fw_cache
+      t_typing = shared_typing
+      _ = spawn {
+        switch tls.listen(t_port, t_chain, t_key, t_host, t_ca) {
+          case t_listener: tls.Listener {
+            defer t_listener.close()
+            t_client = AgentClient.mtls_client(t_ca, t_chain, t_key)
+            t_jsvc = JoinService.create(t_key32, JoinFirewall.system(), t_jport, t_jpub, t_jfw, t_gate, t_host, t_port, t_cache)
+            t_api = ControlApi.new(t_db_path, t_key32, t_tok, t_client, t_jsvc, t_typing)
+            switch ControlDb.open(t_db_path, false) {
+              case t_cdb: ControlDb {
+                defer t_cdb.close()
+                // Keep-Alive + HTTP/1.1 pipelining mTLS loop with persistent SQLite handle:
+                // airsailer-tether pipelines parallel browser requests over one persistent TLS 1.3
+                // socket (1 WAN RTT per batch, zero per-request SQLite open/close overhead).
+                while true {
+                  conn = switch t_listener.accept() {
+                    case c: tls.Conn { c }
+                    case tls.TlsError { continue }
+                  }
+                  serve_tether_keepalive_conn(conn, (req: tls.HttpsRequest): TetherWireReply {
+                    dispatch_tether_tls_request_with_db(t_api, t_cdb, req)
+                  }, 262144, 2000, 30000, 1000, 60000)
+                  conn.close()
+                }
+              }
+              case err: ControlError {
+                puts("failed to open persistent tether DB: ${err.message()}")
+              }
+            }
+          }
+          case err: tls.TlsError {
+            puts("failed to start mTLS tether listener on ${t_host}:${t_port}: ${err.message()}")
+          }
+        }
+      }
+    }
+
     // Periodic reaper expiring stale join tickets and re-syncing `table inet airsailer_join`
-    // so expired IPs never remain whitelisted on port 9444.
+    // so expired IPs never remain whitelisted on port 9444. Reuses a persistent SQLite handle
+    // and `fw_cache` so idle ticks never spawn `nft -f`.
     if join_host.size > 0 && join_firewall {
       r_db = db_path
       r_key32 = key32
       r_port = join_port
       r_pub = join_pub_host
       r_gate = fw_gate
+      r_cache = fw_cache
       _ = spawn {
-        r_svc = JoinService.create(r_key32, JoinFirewall.system(), r_port, r_pub, true, r_gate)
-        while true {
-          time.sleep_ms(15000)
-          switch ControlDb.open(r_db, false) {
-            case rdb: ControlDb {
+        r_svc = JoinService.create(r_key32, JoinFirewall.system(), r_port, r_pub, true, r_gate, "", 9445, r_cache)
+        switch ControlDb.open(r_db, false) {
+          case rdb: ControlDb {
+            defer rdb.close()
+            while true {
+              time.sleep_ms(15000)
               _ = r_svc.sync_active_firewall(rdb)
-              rdb.close()
             }
-            case ControlError { }
           }
+          case ControlError { }
         }
       }
     }
 
-    // Background node heartbeat & LVM thin-pool telemetry poller.
+    // Background node heartbeat, LVM thin-pool telemetry, and server auto-recovery monitor poller.
     if heartbeat_sec > 0 {
       hb_db = db_path
       hb_tok = agent_token
@@ -263,20 +413,35 @@ fn main {
       hb_key = ctrl_key_file
       hb_ms = heartbeat_sec * 1000
       _ = spawn {
-        while true {
-          time.sleep_ms(hb_ms)
-          switch ControlDb.open(hb_db, false) {
-            case hdb: ControlDb {
-              hb_client = if hb_ca.size > 0 && hb_crt.size > 0 && hb_key.size > 0 {
-                AgentClient.mtls_client(hb_ca, hb_crt, hb_key, 5000, 10000)
-              } else {
-                AgentClient.http_client(5000, 10000)
+        hb_client = if hb_ca.size > 0 && hb_crt.size > 0 && hb_key.size > 0 {
+          AgentClient.mtls_client(hb_ca, hb_crt, hb_key, 5000, 10000)
+        } else {
+          AgentClient.http_client(5000, 10000)
+        }
+        switch ControlDb.open(hb_db, false) {
+          case hdb: ControlDb {
+            defer hdb.close()
+            next_tpl_retry_ms = 0
+            while true {
+              now_sync = time.now().unix_ms()
+              if now_sync >= next_tpl_retry_ms {
+                last_sync = (switch hdb.get_setting("templates_last_sync_ms", "0") {
+                  case s: String { s.to_i() ?? 0 }
+                  case ControlError { 0 }
+                })
+                if last_sync <= 0 || (now_sync - last_sync) >= 86400000 {
+                  switch sync_lxc_template_catalog(hdb) {
+                    case ControlError { next_tpl_retry_ms = now_sync + 1800000 }
+                    else { next_tpl_retry_ms = 0 }
+                  }
+                }
               }
+              time.sleep_ms(hb_ms)
               _ = poll_all_nodes_once(hdb, hb_client, hb_tok)
-              hdb.close()
+              _ = poll_server_monitors_once(hdb, hb_client, hb_tok)
             }
-            case ControlError { }
           }
+          case ControlError { }
         }
       }
     }
@@ -293,17 +458,74 @@ fn main {
         return
       }
     }
-    // Per-request SQLite WAL connections with busy_timeout=5000 + BEGIN IMMEDIATE
-    // allow concurrent requests without blocking /health or UI behind slow agent fan-outs.
-    _ = srv.fallback((req: http.Request): http.Response {
-      client = if ca_file.size > 0 && ctrl_chain_file.size > 0 && ctrl_key_file.size > 0 {
-        AgentClient.mtls_client(ca_file, ctrl_chain_file, ctrl_key_file)
-      } else {
-        AgentClient.http_client()
+    _ = srv.reply_timeout(310000)
+    // Non-blocking HTTP event loop: embedded static UI assets and /api/v1/health answer
+    // inline with zero queueing, while database/agent API calls run on an 8-worker pool.
+    api_ch = Channel(ControlHttpJob).new(256)
+    for _w in 0..8 {
+      w_db = db_path
+      w_key32 = key32
+      w_tok = agent_token
+      w_ca = ca_file
+      w_crt = ctrl_chain_file
+      w_key = ctrl_key_file
+      w_jport = join_port
+      w_jpub = join_pub_host
+      w_jfw = join_firewall
+      w_gate = fw_gate
+      w_cache = fw_cache
+      w_thost = tether_host
+      w_tport = tether_port
+      w_typing = shared_typing
+      _ = spawn {
+        w_client = if w_ca.size > 0 && w_crt.size > 0 && w_key.size > 0 {
+          AgentClient.mtls_client(w_ca, w_crt, w_key)
+        } else {
+          AgentClient.http_client()
+        }
+        w_jsvc = JoinService.create(w_key32, JoinFirewall.system(), w_jport, w_jpub, w_jfw, w_gate, w_thost, w_tport, w_cache)
+        w_api = ControlApi.new(w_db, w_key32, w_tok, w_client, w_jsvc, w_typing)
+        switch ControlDb.open(w_db, false) {
+          case w_cdb: ControlDb {
+            defer w_cdb.close()
+            while job = api_ch.recv() {
+              built = http.Request.build(job.method, job.target, job.headers, job.body)
+              _ = job.reply.send(w_api.handle_with_db(w_cdb, built, false))
+            }
+          }
+          case err: ControlError {
+            puts("worker failed to open persistent SQLite handle: ${err.message()}")
+          }
+        }
       }
-      req_join_svc = JoinService.create(key32, JoinFirewall.system(), join_port, join_pub_host, join_firewall, fw_gate)
-      api = ControlApi.new(db_path, key32, agent_token, client, req_join_svc)
-      api.handle(req)
+    }
+    _ = srv.fallback((req: http.Request): http.Response {
+      if fast = handle_public_static_or_health(req) {
+        return fast
+      }
+      q = req.query() ?? ""
+      target = if q.size > 0 { "${req.path}?${q}" } else { req.path }
+      hdrs: Array(http.Header) = []
+      if auth = req.header("authorization") {
+        hdrs.push(http.Header { name: "Authorization", value: auth })
+      }
+      if ct = req.header("content-type") {
+        hdrs.push(http.Header { name: "Content-Type", value: ct })
+      }
+      if ae = req.header("accept-encoding") {
+        hdrs.push(http.Header { name: "Accept-Encoding", value: ae })
+      }
+      reply = req.reply()
+      if !api_ch.try_send(ControlHttpJob {
+        method: req.method,
+        target: target,
+        headers: hdrs,
+        body: req.body(),
+        reply: reply
+      }) {
+        return http.Response.json("{\"error\":\"server busy\"}", 503).header("Cache-Control", "no-store")
+      }
+      http.Response.later()
     })
     srv.serve()
     return

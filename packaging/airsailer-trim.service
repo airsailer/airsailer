@@ -1,0 +1,9 @@
+[Unit]
+Description=Airsailer LVM Thin-Pool Online fstrim
+After=airsailer-agent.service
+
+[Service]
+Type=oneshot
+IOSchedulingClass=idle
+Nice=19
+ExecStart=/usr/bin/airsailer-agent trim --config=/etc/airsailer/agent.json

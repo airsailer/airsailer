@@ -17,6 +17,9 @@ pub struct UserRow {
   pub email: String
   pub role: String
   pub totp_enabled: Bool
+  pub first_name: String = ""
+  pub last_name: String = ""
+  pub staff_role_id: String = ""
 }
 
 pub struct SessionRow {
@@ -26,6 +29,21 @@ pub struct SessionRow {
   pub totp_enabled: Bool
   pub totp_verified: Bool
   pub expires_at: Int
+  pub staff_permissions: String = ""
+  pub first_name: String = ""
+  pub last_name: String = ""
+  pub staff_role_id: String = ""
+  pub acting_as_user_id: String = ""
+  pub acting_as_email: String = ""
+}
+
+pub struct StaffRoleRow {
+  pub id: String
+  pub name: String
+  pub description: String
+  pub permissions_csv: String
+  pub is_builtin: Bool
+  pub updated_at: Int
 }
 
 pub struct NodeRow {
@@ -89,6 +107,7 @@ pub struct ProxyRow {
 pub struct AuditRow {
   pub id: Int
   pub actor_user_id: String
+  pub actor_email: String = ""
   pub action: String
   pub target: String
   pub created_at: Int
@@ -129,6 +148,8 @@ pub struct NodeTelemetryRow {
   pub total_cores: Int
   pub total_ram_mb: Int
   pub used_ram_mb: Int
+  pub total_storage_gb: Int
+  pub used_storage_gb: Int
   pub thinpool_data_percent: Float64
   pub thinpool_metadata_percent: Float64
   pub thinpool_alert: String
@@ -152,6 +173,208 @@ pub struct NodeCertRow {
   pub expires_at: Int
   pub revoked: Bool
   pub revoked_at: Int
+}
+
+pub struct TetherTicketRow {
+  pub id: String
+  pub device_name: String
+  pub expected_ip: String
+  pub status: String
+  pub created_by: String
+  pub created_at: Int
+  pub expires_at: Int
+}
+
+pub struct TetherTicketIssued {
+  pub ticket: TetherTicketRow
+  pub raw_token: String
+}
+
+pub struct TetherDeviceRow {
+  pub id: String
+  pub name: String
+  pub serial_hex: String
+  pub cert_pem: String
+  pub created_by: String
+  pub issued_at: Int
+  pub expires_at: Int
+  pub revoked: Bool
+  pub revoked_at: Int
+}
+
+pub struct OrganizationRow {
+  pub id: String
+  pub name: String
+  pub owner_user_id: String
+  pub created_at: Int
+}
+
+pub struct OrgMemberRow {
+  pub org_id: String
+  pub user_id: String
+  pub email: String
+  pub role: String
+}
+
+pub struct NodeTopologyRow {
+  pub id: String
+  pub name: String
+  pub private_ip: String
+  pub public_ip: String
+  pub container_subnet: String
+  pub lan_group: String
+  pub lan_ip: String
+  pub wg_public_key: String
+  pub wg_endpoint_port: Int
+}
+
+pub struct DnsZoneRow {
+  pub id: String
+  pub project_id: String
+  pub domain: String
+  pub provider: String
+  pub serial: Int
+  pub status: String
+  pub assigned_ns_json: String
+  pub created_at: Int
+}
+
+pub struct DnsNameserverRow {
+  pub id: String
+  pub node_id: String
+  pub label: String
+  pub fqdn: String
+  pub public_ip: String
+  pub enabled: Bool
+  pub created_at: Int
+}
+
+pub struct DnsRecordRow {
+  pub id: String
+  pub zone_id: String
+  pub name: String
+  pub rtype: String
+  pub value: String
+  pub ttl: Int
+  pub priority: Int
+  pub managed_by_service_id: String
+  pub created_at: Int
+}
+
+pub struct ServiceRow {
+  pub id: String
+  pub project_id: String
+  pub category: String
+  pub recipe: String
+  pub name: String
+  pub topology: String
+  pub config_json: String
+  pub status: String
+  pub created_at: Int
+}
+
+pub struct ContainerTemplateRow {
+  pub id: String
+  pub distro: String
+  pub distro_release: String
+  pub arch: String = "amd64"
+  pub version_prefix: String
+  pub enabled: Bool
+  pub created_at: Int
+}
+
+pub struct NodeCpuCapacity {
+  pub total_cores: Int
+  pub exclusive_cores: Int
+  pub shared_millicores: Int
+  pub shared_physical_cores: Int
+  pub available_exclusive_cores: Int
+  pub available_shared_millicores: Int
+}
+
+pub struct ClusterRow {
+  pub id: String
+  pub code: String
+  pub display_name: String
+  pub country: String
+  pub city: String
+  pub wg_cidr: String
+  pub container_cidr: String
+  pub enabled: Bool
+  pub created_at: Int
+  pub visibility: String = "public"
+}
+
+pub struct ServerPlanRow {
+  pub id: String
+  pub name: String
+  pub storage_tier: String
+  pub vcpus: Int
+  pub cpu_share_pct: Int
+  pub ram_mb: Int
+  pub disk_gb: Int
+  pub price_cents_mo: Int
+  pub enabled: Bool
+  pub created_at: Int
+}
+
+pub struct FlexiblePricing {
+  pub cpu_cents_mo: Int
+  pub ram_gb_cents_mo: Int
+  pub ssd_gb_cents_mo: Int
+  pub hdd_gb_cents_mo: Int
+}
+
+pub struct NotificationRow {
+  pub id: String
+  pub user_id: String
+  pub kind: String
+  pub title: String
+  pub body: String
+  pub read_at: Int
+  pub created_at: Int
+}
+
+pub struct SupportTicketRow {
+  pub id: String
+  pub user_id: String
+  pub user_email: String
+  pub user_name: String = ""
+  pub subject: String
+  pub status: String
+  pub holder_user_id: String
+  pub holder_name: String = ""
+  pub unread_for_viewer: Bool = false
+  pub created_at: Int
+  pub updated_at: Int
+}
+
+pub struct SupportMessageRow {
+  pub id: String
+  pub ticket_id: String
+  pub sender_user_id: String
+  pub sender_kind: String
+  pub sender_name: String = ""
+  pub body: String
+  pub created_at: Int
+}
+
+pub struct ServerMonitorRow {
+  pub container_id: String
+  pub enabled: Bool
+  pub check_port: Int
+  pub check_path: String
+  pub interval_sec: Int
+  pub fail_threshold: Int
+  pub max_reboots: Int
+  pub window_minutes: Int
+  pub cooldown_sec: Int
+  pub paused_reason: String
+  pub grace_until_ms: Int
+  pub consecutive_failures: Int
+  pub auto_reboots: Int
+  pub window_start_ms: Int
+  pub state: String
 }
 
 fn normalize_email(raw: String): String {
@@ -182,6 +405,30 @@ fn domains_overlap(a: String, b: String): Bool {
   false
 }
 
+fn parse_norm_ns_set(raw_json: String): Array(String) {
+  out: Array(String) = []
+  if doc = json.Json.parse(raw_json) {
+    if arr = doc.arr() {
+      for it in arr {
+        if s = it.str() {
+          t = s.strip().to_lower()
+          if t.ends_with(".") { t = t.slice(0, t.size - 1) }
+          if t.size > 0 && !out.has(t) { out.push(t) }
+        }
+      }
+    }
+  }
+  out
+}
+
+fn ns_set_is_subset(cand: Array(String), active: Array(String)): Bool {
+  if cand.size == 0 { return true }
+  for ns in cand {
+    if !active.has(ns) { return false }
+  }
+  true
+}
+
 fn hash_session_token(raw_token: String): String {
   digest.sha256_hex(raw_token.bytes)
 }
@@ -207,6 +454,27 @@ fn step_checked(st: sqlite.Stmt): Bool | ControlError {
   }
 }
 
+pub fn format_display_name(first_name: String, last_name: String, fallback: String): String {
+  f = first_name.strip()
+  l = last_name.strip()
+  if f.size > 0 && l.size > 0 { return "${f} ${l}" }
+  if f.size > 0 { return f }
+  if l.size > 0 { return l }
+  fallback
+}
+
+pub fn merge_perm_csvs(a: String, b: String): String {
+  out: Array(String) = []
+  for raw in [a, b] {
+    if raw.strip().size == 0 { continue }
+    for part in raw.split(",") {
+      p = part.strip()
+      if p.size > 0 && !out.has(p) { out.push(p) }
+    }
+  }
+  out.join(",")
+}
+
 pub class ControlDb {
   db: sqlite.Db
 
@@ -221,6 +489,10 @@ pub class ControlDb {
     } else {
       cdb.exec_sql("PRAGMA foreign_keys=ON;")?
       cdb.exec_sql("PRAGMA busy_timeout=5000;")?
+      cdb.exec_sql("PRAGMA synchronous=NORMAL;")?
+      cdb.exec_sql("PRAGMA temp_store=MEMORY;")?
+      cdb.exec_sql("PRAGMA cache_size=-16000;")?
+      cdb.exec_sql("PRAGMA mmap_size=268435456;")?
     }
     cdb
   }
@@ -239,6 +511,18 @@ pub class ControlDb {
     }
   }
 
+  // Commits the active transaction, issuing ROLLBACK on failure so persistent
+  // per-worker ControlDb handles never retain a dangling open transaction.
+  fn commit_or_rollback: Void | ControlError {
+    switch self.exec_sql("COMMIT;") {
+      case err: ControlError {
+        _ = self.exec_sql("ROLLBACK;")
+        err
+      }
+      else { }
+    }
+  }
+
   fn prep(sql: String): sqlite.Stmt | ControlError {
     switch self.db.prepare(sql) {
       case s: sqlite.Stmt { s }
@@ -250,6 +534,10 @@ pub class ControlDb {
     self.exec_sql("PRAGMA journal_mode=WAL;")?
     self.exec_sql("PRAGMA foreign_keys=ON;")?
     self.exec_sql("PRAGMA busy_timeout=5000;")?
+    self.exec_sql("PRAGMA synchronous=NORMAL;")?
+    self.exec_sql("PRAGMA temp_store=MEMORY;")?
+    self.exec_sql("PRAGMA cache_size=-16000;")?
+    self.exec_sql("PRAGMA mmap_size=268435456;")?
 
     self.exec_sql("CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('super_admin', 'admin', 'user')), totp_secret_enc TEXT NOT NULL DEFAULT '', totp_enabled INTEGER NOT NULL DEFAULT 0, totp_last_step INTEGER NOT NULL DEFAULT 0, totp_failed_attempts INTEGER NOT NULL DEFAULT 0, totp_locked_until INTEGER NOT NULL DEFAULT 0, login_failed_attempts INTEGER NOT NULL DEFAULT 0, login_locked_until INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);")?
     // Safe additive migrations for pre-existing databases.
@@ -257,8 +545,11 @@ pub class ControlDb {
     _ = self.exec_sql("ALTER TABLE users ADD COLUMN totp_locked_until INTEGER NOT NULL DEFAULT 0;")
     _ = self.exec_sql("ALTER TABLE users ADD COLUMN login_failed_attempts INTEGER NOT NULL DEFAULT 0;")
     _ = self.exec_sql("ALTER TABLE users ADD COLUMN login_locked_until INTEGER NOT NULL DEFAULT 0;")
-
+    _ = self.exec_sql("ALTER TABLE users ADD COLUMN first_name TEXT NOT NULL DEFAULT '';")
+    _ = self.exec_sql("ALTER TABLE users ADD COLUMN last_name TEXT NOT NULL DEFAULT '';")
+    _ = self.exec_sql("ALTER TABLE users ADD COLUMN staff_role_id TEXT NOT NULL DEFAULT '';")
     self.exec_sql("CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, totp_verified INTEGER NOT NULL DEFAULT 0, totp_attempts INTEGER NOT NULL DEFAULT 0, expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL);")?
+    _ = self.exec_sql("ALTER TABLE sessions ADD COLUMN acting_as_user_id TEXT NOT NULL DEFAULT '';")
     // Safe additive migration for pre-existing databases created before totp_attempts.
     _ = self.exec_sql("ALTER TABLE sessions ADD COLUMN totp_attempts INTEGER NOT NULL DEFAULT 0;")
     self.exec_sql("CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);")?
@@ -280,6 +571,8 @@ pub class ControlDb {
     _ = self.exec_sql("ALTER TABLE nodes ADD COLUMN thinpool_data_percent REAL NOT NULL DEFAULT 0;")
     _ = self.exec_sql("ALTER TABLE nodes ADD COLUMN thinpool_metadata_percent REAL NOT NULL DEFAULT 0;")
     _ = self.exec_sql("ALTER TABLE nodes ADD COLUMN thinpool_alert TEXT NOT NULL DEFAULT 'ok';")
+    _ = self.exec_sql("ALTER TABLE nodes ADD COLUMN lan_group TEXT NOT NULL DEFAULT '';")
+    _ = self.exec_sql("ALTER TABLE nodes ADD COLUMN lan_ip TEXT NOT NULL DEFAULT '';")
 
     self.exec_sql("CREATE TABLE IF NOT EXISTS containers (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, node_id TEXT NOT NULL REFERENCES nodes(id), name TEXT NOT NULL, template TEXT NOT NULL, distro_release TEXT NOT NULL DEFAULT '', vcpus INTEGER NOT NULL, millicores INTEGER NOT NULL, shared_cpu INTEGER NOT NULL DEFAULT 0, ram_mb INTEGER NOT NULL, disk_gb INTEGER NOT NULL, primary_ip TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT 'STOPPED', owner_service_id TEXT, created_at INTEGER NOT NULL, UNIQUE(node_id, name));")?
 
@@ -296,6 +589,205 @@ pub class ControlDb {
     self.exec_sql("CREATE TABLE IF NOT EXISTS join_tickets (id TEXT PRIMARY KEY, node_name TEXT NOT NULL, expected_ip TEXT NOT NULL, network_mode TEXT NOT NULL CHECK(network_mode IN ('lan', 'wireguard')), token_hash TEXT NOT NULL UNIQUE, allocated_wg_ip TEXT NOT NULL DEFAULT '', allocated_subnet TEXT NOT NULL DEFAULT '', status TEXT NOT NULL CHECK(status IN ('pending', 'consumed', 'revoked', 'expired')), created_by TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, consumed_at INTEGER NOT NULL DEFAULT 0);")?
 
     self.exec_sql("CREATE TABLE IF NOT EXISTS node_certs (node_id TEXT PRIMARY KEY, serial_hex TEXT NOT NULL, cert_pem TEXT NOT NULL, issued_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0, revoked_at INTEGER NOT NULL DEFAULT 0);")?
+
+    self.exec_sql("CREATE TABLE IF NOT EXISTS tether_tickets (id TEXT PRIMARY KEY, device_name TEXT NOT NULL, expected_ip TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, status TEXT NOT NULL CHECK(status IN ('pending', 'consumed', 'revoked', 'expired')), created_by TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, consumed_at INTEGER NOT NULL DEFAULT 0);")?
+
+    self.exec_sql("CREATE TABLE IF NOT EXISTS tether_devices (id TEXT PRIMARY KEY, name TEXT NOT NULL, serial_hex TEXT NOT NULL, cert_pem TEXT NOT NULL, secret_hash TEXT NOT NULL DEFAULT '', created_by TEXT NOT NULL, issued_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0, revoked_at INTEGER NOT NULL DEFAULT 0);")?
+    _ = self.exec_sql("ALTER TABLE proxies ADD COLUMN owner_service_id TEXT NOT NULL DEFAULT '';")
+    _ = self.exec_sql("ALTER TABLE nodes ADD COLUMN total_storage_gb INTEGER NOT NULL DEFAULT 0;")
+    _ = self.exec_sql("ALTER TABLE nodes ADD COLUMN used_storage_gb INTEGER NOT NULL DEFAULT 0;")
+
+    self.exec_sql("CREATE TABLE IF NOT EXISTS dns_zones (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, domain TEXT NOT NULL, provider TEXT NOT NULL DEFAULT 'nsd' CHECK(provider IN ('nsd', 'cloudflare')), serial INTEGER NOT NULL DEFAULT 1, status TEXT NOT NULL DEFAULT 'active', assigned_ns_json TEXT NOT NULL DEFAULT '[]', created_at INTEGER NOT NULL, UNIQUE(project_id, domain));")?
+    _ = self.exec_sql("ALTER TABLE dns_zones ADD COLUMN status TEXT NOT NULL DEFAULT 'active';")
+    _ = self.exec_sql("ALTER TABLE dns_zones ADD COLUMN assigned_ns_json TEXT NOT NULL DEFAULT '[]';")
+    self.migrate_dns_zones_unique_constraint()?
+    // Deduplicate any pre-existing active rows per domain before enforcing the partial unique index.
+    self.exec_sql("UPDATE dns_zones SET status = 'superseded' WHERE status = 'active' AND rowid NOT IN (SELECT MIN(rowid) FROM dns_zones WHERE status = 'active' GROUP BY domain);")?
+    self.exec_sql("CREATE UNIQUE INDEX IF NOT EXISTS idx_dns_zones_active_domain ON dns_zones(domain) WHERE status = 'active';")?
+
+    self.exec_sql("CREATE TABLE IF NOT EXISTS dns_nameservers (id TEXT PRIMARY KEY, node_id TEXT NOT NULL DEFAULT '', label TEXT NOT NULL, fqdn TEXT NOT NULL UNIQUE, public_ip TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL);")?
+
+    self.exec_sql("CREATE TABLE IF NOT EXISTS dns_records (id TEXT PRIMARY KEY, zone_id TEXT NOT NULL REFERENCES dns_zones(id) ON DELETE CASCADE, name TEXT NOT NULL, rtype TEXT NOT NULL CHECK(rtype IN ('A', 'AAAA', 'CNAME', 'TXT', 'MX', 'SRV', 'CAA')), value TEXT NOT NULL, ttl INTEGER NOT NULL DEFAULT 300, priority INTEGER NOT NULL DEFAULT 0, managed_by_service_id TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL);")?
+
+    self.exec_sql("CREATE TABLE IF NOT EXISTS services (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, category TEXT NOT NULL CHECK(category IN ('application', 'database', 'cache_events', 'object_storage')), recipe TEXT NOT NULL, name TEXT NOT NULL, topology TEXT NOT NULL DEFAULT 'single', config_json TEXT NOT NULL DEFAULT '{}', status TEXT NOT NULL DEFAULT 'PROVISIONING', created_at INTEGER NOT NULL, UNIQUE(project_id, name));")?
+
+    self.exec_sql("CREATE TABLE IF NOT EXISTS container_templates (id TEXT PRIMARY KEY, distro TEXT NOT NULL, release TEXT NOT NULL, version_prefix TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, UNIQUE(distro, release));")?
+    self.seed_default_templates()?
+
+    self.exec_sql("CREATE TABLE IF NOT EXISTS clusters (id TEXT PRIMARY KEY, code TEXT NOT NULL UNIQUE, display_name TEXT NOT NULL, country TEXT NOT NULL DEFAULT '', city TEXT NOT NULL DEFAULT '', wg_cidr TEXT NOT NULL DEFAULT '100.64.0.0/16', container_cidr TEXT NOT NULL DEFAULT '10.100.0.0/16', enabled INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL);")?
+    self.seed_default_cluster()?
+
+    _ = self.exec_sql("ALTER TABLE nodes ADD COLUMN cluster_id TEXT NOT NULL DEFAULT 'cls_hil1';")
+    _ = self.exec_sql("ALTER TABLE nodes ADD COLUMN cordoned INTEGER NOT NULL DEFAULT 0;")
+    _ = self.exec_sql("ALTER TABLE nodes ADD COLUMN storage_tiers TEXT NOT NULL DEFAULT 'ssd';")
+    _ = self.exec_sql("ALTER TABLE nodes ADD COLUMN hdd_total_gb INTEGER NOT NULL DEFAULT 0;")
+    _ = self.exec_sql("ALTER TABLE nodes ADD COLUMN hdd_used_gb INTEGER NOT NULL DEFAULT 0;")
+    _ = self.exec_sql("ALTER TABLE nodes ADD COLUMN arch TEXT NOT NULL DEFAULT 'amd64';")
+    _ = self.exec_sql("ALTER TABLE nodes ADD COLUMN public_ipv6 TEXT NOT NULL DEFAULT '';")
+    _ = self.exec_sql("ALTER TABLE nodes ADD COLUMN allowed_plan_modes TEXT NOT NULL DEFAULT 'all';")
+    _ = self.exec_sql("ALTER TABLE clusters ADD COLUMN visibility TEXT NOT NULL DEFAULT 'public';")
+    _ = self.exec_sql("ALTER TABLE container_templates ADD COLUMN arch TEXT NOT NULL DEFAULT 'amd64';")
+    _ = self.exec_sql("ALTER TABLE containers ADD COLUMN storage_tier TEXT NOT NULL DEFAULT 'ssd';")
+    _ = self.exec_sql("ALTER TABLE containers ADD COLUMN plan_id TEXT NOT NULL DEFAULT '';")
+
+    self.exec_sql("CREATE TABLE IF NOT EXISTS server_plans (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, storage_tier TEXT NOT NULL CHECK(storage_tier IN ('ssd', 'hdd')), vcpus INTEGER NOT NULL, cpu_share_pct INTEGER NOT NULL CHECK(cpu_share_pct IN (25, 50, 100)), ram_mb INTEGER NOT NULL, disk_gb INTEGER NOT NULL, price_cents_mo INTEGER NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL);")?
+    self.seed_default_plans()?
+
+    self.exec_sql("CREATE TABLE IF NOT EXISTS platform_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);")?
+
+    self.exec_sql("CREATE TABLE IF NOT EXISTS notifications (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, kind TEXT NOT NULL DEFAULT 'info', title TEXT NOT NULL, body TEXT NOT NULL, read_at INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);")?
+    self.exec_sql("CREATE TABLE IF NOT EXISTS password_reset_tokens (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires_at INTEGER NOT NULL, used_at INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);")?
+    self.exec_sql("CREATE TABLE IF NOT EXISTS staff_permissions (user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, permissions_csv TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL);")?
+    self.exec_sql("CREATE TABLE IF NOT EXISTS staff_roles (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, description TEXT NOT NULL DEFAULT '', permissions_csv TEXT NOT NULL DEFAULT '', is_builtin INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);")?
+    _ = self.exec_sql("INSERT OR IGNORE INTO staff_roles (id, name, description, permissions_csv, is_builtin, created_at, updated_at) VALUES ('role_support_agent', 'Support Agent', 'Handle customer tickets, replies, transfers, and read-only customer lookup.', 'customers.read,support.read,support.write', 1, 0, 0);")
+    _ = self.exec_sql("INSERT OR IGNORE INTO staff_roles (id, name, description, permissions_csv, is_builtin, created_at, updated_at) VALUES ('role_auditor', 'Read-Only Auditor', 'Read-only access to customer accounts, support tickets, nodes, plans, and audit logs.', 'customers.read,support.read,nodes.read,plans.read,audit.read', 1, 0, 0);")
+    _ = self.exec_sql("INSERT OR IGNORE INTO staff_roles (id, name, description, permissions_csv, is_builtin, created_at, updated_at) VALUES ('role_infra_ops', 'Infrastructure Operator', 'Manage compute nodes, public IP pools, templates, and DNS service.', 'customers.read,nodes.read,nodes.write,ips.read,ips.write,templates.read,templates.write,dns.read,dns.write', 1, 0, 0);")
+    // Upgrade untouched built-in roles from legacy action names to the uniform resource.action matrix.
+    _ = self.exec_sql("UPDATE staff_roles SET permissions_csv = 'customers.read,support.read,support.write' WHERE id = 'role_support_agent' AND is_builtin = 1 AND updated_at = 0;")
+    _ = self.exec_sql("UPDATE staff_roles SET permissions_csv = 'customers.read,support.read,nodes.read,plans.read,audit.read' WHERE id = 'role_auditor' AND is_builtin = 1 AND updated_at = 0;")
+    _ = self.exec_sql("UPDATE staff_roles SET permissions_csv = 'customers.read,nodes.read,nodes.write,ips.read,ips.write,templates.read,templates.write,dns.read,dns.write' WHERE id = 'role_infra_ops' AND is_builtin = 1 AND updated_at = 0;")
+    self.exec_sql("CREATE TABLE IF NOT EXISTS support_tickets (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, subject TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'unread' CHECK(status IN ('unread', 'open', 'closed')), holder_user_id TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);")?
+    _ = self.exec_sql("ALTER TABLE support_tickets ADD COLUMN customer_last_read_at INTEGER NOT NULL DEFAULT 0;")
+    _ = self.exec_sql("ALTER TABLE support_tickets ADD COLUMN staff_last_read_at INTEGER NOT NULL DEFAULT 0;")
+    _ = self.exec_sql("ALTER TABLE support_tickets ADD COLUMN last_sender_kind TEXT NOT NULL DEFAULT 'customer';")
+    self.exec_sql("CREATE TABLE IF NOT EXISTS support_messages (id TEXT PRIMARY KEY, ticket_id TEXT NOT NULL REFERENCES support_tickets(id) ON DELETE CASCADE, sender_user_id TEXT NOT NULL, sender_kind TEXT NOT NULL CHECK(sender_kind IN ('customer', 'staff', 'system')), body TEXT NOT NULL, created_at INTEGER NOT NULL);")?
+    _ = self.exec_sql("ALTER TABLE support_messages ADD COLUMN internal_body TEXT NOT NULL DEFAULT '';")
+    self.exec_sql("CREATE TABLE IF NOT EXISTS server_monitors (container_id TEXT PRIMARY KEY REFERENCES containers(id) ON DELETE CASCADE, enabled INTEGER NOT NULL DEFAULT 0, check_port INTEGER NOT NULL DEFAULT 80, check_path TEXT NOT NULL DEFAULT '/', interval_sec INTEGER NOT NULL DEFAULT 30, fail_threshold INTEGER NOT NULL DEFAULT 3, max_reboots INTEGER NOT NULL DEFAULT 3, window_minutes INTEGER NOT NULL DEFAULT 60, cooldown_sec INTEGER NOT NULL DEFAULT 60, paused_reason TEXT NOT NULL DEFAULT '', grace_until_ms INTEGER NOT NULL DEFAULT 0, consecutive_failures INTEGER NOT NULL DEFAULT 0, auto_reboots INTEGER NOT NULL DEFAULT 0, window_start_ms INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT 'ACTIVE', updated_at INTEGER NOT NULL);")?
+    self.exec_sql("CREATE TABLE IF NOT EXISTS operation_jobs (id TEXT PRIMARY KEY, project_id TEXT NOT NULL DEFAULT '', user_id TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL, title TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'running' CHECK(status IN ('running', 'done', 'failed')), error_msg TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);")?
+    self.exec_sql("CREATE TABLE IF NOT EXISTS operation_steps (id TEXT PRIMARY KEY, job_id TEXT NOT NULL REFERENCES operation_jobs(id) ON DELETE CASCADE, seq INTEGER NOT NULL, label TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'running', 'done', 'failed')), detail TEXT NOT NULL DEFAULT '', started_at INTEGER NOT NULL DEFAULT 0, finished_at INTEGER NOT NULL DEFAULT 0);")?
+    self.exec_sql("CREATE INDEX IF NOT EXISTS idx_operation_steps_job ON operation_steps(job_id, seq);")?
+    self.exec_sql("CREATE TABLE IF NOT EXISTS backup_policies (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, target_kind TEXT NOT NULL CHECK(target_kind IN ('container', 'service')), target_id TEXT NOT NULL, schedule TEXT NOT NULL DEFAULT 'manual' CHECK(schedule IN ('manual', 'daily', 'weekly')), retention_count INTEGER NOT NULL DEFAULT 7, enabled INTEGER NOT NULL DEFAULT 1, last_run_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, UNIQUE(target_kind, target_id));")?
+    self.exec_sql("CREATE TABLE IF NOT EXISTS backup_runs (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, target_kind TEXT NOT NULL, target_id TEXT NOT NULL, target_name TEXT NOT NULL, object_key TEXT NOT NULL, size_bytes INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL CHECK(status IN ('running', 'done', 'failed')), error_msg TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL);")?
+    self.exec_sql("CREATE INDEX IF NOT EXISTS idx_backup_runs_target ON backup_runs(target_kind, target_id, created_at DESC);")?
+    self.exec_sql("CREATE TABLE IF NOT EXISTS ip_pools (id TEXT PRIMARY KEY, cluster_id TEXT NOT NULL DEFAULT 'cls_hil1', ip_address TEXT NOT NULL UNIQUE, kind TEXT NOT NULL CHECK(kind IN ('dedicated', 'floating')), price_cents_mo INTEGER NOT NULL DEFAULT 0, assigned_container_id TEXT NOT NULL DEFAULT '', assigned_project_id TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL);")?
+    _ = self.exec_sql("ALTER TABLE ip_pools ADD COLUMN node_id TEXT NOT NULL DEFAULT '';")
+    _ = self.exec_sql("ALTER TABLE ip_pools ADD COLUMN managed INTEGER NOT NULL DEFAULT 1;")
+    self.exec_sql("CREATE TABLE IF NOT EXISTS custom_templates (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, source_container_id TEXT NOT NULL DEFAULT '', arch TEXT NOT NULL DEFAULT 'amd64', version INTEGER NOT NULL DEFAULT 1, artifact_url TEXT NOT NULL DEFAULT '', sha256 TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);")?
+    _ = self.exec_sql("ALTER TABLE server_plans ADD COLUMN bandwidth_mbps INTEGER NOT NULL DEFAULT 0;")
+    _ = self.exec_sql("ALTER TABLE containers ADD COLUMN bandwidth_mbps INTEGER NOT NULL DEFAULT 0;")
+
+    // Hot-path covering indexes to prevent full table scans on auth, tether, telemetry, and listings.
+    self.exec_sql("CREATE INDEX IF NOT EXISTS idx_tether_devices_secret ON tether_devices(secret_hash, revoked, expires_at);")?
+    self.exec_sql("CREATE INDEX IF NOT EXISTS idx_tether_devices_active ON tether_devices(revoked, expires_at);")?
+    self.exec_sql("CREATE INDEX IF NOT EXISTS idx_notifications_user_created ON notifications(user_id, created_at DESC);")?
+    self.exec_sql("CREATE INDEX IF NOT EXISTS idx_accounts_owner ON accounts(owner_user_id, kind);")?
+    self.exec_sql("CREATE INDEX IF NOT EXISTS idx_account_members_user ON account_members(user_id, account_id);")?
+    self.exec_sql("CREATE INDEX IF NOT EXISTS idx_projects_account ON projects(account_id);")?
+    self.exec_sql("CREATE INDEX IF NOT EXISTS idx_project_members_user ON project_members(user_id, project_id);")?
+    self.exec_sql("CREATE INDEX IF NOT EXISTS idx_containers_project ON containers(project_id);")?
+    self.exec_sql("CREATE INDEX IF NOT EXISTS idx_containers_node_state ON containers(node_id, state, shared_cpu);")?
+    self.exec_sql("CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);")?
+    self.exec_sql("CREATE INDEX IF NOT EXISTS idx_services_project ON services(project_id);")?
+    self.exec_sql("CREATE INDEX IF NOT EXISTS idx_support_messages_ticket ON support_messages(ticket_id, created_at);")?
+    self.exec_sql("CREATE INDEX IF NOT EXISTS idx_support_tickets_user ON support_tickets(user_id, updated_at DESC);")?
+    self.exec_sql("CREATE INDEX IF NOT EXISTS idx_support_tickets_queue ON support_tickets(status, holder_user_id, updated_at DESC);")?
+    self.exec_sql("CREATE INDEX IF NOT EXISTS idx_dns_records_zone ON dns_records(zone_id, name, rtype);")?
+    self.exec_sql("CREATE INDEX IF NOT EXISTS idx_proxies_project ON proxies(project_id);")?
+    self.exec_sql("CREATE INDEX IF NOT EXISTS idx_certificates_project ON certificates(project_id);")?
+    self.exec_sql("CREATE INDEX IF NOT EXISTS idx_ip_pools_ctr ON ip_pools(assigned_container_id);")?
+    self.exec_sql("CREATE INDEX IF NOT EXISTS idx_ip_pools_managed_proj ON ip_pools(managed, assigned_project_id);")?
+    self.exec_sql("CREATE INDEX IF NOT EXISTS idx_operation_jobs_user ON operation_jobs(user_id, created_at DESC);")?
+    self.exec_sql("CREATE INDEX IF NOT EXISTS idx_audit_log_action ON audit_log(action, id DESC);")?
+    self.exec_sql("CREATE INDEX IF NOT EXISTS idx_backup_policies_project ON backup_policies(project_id);")?
+  }
+
+  // Rebuilds legacy dns_zones tables that still carry a column-level UNIQUE(domain)
+  // constraint into the multi-tenant UNIQUE(project_id, domain) schema while preserving
+  // all existing zones and dns_records foreign-key references.
+  fn migrate_dns_zones_unique_constraint: Void | ControlError {
+    st = self.prep("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'dns_zones'")?
+    has_row = step_checked(st)?
+    ddl = if has_row { st.col_text(0) } else { "" }
+    _ = st.close()
+    if !has_row || !ddl.contains("domain TEXT NOT NULL UNIQUE") { return }
+
+    self.exec_sql("PRAGMA foreign_keys = OFF;")?
+    self.exec_sql("BEGIN IMMEDIATE;")?
+    ok = false
+    defer {
+      if !ok { _ = self.exec_sql("ROLLBACK;") }
+      _ = self.exec_sql("PRAGMA foreign_keys = ON;")
+    }
+    self.exec_sql("CREATE TABLE dns_zones_v2 (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, domain TEXT NOT NULL, provider TEXT NOT NULL DEFAULT 'nsd' CHECK(provider IN ('nsd', 'cloudflare')), serial INTEGER NOT NULL DEFAULT 1, status TEXT NOT NULL DEFAULT 'active', assigned_ns_json TEXT NOT NULL DEFAULT '[]', created_at INTEGER NOT NULL, UNIQUE(project_id, domain));")?
+    self.exec_sql("INSERT INTO dns_zones_v2 (id, project_id, domain, provider, serial, status, assigned_ns_json, created_at) SELECT id, project_id, domain, provider, serial, status, assigned_ns_json, created_at FROM dns_zones;")?
+    self.exec_sql("DROP TABLE dns_zones;")?
+    self.exec_sql("ALTER TABLE dns_zones_v2 RENAME TO dns_zones;")?
+    self.commit_or_rollback()?
+    ok = true
+  }
+
+  fn seed_default_cluster: Void | ControlError {
+    st_cnt = self.prep("SELECT COUNT(*) FROM clusters")?
+    defer { _ = st_cnt.close() }
+    if step_checked(st_cnt)? && st_cnt.col_int(0) > 0 { return }
+    st = self.prep("INSERT OR IGNORE INTO clusters (id, code, display_name, country, city, wg_cidr, container_cidr, enabled, created_at) VALUES ('cls_hil1', 'hil1', 'US West — Hillsboro 1', 'US', 'Hillsboro', '100.64.0.0/16', '10.100.0.0/16', 1, ?1)")?
+    defer { _ = st.close() }
+    bind_i(st, 1, time.now().unix_ms())?
+    _ = step_checked(st)?
+  }
+
+  fn seed_default_plans: Void | ControlError {
+    st_cnt = self.prep("SELECT COUNT(*) FROM server_plans")?
+    defer { _ = st_cnt.close() }
+    if step_checked(st_cnt)? && st_cnt.col_int(0) > 0 { return }
+    ts = time.now().unix_ms()
+    // Pre-configured NVMe/SSD plans matching airsailer.io pricing + HDD-tier equivalents.
+    // Internal cpu_share_pct is hidden from regular users and visible only to platform admins.
+    plans = [
+      ["pln_cs_small", "cs.small", "ssd", "1", "25", "2048", "50", "1000"],
+      ["pln_cs_medium", "cs.medium", "ssd", "2", "25", "4096", "80", "2000"],
+      ["pln_cs_large", "cs.large", "ssd", "4", "50", "8192", "160", "4000"],
+      ["pln_cs_xlarge", "cs.xlarge", "ssd", "6", "50", "16384", "320", "8000"],
+      ["pln_cs_2xlarge", "cs.2xlarge", "ssd", "8", "100", "32768", "640", "16000"],
+      ["pln_cs_3xlarge", "cs.3xlarge", "ssd", "12", "100", "49152", "960", "24000"],
+      ["pln_cs_4xlarge", "cs.4xlarge", "ssd", "16", "100", "65536", "1280", "32000"],
+      ["pln_cs_small_hdd", "cs.small.hdd", "hdd", "1", "25", "2048", "100", "800"],
+      ["pln_cs_medium_hdd", "cs.medium.hdd", "hdd", "2", "25", "4096", "200", "1600"],
+      ["pln_cs_large_hdd", "cs.large.hdd", "hdd", "4", "50", "8192", "400", "3200"]
+    ]
+    for p in plans {
+      st = self.prep("INSERT OR IGNORE INTO server_plans (id, name, storage_tier, vcpus, cpu_share_pct, ram_mb, disk_gb, price_cents_mo, enabled, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, ?9)")?
+      defer { _ = st.close() }
+      bind_t(st, 1, p[0])?
+      bind_t(st, 2, p[1])?
+      bind_t(st, 3, p[2])?
+      bind_i(st, 4, p[3].to_i() ?? 1)?
+      bind_i(st, 5, p[4].to_i() ?? 25)?
+      bind_i(st, 6, p[5].to_i() ?? 2048)?
+      bind_i(st, 7, p[6].to_i() ?? 50)?
+      bind_i(st, 8, p[7].to_i() ?? 1000)?
+      bind_i(st, 9, ts)?
+      _ = step_checked(st)?
+    }
+  }
+
+  fn seed_default_templates: Void | ControlError {
+    st_cnt = self.prep("SELECT COUNT(*) FROM container_templates")?
+    defer { _ = st_cnt.close() }
+    if step_checked(st_cnt)? && st_cnt.col_int(0) > 0 {
+      return
+    }
+    ts = time.now().unix_ms()
+    defaults = [
+      ["tpl_deb_13", "debian", "trixie", "13"],
+      ["tpl_deb_12", "debian", "bookworm", "12"],
+      ["tpl_ubu_2404", "ubuntu", "noble", "24.04"],
+      ["tpl_ubu_2204", "ubuntu", "jammy", "22.04"],
+      ["tpl_alp_321", "alpine", "3.21", ""],
+      ["tpl_alp_320", "alpine", "3.20", ""],
+      ["tpl_rky_9", "rockylinux", "9", ""],
+      ["tpl_alm_9", "almalinux", "9", ""]
+    ]
+    for d in defaults {
+      st = self.prep("INSERT OR IGNORE INTO container_templates (id, distro, release, version_prefix, enabled, created_at) VALUES (?1, ?2, ?3, ?4, 1, ?5)")?
+      defer { _ = st.close() }
+      bind_t(st, 1, d[0])?
+      bind_t(st, 2, d[1])?
+      bind_t(st, 3, d[2])?
+      bind_t(st, 4, d[3])?
+      bind_i(st, 5, ts)?
+      _ = step_checked(st)?
+    }
   }
 
   // --- Users, Auth, Sessions & TOTP ---
@@ -347,7 +839,7 @@ pub class ControlDb {
     res = self.insert_user_tx(norm_email, pw_hash, role)
     switch res {
       case u: UserRow {
-        self.exec_sql("COMMIT;")?
+        self.commit_or_rollback()?
         u
       }
       case err: ControlError {
@@ -399,7 +891,7 @@ pub class ControlDb {
         err
       }
       else {
-        self.exec_sql("COMMIT;")?
+        self.commit_or_rollback()?
       }
     }
   }
@@ -442,7 +934,7 @@ pub class ControlDb {
         err
       }
       else {
-        self.exec_sql("COMMIT;")?
+        self.commit_or_rollback()?
       }
     }
   }
@@ -506,7 +998,7 @@ pub class ControlDb {
     res = self.consume_totp_and_rotate_session_tx(old_raw_token, user_id, step, ttl_ms)
     switch res {
       case tok: String {
-        self.exec_sql("COMMIT;")?
+        self.commit_or_rollback()?
         tok
       }
       case err: ControlError {
@@ -524,7 +1016,7 @@ pub class ControlDb {
   ): String | ControlError {
     thash = hash_session_token(old_raw_token)
     now = time.now().unix_ms()
-    st_s = self.prep("SELECT 1 FROM sessions WHERE token_hash = ?1 AND user_id = ?2 AND expires_at >= ?3 LIMIT 1")?
+    st_s = self.prep("SELECT expires_at FROM sessions WHERE token_hash = ?1 AND user_id = ?2 AND expires_at >= ?3 LIMIT 1")?
     defer { _ = st_s.close() }
     bind_t(st_s, 1, thash)?
     bind_t(st_s, 2, user_id)?
@@ -532,6 +1024,9 @@ pub class ControlDb {
     if !step_checked(st_s)? {
       return ControlError.new_err("unauthorized: session expired or revoked")
     }
+    old_exp = st_s.col_int(0)
+    rem_ttl = old_exp - now
+    eff_ttl = if rem_ttl > 0 { rem_ttl } else { ttl_ms }
 
     st_u = self.prep("SELECT totp_last_step, totp_enabled, totp_locked_until FROM users WHERE id = ?1")?
     defer { _ = st_u.close() }
@@ -563,7 +1058,7 @@ pub class ControlDb {
     } else {
       self.delete_session(old_raw_token)?
     }
-    self.create_session(user_id, true, ttl_ms)
+    self.create_session(user_id, true, eff_ttl)
   }
 
   // Atomically checks that `step` is strictly newer than `totp_last_step` (preventing
@@ -577,7 +1072,7 @@ pub class ControlDb {
         err
       }
       else {
-        self.exec_sql("COMMIT;")?
+        self.commit_or_rollback()?
       }
     }
   }
@@ -646,7 +1141,7 @@ pub class ControlDb {
     res = self.rotate_session_tx(old_raw_token, user_id, revoke_all_user_sessions, ttl_ms)
     switch res {
       case tok: String {
-        self.exec_sql("COMMIT;")?
+        self.commit_or_rollback()?
         tok
       }
       case err: ControlError {
@@ -664,7 +1159,7 @@ pub class ControlDb {
   ): String | ControlError {
     thash = hash_session_token(old_raw_token)
     now = time.now().unix_ms()
-    st = self.prep("SELECT 1 FROM sessions WHERE token_hash = ?1 AND user_id = ?2 AND expires_at >= ?3 LIMIT 1")?
+    st = self.prep("SELECT expires_at FROM sessions WHERE token_hash = ?1 AND user_id = ?2 AND expires_at >= ?3 LIMIT 1")?
     defer { _ = st.close() }
     bind_t(st, 1, thash)?
     bind_t(st, 2, user_id)?
@@ -672,6 +1167,9 @@ pub class ControlDb {
     if !step_checked(st)? {
       return ControlError.new_err("unauthorized: session expired or revoked")
     }
+    old_exp = st.col_int(0)
+    rem_ttl = old_exp - now
+    eff_ttl = if rem_ttl > 0 { rem_ttl } else { ttl_ms }
     if revoke_all_user_sessions {
       st_del = self.prep("DELETE FROM sessions WHERE user_id = ?1")?
       defer { _ = st_del.close() }
@@ -680,7 +1178,7 @@ pub class ControlDb {
     } else {
       self.delete_session(old_raw_token)?
     }
-    self.create_session(user_id, true, ttl_ms)
+    self.create_session(user_id, true, eff_ttl)
   }
 
   // Atomically records a failed TOTP verification attempt on both the session and user;
@@ -690,7 +1188,7 @@ pub class ControlDb {
     res = self.record_totp_failure_tx(raw_token, user_id)
     switch res {
       case attempts: Int {
-        self.exec_sql("COMMIT;")?
+        self.commit_or_rollback()?
         attempts
       }
       case err: ControlError {
@@ -745,7 +1243,7 @@ pub class ControlDb {
       return nil
     }
     thash = hash_session_token(raw_token)
-    st = self.prep("SELECT s.user_id, u.email, u.role, u.totp_enabled, s.totp_verified, s.expires_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?1")?
+    st = self.prep("SELECT s.user_id, u.email, u.role, u.totp_enabled, s.totp_verified, s.expires_at, COALESCE(sp.permissions_csv, ''), COALESCE(sr.permissions_csv, ''), COALESCE(u.first_name, ''), COALESCE(u.last_name, ''), COALESCE(u.staff_role_id, ''), COALESCE(s.acting_as_user_id, ''), COALESCE(au.email, ''), COALESCE(au.role, '') FROM sessions s JOIN users u ON u.id = s.user_id LEFT JOIN staff_permissions sp ON sp.user_id = u.id LEFT JOIN staff_roles sr ON sr.id = u.staff_role_id LEFT JOIN users au ON au.id = s.acting_as_user_id WHERE s.token_hash = ?1")?
     defer { _ = st.close() }
     bind_t(st, 1, thash)?
     if !step_checked(st)? {
@@ -756,14 +1254,66 @@ pub class ControlDb {
       _ = self.delete_session(raw_token)
       return nil
     }
+    u_role = st.col_text(2)
+    eff_perms = merge_perm_csvs(st.col_text(6), st.col_text(7))
+    act_uid = st.col_text(11)
+    act_em = st.col_text(12)
+    act_role = st.col_text(13)
+    // Live-revalidate acting_as on every request: drop immediately if target deleted,
+    // actor lost customers.read/admin role, or target was promoted to super_admin.
+    if act_uid.size > 0 {
+      has_cust_read = u_role == "admin" || u_role == "super_admin"
+      if !has_cust_read {
+        for p in eff_perms.split(",") {
+          if p.strip() == "customers.read" { has_cust_read = true }
+        }
+      }
+      if act_em.size == 0 || !has_cust_read || (act_role == "super_admin" && u_role != "super_admin") {
+        act_uid = ""
+        act_em = ""
+      }
+    }
     SessionRow {
       user_id: st.col_text(0),
       email: st.col_text(1),
-      role: st.col_text(2),
+      role: u_role,
       totp_enabled: st.col_int(3) == 1,
       totp_verified: st.col_int(4) == 1,
-      expires_at: exp
+      expires_at: exp,
+      staff_permissions: eff_perms,
+      first_name: st.col_text(8),
+      last_name: st.col_text(9),
+      staff_role_id: st.col_text(10),
+      acting_as_user_id: act_uid,
+      acting_as_email: act_em
     }
+  }
+
+  pub fn set_session_acting_as(raw_token: String, target_user_id: String): Void | ControlError {
+    thash = hash_session_token(raw_token)
+    st = self.prep("UPDATE sessions SET acting_as_user_id = ?1 WHERE token_hash = ?2")?
+    defer { _ = st.close() }
+    bind_t(st, 1, target_user_id.strip())?
+    bind_t(st, 2, thash)?
+    _ = step_checked(st)?
+  }
+
+  pub fn get_user_by_id(user_id: String): UserRow? | ControlError {
+    st = self.prep("SELECT id, email, role, totp_enabled, COALESCE(first_name, ''), COALESCE(last_name, ''), COALESCE(staff_role_id, '') FROM users WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, user_id)?
+    if step_checked(st)? {
+      return UserRow {
+        id: st.col_text(0),
+        email: st.col_text(1),
+        role: st.col_text(2),
+        totp_enabled: st.col_int(3) == 1,
+        first_name: st.col_text(4),
+        last_name: st.col_text(5),
+        staff_role_id: st.col_text(6)
+      }
+    }
+    nil
   }
 
   pub fn delete_session(raw_token: String): Void | ControlError {
@@ -775,7 +1325,7 @@ pub class ControlDb {
   }
 
   pub fn list_users: Array(UserRow) | ControlError {
-    st = self.prep("SELECT id, email, role, totp_enabled FROM users ORDER BY created_at ASC")?
+    st = self.prep("SELECT id, email, role, totp_enabled, COALESCE(first_name, ''), COALESCE(last_name, ''), COALESCE(staff_role_id, '') FROM users ORDER BY created_at ASC")?
     defer { _ = st.close() }
     out: Array(UserRow) = []
     while step_checked(st)? {
@@ -783,7 +1333,10 @@ pub class ControlDb {
         id: st.col_text(0),
         email: st.col_text(1),
         role: st.col_text(2),
-        totp_enabled: st.col_int(3) == 1
+        totp_enabled: st.col_int(3) == 1,
+        first_name: st.col_text(4),
+        last_name: st.col_text(5),
+        staff_role_id: st.col_text(6)
       })
     }
     out
@@ -817,7 +1370,7 @@ pub class ControlDb {
         err
       }
       else {
-        self.exec_sql("COMMIT;")?
+        self.commit_or_rollback()?
       }
     }
   }
@@ -860,7 +1413,7 @@ pub class ControlDb {
     res = self.reset_superadmin_tx(norm_email, pw_hash)
     switch res {
       case u: UserRow {
-        self.exec_sql("COMMIT;")?
+        self.commit_or_rollback()?
         u
       }
       case err: ControlError {
@@ -895,7 +1448,7 @@ pub class ControlDb {
   // --- Projects ---
 
   pub fn list_projects_for_user(user_id: String): Array(ProjectRow) | ControlError {
-    st = self.prep("SELECT p.id, p.account_id, p.name, p.is_default FROM projects p JOIN accounts a ON a.id = p.account_id WHERE a.owner_user_id = ?1 ORDER BY p.is_default DESC, p.name ASC")?
+    st = self.prep("SELECT DISTINCT p.id, p.account_id, p.name, p.is_default FROM projects p JOIN accounts a ON a.id = p.account_id LEFT JOIN account_members am ON am.account_id = a.id AND am.user_id = ?1 LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = ?1 WHERE a.owner_user_id = ?1 OR am.user_id IS NOT NULL OR pm.user_id IS NOT NULL ORDER BY p.is_default DESC, p.name ASC")?
     defer { _ = st.close() }
     bind_t(st, 1, user_id)?
     out: Array(ProjectRow) = []
@@ -1037,16 +1590,19 @@ pub class ControlDb {
     ram_mb: Int,
     disk_gb: Int,
     primary_ip: String,
-    initial_state: String = "STOPPED"
+    initial_state: String = "STOPPED",
+    storage_tier: String = "ssd",
+    plan_id: String = "",
+    auto_allocate_ip: Bool = true
   ): String | ControlError {
     self.exec_sql("BEGIN IMMEDIATE;")?
     res = self.record_container_tx(
       project_id, node_id, name, template, distro_release,
-      vcpus, millicores, shared_cpu, ram_mb, disk_gb, primary_ip, initial_state
+      vcpus, millicores, shared_cpu, ram_mb, disk_gb, primary_ip, initial_state, storage_tier, plan_id, auto_allocate_ip
     )
     switch res {
       case cid: String {
-        self.exec_sql("COMMIT;")?
+        self.commit_or_rollback()?
         cid
       }
       case err: ControlError {
@@ -1068,11 +1624,31 @@ pub class ControlDb {
     ram_mb: Int,
     disk_gb: Int,
     primary_ip: String,
-    initial_state: String
+    initial_state: String,
+    storage_tier: String,
+    plan_id: String,
+    auto_allocate_ip: Bool
   ): String | ControlError {
-    self.check_ip_available(primary_ip)?
+    eff_ip = primary_ip.strip()
+    if eff_ip.size == 0 {
+      if auto_allocate_ip {
+        eff_ip = self.allocate_node_container_ip_tx(node_id)?
+      }
+    } else {
+      self.check_ip_available(eff_ip)?
+    }
+    // Atomic progressive zero-overprovisioning CPU check inside BEGIN IMMEDIATE.
+    cap = self.get_node_cpu_capacity(node_id)?
+    if cap.total_cores > 0 {
+      if !shared_cpu && vcpus > cap.available_exclusive_cores {
+        return ControlError.new_err("insufficient exclusive CPUs on node (requested ${vcpus}, available ${cap.available_exclusive_cores} of ${cap.total_cores})")
+      }
+      if shared_cpu && millicores > cap.available_shared_millicores {
+        return ControlError.new_err("insufficient shared CPU capacity on node (requested ${millicores}m, available ${cap.available_shared_millicores}m)")
+      }
+    }
     cid = "cnt_${random_token_hex(8)}"
-    st = self.prep("INSERT INTO containers (id, project_id, node_id, name, template, distro_release, vcpus, millicores, shared_cpu, ram_mb, disk_gb, primary_ip, state, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)")?
+    st = self.prep("INSERT INTO containers (id, project_id, node_id, name, template, distro_release, vcpus, millicores, shared_cpu, ram_mb, disk_gb, primary_ip, state, created_at, storage_tier, plan_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)")?
     defer { _ = st.close() }
     bind_t(st, 1, cid)?
     bind_t(st, 2, project_id)?
@@ -1085,11 +1661,47 @@ pub class ControlDb {
     bind_i(st, 9, if shared_cpu { 1 } else { 0 })?
     bind_i(st, 10, ram_mb)?
     bind_i(st, 11, disk_gb)?
-    bind_t(st, 12, primary_ip.strip())?
+    bind_t(st, 12, eff_ip)?
     bind_t(st, 13, initial_state)?
     bind_i(st, 14, time.now().unix_ms())?
+    bind_t(st, 15, storage_tier.strip())?
+    bind_t(st, 16, plan_id.strip())?
     _ = step_checked(st)?
     cid
+  }
+
+  fn allocate_node_container_ip_tx(node_id: String): String | ControlError {
+    st_n = self.prep("SELECT container_subnet FROM nodes WHERE id = ?1")?
+    defer { _ = st_n.close() }
+    bind_t(st_n, 1, node_id)?
+    if !step_checked(st_n)? {
+      return ControlError.new_err("node '${node_id}' not found")
+    }
+    subnet = st_n.col_text(0).strip()
+    if subnet.size == 0 {
+      return ""
+    }
+    used = Hash(String, Bool).new()
+    st_c = self.prep("SELECT primary_ip FROM containers WHERE primary_ip != ''")?
+    defer { _ = st_c.close() }
+    while step_checked(st_c)? {
+      ip = st_c.col_text(0).strip()
+      if ip.size > 0 { used[ip] = true }
+    }
+    st_nd = self.prep("SELECT private_ip, public_ip, lan_ip FROM nodes")?
+    defer { _ = st_nd.close() }
+    while step_checked(st_nd)? {
+      p1 = st_nd.col_text(0).strip()
+      p2 = st_nd.col_text(1).strip()
+      p3 = st_nd.col_text(2).strip()
+      if p1.size > 0 { used[p1] = true }
+      if p2.size > 0 { used[p2] = true }
+      if p3.size > 0 { used[p3] = true }
+    }
+    switch db_first_free_ipv4_in_cidr(subnet, used) {
+      case ip: String { ip }
+      case nil { ControlError.new_err("conflict: no available IPv4 addresses in node subnet '${subnet}'") }
+    }
   }
 
   pub fn list_containers(project_id: String = ""): Array(ContainerRow) | ControlError {
@@ -1170,7 +1782,7 @@ pub class ControlDb {
     res = self.begin_delete_container_tx(id)
     switch res {
       case prev_state: String {
-        self.exec_sql("COMMIT;")?
+        self.commit_or_rollback()?
         prev_state
       }
       case err: ControlError {
@@ -1281,7 +1893,7 @@ pub class ControlDb {
         err
       }
       else {
-        self.exec_sql("COMMIT;")?
+        self.commit_or_rollback()?
       }
     }
   }
@@ -1311,15 +1923,49 @@ pub class ControlDb {
   // --- Proxies ---
 
   pub fn user_owns_project(user_id: String, project_id: String): Bool | ControlError {
-    st = self.prep("SELECT 1 FROM projects p JOIN accounts a ON a.id = p.account_id WHERE p.id = ?1 AND a.owner_user_id = ?2 LIMIT 1")?
+    st = self.prep("SELECT 1 FROM projects p JOIN accounts a ON a.id = p.account_id LEFT JOIN account_members am ON am.account_id = a.id AND am.user_id = ?2 LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = ?2 WHERE p.id = ?1 AND (a.owner_user_id = ?2 OR am.user_id IS NOT NULL OR pm.user_id IS NOT NULL) LIMIT 1")?
     defer { _ = st.close() }
     bind_t(st, 1, project_id)?
     bind_t(st, 2, user_id)?
     step_checked(st)
   }
 
+  pub fn user_can_write_project(user_id: String, project_id: String): Bool | ControlError {
+    st = self.prep("SELECT 1 FROM projects p JOIN accounts a ON a.id = p.account_id LEFT JOIN account_members am ON am.account_id = a.id AND am.user_id = ?2 LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = ?2 WHERE p.id = ?1 AND (a.owner_user_id = ?2 OR am.role IN ('owner', 'admin', 'member') OR pm.role IN ('admin', 'developer')) LIMIT 1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, project_id)?
+    bind_t(st, 2, user_id)?
+    step_checked(st)
+  }
+
+  pub fn user_can_manage_project(user_id: String, project_id: String): Bool | ControlError {
+    st = self.prep("SELECT 1 FROM projects p JOIN accounts a ON a.id = p.account_id LEFT JOIN account_members am ON am.account_id = a.id AND am.user_id = ?2 LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = ?2 WHERE p.id = ?1 AND (a.owner_user_id = ?2 OR am.role IN ('owner', 'admin') OR pm.role = 'admin') LIMIT 1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, project_id)?
+    bind_t(st, 2, user_id)?
+    step_checked(st)
+  }
+
+  pub fn get_personal_account_id(user_id: String): String | ControlError {
+    st = self.prep("SELECT id FROM accounts WHERE owner_user_id = ?1 AND kind = 'personal' LIMIT 1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, user_id)?
+    if step_checked(st)? {
+      return st.col_text(0)
+    }
+    ControlError.new_err("personal account not found for user")
+  }
+
+  pub fn user_can_create_project_in_account(user_id: String, account_id: String): Bool | ControlError {
+    st = self.prep("SELECT 1 FROM accounts a LEFT JOIN account_members am ON am.account_id = a.id AND am.user_id = ?2 WHERE a.id = ?1 AND (a.owner_user_id = ?2 OR (a.kind = 'organization' AND am.role IN ('owner', 'admin'))) LIMIT 1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, account_id)?
+    bind_t(st, 2, user_id)?
+    step_checked(st)
+  }
+
   pub fn list_containers_for_user(user_id: String): Array(ContainerRow) | ControlError {
-    st = self.prep("SELECT c.id, c.project_id, c.node_id, c.name, c.template, c.distro_release, c.vcpus, c.millicores, c.shared_cpu, c.ram_mb, c.disk_gb, c.primary_ip, c.state FROM containers c JOIN projects p ON p.id = c.project_id JOIN accounts a ON a.id = p.account_id WHERE a.owner_user_id = ?1 ORDER BY c.name ASC")?
+    st = self.prep("SELECT DISTINCT c.id, c.project_id, c.node_id, c.name, c.template, c.distro_release, c.vcpus, c.millicores, c.shared_cpu, c.ram_mb, c.disk_gb, c.primary_ip, c.state FROM containers c JOIN projects p ON p.id = c.project_id JOIN accounts a ON a.id = p.account_id LEFT JOIN account_members am ON am.account_id = a.id AND am.user_id = ?1 LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = ?1 WHERE a.owner_user_id = ?1 OR am.user_id IS NOT NULL OR pm.user_id IS NOT NULL ORDER BY c.name ASC")?
     defer { _ = st.close() }
     bind_t(st, 1, user_id)?
     out: Array(ContainerRow) = []
@@ -1344,7 +1990,7 @@ pub class ControlDb {
   }
 
   pub fn list_certificates_for_user(user_id: String): Array(CertificateRow) | ControlError {
-    st = self.prep("SELECT c.id, c.project_id, c.name, c.mode, c.domains_json, c.fullchain_pem, c.privkey_enc, c.expires_at FROM certificates c JOIN projects p ON p.id = c.project_id JOIN accounts a ON a.id = p.account_id WHERE a.owner_user_id = ?1 ORDER BY c.created_at DESC")?
+    st = self.prep("SELECT DISTINCT c.id, c.project_id, c.name, c.mode, c.domains_json, c.fullchain_pem, c.privkey_enc, c.expires_at, c.created_at FROM certificates c JOIN projects p ON p.id = c.project_id JOIN accounts a ON a.id = p.account_id LEFT JOIN account_members am ON am.account_id = a.id AND am.user_id = ?1 LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = ?1 WHERE a.owner_user_id = ?1 OR am.user_id IS NOT NULL OR pm.user_id IS NOT NULL ORDER BY c.created_at DESC")?
     defer { _ = st.close() }
     bind_t(st, 1, user_id)?
     out: Array(CertificateRow) = []
@@ -1383,7 +2029,7 @@ pub class ControlDb {
   }
 
   pub fn list_proxies_for_user(user_id: String): Array(ProxyRow) | ControlError {
-    st = self.prep("SELECT r.id, r.project_id, r.name, r.kind, r.visibility, r.domains_json, r.listen_port, COALESCE(r.certificate_id, ''), r.backends_json FROM proxies r JOIN projects p ON p.id = r.project_id JOIN accounts a ON a.id = p.account_id WHERE a.owner_user_id = ?1 ORDER BY r.created_at DESC")?
+    st = self.prep("SELECT DISTINCT r.id, r.project_id, r.name, r.kind, r.visibility, r.domains_json, r.listen_port, COALESCE(r.certificate_id, ''), r.backends_json, r.created_at FROM proxies r JOIN projects p ON p.id = r.project_id JOIN accounts a ON a.id = p.account_id LEFT JOIN account_members am ON am.account_id = a.id AND am.user_id = ?1 LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = ?1 WHERE a.owner_user_id = ?1 OR am.user_id IS NOT NULL OR pm.user_id IS NOT NULL ORDER BY r.created_at DESC")?
     defer { _ = st.close() }
     bind_t(st, 1, user_id)?
     out: Array(ProxyRow) = []
@@ -1441,7 +2087,7 @@ pub class ControlDb {
     )
     switch res {
       case r: ProxyRow {
-        self.exec_sql("COMMIT;")?
+        self.commit_or_rollback()?
         r
       }
       case err: ControlError {
@@ -1661,19 +2307,26 @@ pub class ControlDb {
     _ = step_checked(st)?
   }
 
-  pub fn list_audit(limit: Int = 50): Array(AuditRow) | ControlError {
+  pub fn list_audit(limit: Int = 50, offset: Int = 0, action_filter: String = "", q_filter: String = ""): Array(AuditRow) | ControlError {
     lim = if limit <= 0 || limit > 500 { 50 } else { limit }
-    st = self.prep("SELECT id, actor_user_id, action, target, created_at FROM audit_log ORDER BY id DESC LIMIT ?1")?
+    off = if offset < 0 { 0 } else { offset }
+    af = action_filter.strip()
+    qf = q_filter.strip().to_lower()
+    st = self.prep("SELECT a.id, a.actor_user_id, COALESCE(u.email, ''), a.action, a.target, a.created_at FROM audit_log a LEFT JOIN users u ON u.id = a.actor_user_id WHERE (?1 = '' OR a.action = ?1) AND (?2 = '' OR lower(a.action) LIKE '%' || ?2 || '%' OR lower(a.target) LIKE '%' || ?2 || '%' OR lower(COALESCE(u.email, '')) LIKE '%' || ?2 || '%') ORDER BY a.id DESC LIMIT ?3 OFFSET ?4")?
     defer { _ = st.close() }
-    bind_i(st, 1, lim)?
+    bind_t(st, 1, af)?
+    bind_t(st, 2, qf)?
+    bind_i(st, 3, lim)?
+    bind_i(st, 4, off)?
     out: Array(AuditRow) = []
     while step_checked(st)? {
       out.push(AuditRow {
         id: st.col_int(0),
         actor_user_id: st.col_text(1),
-        action: st.col_text(2),
-        target: st.col_text(3),
-        created_at: st.col_int(4)
+        actor_email: st.col_text(2),
+        action: st.col_text(3),
+        target: st.col_text(4),
+        created_at: st.col_int(5)
       })
     }
     out
@@ -1708,7 +2361,7 @@ pub class ControlDb {
       if !committed { _ = self.exec_sql("ROLLBACK;") }
     }
     if existing = self.get_cluster_ca()? {
-      self.exec_sql("COMMIT;")?
+      self.commit_or_rollback()?
       committed = true
       return existing
     }
@@ -1720,7 +2373,7 @@ pub class ControlDb {
     bind_t(st, 3, ca_fingerprint)?
     bind_i(st, 4, ts)?
     _ = step_checked(st)?
-    self.exec_sql("COMMIT;")?
+    self.commit_or_rollback()?
     committed = true
     ClusterCaRow {
       ca_cert_pem: ca_cert_pem,
@@ -1736,12 +2389,19 @@ pub class ControlDb {
     used = Hash(Int, Bool).new()
     // Reserve index 1 for the control plane (10.99.0.1, 10.100.1.0/24).
     used[1] = true
-    st1 = self.prep("SELECT allocated_wg_ip FROM join_tickets WHERE allocated_wg_ip != '' AND status IN ('pending', 'consumed')")?
+    st1 = self.prep("SELECT allocated_wg_ip, allocated_subnet FROM join_tickets WHERE status IN ('pending', 'consumed')")?
     defer { _ = st1.close() }
     while step_checked(st1)? {
       ip = st1.col_text(0)
       if ip.starts_with("10.99.0.") {
         if n = ip.slice(8, ip.size).to_i() { used[n] = true }
+      }
+      sub = st1.col_text(1)
+      if sub.starts_with("10.100.") {
+        rem = sub.slice(7, sub.size)
+        if dot = rem.index_of(".") {
+          if n = rem.slice(0, dot).to_i() { used[n] = true }
+        }
       }
     }
     st2 = self.prep("SELECT private_ip, container_subnet FROM nodes")?
@@ -1805,11 +2465,10 @@ pub class ControlDb {
     _ = step_checked(st_exp)?
 
     wg_ip = ""
-    subnet = ""
+    idx = self.next_wg_and_subnet_idx()?
+    subnet = "10.100.${idx}.0/24"
     if mode == "wireguard" {
-      idx = self.next_wg_and_subnet_idx()?
       wg_ip = "10.99.0.${idx}"
-      subnet = "10.100.${idx}.0/24"
     }
 
     st = self.prep("INSERT INTO join_tickets (id, node_name, expected_ip, network_mode, token_hash, allocated_wg_ip, allocated_subnet, status, created_by, created_at, expires_at, consumed_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8, ?9, ?10, 0)")?
@@ -1826,7 +2485,7 @@ pub class ControlDb {
     bind_i(st, 10, exp)?
     _ = step_checked(st)?
 
-    self.exec_sql("COMMIT;")?
+    self.commit_or_rollback()?
     committed = true
     JoinTicketIssued {
       ticket: JoinTicketRow {
@@ -1852,6 +2511,10 @@ pub class ControlDb {
     defer { _ = st.close() }
     bind_i(st, 1, ts)?
     _ = step_checked(st)?
+    st2 = self.prep("UPDATE tether_tickets SET status = 'expired' WHERE status = 'pending' AND expires_at <= ?1")?
+    defer { _ = st2.close() }
+    bind_i(st2, 1, ts)?
+    _ = step_checked(st2)?
   }
 
   pub fn list_join_tickets: Array(JoinTicketRow) | ControlError {
@@ -1880,7 +2543,7 @@ pub class ControlDb {
   pub fn active_join_allowed_ips: Array(String) | ControlError {
     self.expire_stale_join_tickets()?
     ts = time.now().unix_ms()
-    st = self.prep("SELECT DISTINCT expected_ip FROM join_tickets WHERE status = 'pending' AND expires_at > ?1")?
+    st = self.prep("SELECT DISTINCT expected_ip FROM (SELECT expected_ip FROM join_tickets WHERE status = 'pending' AND expires_at > ?1 UNION SELECT expected_ip FROM tether_tickets WHERE status = 'pending' AND expires_at > ?1)")?
     defer { _ = st.close() }
     bind_i(st, 1, ts)?
     out: Array(String) = []
@@ -1901,7 +2564,7 @@ pub class ControlDb {
     bind_t(st_chk, 1, id)?
     found = step_checked(st_chk)?
     if !found {
-      self.exec_sql("COMMIT;")?
+      self.commit_or_rollback()?
       committed = true
       return false
     }
@@ -1909,7 +2572,7 @@ pub class ControlDb {
     defer { _ = st.close() }
     bind_t(st, 1, id)?
     _ = step_checked(st)?
-    self.exec_sql("COMMIT;")?
+    self.commit_or_rollback()?
     committed = true
     true
   }
@@ -1965,7 +2628,7 @@ pub class ControlDb {
       defer { _ = st_exp.close() }
       bind_t(st_exp, 1, row.id)?
       _ = step_checked(st_exp)?
-      self.exec_sql("COMMIT;")?
+      self.commit_or_rollback()?
       committed = true
       return ControlError.new_err("unauthorized: join ticket expired")
     }
@@ -1979,7 +2642,7 @@ pub class ControlDb {
     bind_t(st_upd, 2, row.id)?
     _ = step_checked(st_upd)?
 
-    self.exec_sql("COMMIT;")?
+    self.commit_or_rollback()?
     committed = true
     JoinTicketRow {
       id: row.id,
@@ -2084,7 +2747,7 @@ pub class ControlDb {
     bind_i(st_c, 5, expires_at)?
     _ = step_checked(st_c)?
 
-    self.exec_sql("COMMIT;")?
+    self.commit_or_rollback()?
     committed = true
     NodeRow {
       id: node_id,
@@ -2157,7 +2820,7 @@ pub class ControlDb {
     defer { _ = st_chk.close() }
     bind_t(st_chk, 1, node_id)?
     if !step_checked(st_chk)? {
-      self.exec_sql("COMMIT;")?
+      self.commit_or_rollback()?
       committed = true
       return false
     }
@@ -2171,7 +2834,7 @@ pub class ControlDb {
     defer { _ = st_n.close() }
     bind_t(st_n, 1, node_id)?
     _ = step_checked(st_n)?
-    self.exec_sql("COMMIT;")?
+    self.commit_or_rollback()?
     committed = true
     true
   }
@@ -2197,10 +2860,12 @@ pub class ControlDb {
     used_ram_mb: Int,
     tp_data_pct: Float64,
     tp_meta_pct: Float64,
-    tp_alert: String
+    tp_alert: String,
+    total_storage_gb: Int = 0,
+    used_storage_gb: Int = 0
   ): Void | ControlError {
     ts = time.now().unix_ms()
-    st = self.prep("UPDATE nodes SET status = ?1, lxcfs_healthy = ?2, last_seen_at = ?3, total_cores = ?4, total_ram_mb = ?5, used_ram_mb = ?6, thinpool_data_percent = ?7, thinpool_metadata_percent = ?8, thinpool_alert = ?9 WHERE id = ?10 AND status != 'revoked'")?
+    st = self.prep("UPDATE nodes SET status = ?1, lxcfs_healthy = ?2, last_seen_at = ?3, total_cores = ?4, total_ram_mb = ?5, used_ram_mb = ?6, thinpool_data_percent = ?7, thinpool_metadata_percent = ?8, thinpool_alert = ?9, total_storage_gb = ?10, used_storage_gb = ?11 WHERE id = ?12 AND status != 'revoked'")?
     defer { _ = st.close() }
     bind_t(st, 1, status)?
     bind_i(st, 2, if lxcfs_healthy { 1 } else { 0 })?
@@ -2217,7 +2882,9 @@ pub class ControlDb {
       else { }
     }
     bind_t(st, 9, tp_alert)?
-    bind_t(st, 10, node_id)?
+    bind_i(st, 10, total_storage_gb)?
+    bind_i(st, 11, used_storage_gb)?
+    bind_t(st, 12, node_id)?
     _ = step_checked(st)?
   }
 
@@ -2229,7 +2896,7 @@ pub class ControlDb {
   }
 
   pub fn list_node_telemetry: Array(NodeTelemetryRow) | ControlError {
-    st = self.prep("SELECT id, name, status, lxcfs_healthy, last_seen_at, total_cores, total_ram_mb, used_ram_mb, thinpool_data_percent, thinpool_metadata_percent, thinpool_alert FROM nodes ORDER BY name ASC")?
+    st = self.prep("SELECT id, name, status, lxcfs_healthy, last_seen_at, total_cores, total_ram_mb, used_ram_mb, total_storage_gb, used_storage_gb, thinpool_data_percent, thinpool_metadata_percent, thinpool_alert FROM nodes ORDER BY name ASC")?
     defer { _ = st.close() }
     out: Array(NodeTelemetryRow) = []
     while step_checked(st)? {
@@ -2242,9 +2909,11 @@ pub class ControlDb {
         total_cores: st.col_int(5),
         total_ram_mb: st.col_int(6),
         used_ram_mb: st.col_int(7),
-        thinpool_data_percent: st.col_float(8),
-        thinpool_metadata_percent: st.col_float(9),
-        thinpool_alert: st.col_text(10)
+        total_storage_gb: st.col_int(8),
+        used_storage_gb: st.col_int(9),
+        thinpool_data_percent: st.col_float(10),
+        thinpool_metadata_percent: st.col_float(11),
+        thinpool_alert: st.col_text(12)
       })
     }
     out
@@ -2329,4 +2998,3054 @@ pub class ControlDb {
       return ControlError.new_err("failed to move backup to '${p}': ${mv.stderr.strip()}")
     }
   }
+
+  // --- Airsailer Tether Enrollment Tickets & Devices ---
+
+  pub fn create_tether_ticket(
+    device_name: String,
+    expected_ip: String,
+    ttl_seconds: Int,
+    created_by: String
+  ): TetherTicketIssued | ControlError {
+    n = device_name.strip()
+    ip = expected_ip.strip()
+    if n.size == 0 || n.size > 64 {
+      return ControlError.new_err("device_name must be 1..64 characters")
+    }
+    if ip.size == 0 || ip.size > 64 {
+      return ControlError.new_err("expected_ip is required")
+    }
+    ttl = if ttl_seconds < 60 { 60 } else if ttl_seconds > 900 { 900 } else { ttl_seconds }
+    raw_token = random_token_hex(32)
+    tok_hash = hash_session_token(raw_token)
+    tid = "ttk_${random_token_hex(8)}"
+    ts = time.now().unix_ms()
+    exp = ts + ttl * 1000
+
+    st = self.prep("INSERT INTO tether_tickets (id, device_name, expected_ip, token_hash, status, created_by, created_at, expires_at, consumed_at) VALUES (?1, ?2, ?3, ?4, 'pending', ?5, ?6, ?7, 0)")?
+    defer { _ = st.close() }
+    bind_t(st, 1, tid)?
+    bind_t(st, 2, n)?
+    bind_t(st, 3, ip)?
+    bind_t(st, 4, tok_hash)?
+    bind_t(st, 5, created_by)?
+    bind_i(st, 6, ts)?
+    bind_i(st, 7, exp)?
+    _ = step_checked(st)?
+
+    TetherTicketIssued {
+      ticket: TetherTicketRow {
+        id: tid,
+        device_name: n,
+        expected_ip: ip,
+        status: "pending",
+        created_by: created_by,
+        created_at: ts,
+        expires_at: exp
+      },
+      raw_token: raw_token
+    }
+  }
+
+  pub fn revoke_tether_ticket(id: String): Void | ControlError {
+    st = self.prep("UPDATE tether_tickets SET status = 'revoked' WHERE id = ?1 AND status = 'pending'")?
+    defer { _ = st.close() }
+    bind_t(st, 1, id)?
+    _ = step_checked(st)?
+  }
+
+  pub fn consume_tether_ticket(
+    raw_token: String,
+    source_ip: String,
+    check_source_ip: Bool = true
+  ): TetherTicketRow | ControlError {
+    tok = raw_token.strip()
+    src = source_ip.strip()
+    if tok.size == 0 || (check_source_ip && src.size == 0) {
+      return ControlError.new_err("unauthorized: join_token and source_ip are required")
+    }
+    tok_hash = hash_session_token(tok)
+    ts = time.now().unix_ms()
+
+    self.exec_sql("BEGIN IMMEDIATE;")?
+    committed = false
+    defer {
+      if !committed { _ = self.exec_sql("ROLLBACK;") }
+    }
+
+    st = self.prep("SELECT id, device_name, expected_ip, status, created_by, created_at, expires_at FROM tether_tickets WHERE token_hash = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, tok_hash)?
+    if !step_checked(st)? {
+      return ControlError.new_err("unauthorized: invalid tether enrollment token")
+    }
+    row = TetherTicketRow {
+      id: st.col_text(0),
+      device_name: st.col_text(1),
+      expected_ip: st.col_text(2),
+      status: st.col_text(3),
+      created_by: st.col_text(4),
+      created_at: st.col_int(5),
+      expires_at: st.col_int(6)
+    }
+    if row.status != "pending" {
+      return ControlError.new_err("unauthorized: tether ticket is ${row.status}")
+    }
+    if row.expires_at <= ts {
+      st_exp = self.prep("UPDATE tether_tickets SET status = 'expired' WHERE id = ?1")?
+      defer { _ = st_exp.close() }
+      bind_t(st_exp, 1, row.id)?
+      _ = step_checked(st_exp)?
+      self.commit_or_rollback()?
+      committed = true
+      return ControlError.new_err("unauthorized: tether ticket expired")
+    }
+    if check_source_ip && !constant_time_eq(row.expected_ip, src) {
+      return ControlError.new_err("unauthorized: source IP '${src}' does not match whitelisted IP")
+    }
+    st_upd = self.prep("UPDATE tether_tickets SET status = 'consumed', consumed_at = ?1 WHERE id = ?2")?
+    defer { _ = st_upd.close() }
+    bind_i(st_upd, 1, ts)?
+    bind_t(st_upd, 2, row.id)?
+    _ = step_checked(st_upd)?
+    self.commit_or_rollback()?
+    committed = true
+    row
+  }
+
+  pub fn create_tether_device(
+    id: String,
+    name: String,
+    serial_hex: String,
+    cert_pem: String,
+    raw_secret: String,
+    created_by: String,
+    expires_at: Int
+  ): TetherDeviceRow | ControlError {
+    ts = time.now().unix_ms()
+    secret_hash = hash_session_token(raw_secret)
+    st = self.prep("INSERT INTO tether_devices (id, name, serial_hex, cert_pem, secret_hash, created_by, issued_at, expires_at, revoked, revoked_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, 0)")?
+    defer { _ = st.close() }
+    bind_t(st, 1, id)?
+    bind_t(st, 2, name)?
+    bind_t(st, 3, serial_hex)?
+    bind_t(st, 4, cert_pem)?
+    bind_t(st, 5, secret_hash)?
+    bind_t(st, 6, created_by)?
+    bind_i(st, 7, ts)?
+    bind_i(st, 8, expires_at)?
+    _ = step_checked(st)?
+    TetherDeviceRow {
+      id: id,
+      name: name,
+      serial_hex: serial_hex,
+      cert_pem: cert_pem,
+      created_by: created_by,
+      issued_at: ts,
+      expires_at: expires_at,
+      revoked: false,
+      revoked_at: 0
+    }
+  }
+
+  pub fn is_valid_tether_secret(raw_secret: String): Bool | ControlError {
+    s = raw_secret.strip()
+    if s.size == 0 { return false }
+    h = hash_session_token(s)
+    ts = time.now().unix_ms()
+    st = self.prep("SELECT 1 FROM tether_devices WHERE secret_hash = ?1 AND revoked = 0 AND expires_at > ?2 LIMIT 1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, h)?
+    bind_i(st, 2, ts)?
+    step_checked(st)
+  }
+
+  pub fn has_active_tether_devices: Bool | ControlError {
+    ts = time.now().unix_ms()
+    st = self.prep("SELECT 1 FROM tether_devices WHERE revoked = 0 AND expires_at > ?1 LIMIT 1")?
+    defer { _ = st.close() }
+    bind_i(st, 1, ts)?
+    step_checked(st)
+  }
+
+  pub fn list_tether_devices: Array(TetherDeviceRow) | ControlError {
+    st = self.prep("SELECT id, name, serial_hex, cert_pem, created_by, issued_at, expires_at, revoked, revoked_at FROM tether_devices ORDER BY issued_at DESC LIMIT 200")?
+    defer { _ = st.close() }
+    out: Array(TetherDeviceRow) = []
+    while step_checked(st)? {
+      out.push(TetherDeviceRow {
+        id: st.col_text(0),
+        name: st.col_text(1),
+        serial_hex: st.col_text(2),
+        cert_pem: st.col_text(3),
+        created_by: st.col_text(4),
+        issued_at: st.col_int(5),
+        expires_at: st.col_int(6),
+        revoked: st.col_int(7) != 0,
+        revoked_at: st.col_int(8)
+      })
+    }
+    out
+  }
+
+  pub fn count_active_tether_devices: Int | ControlError {
+    ts = time.now().unix_ms()
+    st = self.prep("SELECT COUNT(*) FROM tether_devices WHERE revoked = 0 AND expires_at > ?1")?
+    defer { _ = st.close() }
+    bind_i(st, 1, ts)?
+    if !step_checked(st)? { return 0 }
+    st.col_int(0)
+  }
+
+  pub fn revoke_tether_device(id: String): Bool | ControlError {
+    ts = time.now().unix_ms()
+    st_chk = self.prep("SELECT 1 FROM tether_devices WHERE id = ?1")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, id)?
+    if !step_checked(st_chk)? { return false }
+    st = self.prep("UPDATE tether_devices SET revoked = 1, revoked_at = ?1 WHERE id = ?2")?
+    defer { _ = st.close() }
+    bind_i(st, 1, ts)?
+    bind_t(st, 2, id)?
+    _ = step_checked(st)?
+    true
+  }
+
+  // --- Organizations & Project Membership ---
+
+  pub fn create_organization(owner_user_id: String, name: String): OrganizationRow | ControlError {
+    n = name.strip()
+    if n.size == 0 || n.size > 64 {
+      return ControlError.new_err("organization name must be 1..64 characters")
+    }
+    oid = "org_${random_token_hex(8)}"
+    pid = "prj_${random_token_hex(8)}"
+    ts = time.now().unix_ms()
+
+    self.exec_sql("BEGIN IMMEDIATE;")?
+    committed = false
+    defer {
+      if !committed { _ = self.exec_sql("ROLLBACK;") }
+    }
+    st = self.prep("INSERT INTO accounts (id, name, kind, owner_user_id, created_at) VALUES (?1, ?2, 'organization', ?3, ?4)")?
+    defer { _ = st.close() }
+    bind_t(st, 1, oid)?
+    bind_t(st, 2, n)?
+    bind_t(st, 3, owner_user_id)?
+    bind_i(st, 4, ts)?
+    _ = step_checked(st)?
+
+    st_m = self.prep("INSERT INTO account_members (account_id, user_id, role) VALUES (?1, ?2, 'owner')")?
+    defer { _ = st_m.close() }
+    bind_t(st_m, 1, oid)?
+    bind_t(st_m, 2, owner_user_id)?
+    _ = step_checked(st_m)?
+
+    st_p = self.prep("INSERT INTO projects (id, account_id, name, is_default, created_at) VALUES (?1, ?2, 'default', 1, ?3)")?
+    defer { _ = st_p.close() }
+    bind_t(st_p, 1, pid)?
+    bind_t(st_p, 2, oid)?
+    bind_i(st_p, 3, ts)?
+    _ = step_checked(st_p)?
+
+    self.commit_or_rollback()?
+    committed = true
+    OrganizationRow { id: oid, name: n, owner_user_id: owner_user_id, created_at: ts }
+  }
+
+  pub fn list_organizations_for_user(user_id: String, is_platform_admin: Bool = false): Array(OrganizationRow) | ControlError {
+    st = if is_platform_admin {
+      self.prep("SELECT id, name, owner_user_id, created_at FROM accounts WHERE kind = 'organization' ORDER BY name ASC")?
+    } else {
+      s = self.prep("SELECT DISTINCT a.id, a.name, a.owner_user_id, a.created_at FROM accounts a LEFT JOIN account_members am ON am.account_id = a.id AND am.user_id = ?1 WHERE a.kind = 'organization' AND (a.owner_user_id = ?1 OR am.user_id IS NOT NULL) ORDER BY a.name ASC")?
+      bind_t(s, 1, user_id)?
+      s
+    }
+    defer { _ = st.close() }
+    out: Array(OrganizationRow) = []
+    while step_checked(st)? {
+      out.push(OrganizationRow {
+        id: st.col_text(0),
+        name: st.col_text(1),
+        owner_user_id: st.col_text(2),
+        created_at: st.col_int(3)
+      })
+    }
+    out
+  }
+
+  pub fn user_can_manage_org(user_id: String, org_id: String): Bool | ControlError {
+    st = self.prep("SELECT 1 FROM accounts a LEFT JOIN account_members am ON am.account_id = a.id AND am.user_id = ?2 WHERE a.id = ?1 AND a.kind = 'organization' AND (a.owner_user_id = ?2 OR am.role IN ('owner', 'admin')) LIMIT 1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, org_id)?
+    bind_t(st, 2, user_id)?
+    step_checked(st)
+  }
+
+  pub fn user_is_org_owner(user_id: String, org_id: String): Bool | ControlError {
+    st = self.prep("SELECT 1 FROM accounts a LEFT JOIN account_members am ON am.account_id = a.id AND am.user_id = ?2 WHERE a.id = ?1 AND a.kind = 'organization' AND (a.owner_user_id = ?2 OR am.role = 'owner') LIMIT 1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, org_id)?
+    bind_t(st, 2, user_id)?
+    step_checked(st)
+  }
+
+  pub fn add_org_member_by_email(org_id: String, email: String, role: String, actor_is_owner: Bool = true): OrgMemberRow | ControlError {
+    if role != "owner" && role != "admin" && role != "billing" && role != "member" {
+      return ControlError.new_err("invalid org member role '${role}'")
+    }
+    if role == "owner" && !actor_is_owner {
+      return ControlError.new_err("only an organization owner can grant the owner role")
+    }
+    norm = normalize_email(email)
+    self.exec_sql("BEGIN IMMEDIATE;")?
+    committed = false
+    defer {
+      if !committed { _ = self.exec_sql("ROLLBACK;") }
+    }
+    st_u = self.prep("SELECT id, email FROM users WHERE email = ?1")?
+    defer { _ = st_u.close() }
+    bind_t(st_u, 1, norm)?
+    if !step_checked(st_u)? {
+      return ControlError.new_err("user '${norm}' not found")
+    }
+    uid = st_u.col_text(0)
+    uemail = st_u.col_text(1)
+    st_cur = self.prep("SELECT role FROM account_members WHERE account_id = ?1 AND user_id = ?2")?
+    defer { _ = st_cur.close() }
+    bind_t(st_cur, 1, org_id)?
+    bind_t(st_cur, 2, uid)?
+    if step_checked(st_cur)? {
+      cur_role = st_cur.col_text(0)
+      if cur_role == "owner" && role != "owner" {
+        if !actor_is_owner {
+          return ControlError.new_err("only an organization owner can demote another owner")
+        }
+        st_cnt = self.prep("SELECT COUNT(*) FROM account_members WHERE account_id = ?1 AND role = 'owner'")?
+        defer { _ = st_cnt.close() }
+        bind_t(st_cnt, 1, org_id)?
+        if step_checked(st_cnt)? && st_cnt.col_int(0) <= 1 {
+          return ControlError.new_err("cannot demote the last owner of an organization")
+        }
+      }
+    }
+    st = self.prep("INSERT INTO account_members (account_id, user_id, role) VALUES (?1, ?2, ?3) ON CONFLICT(account_id, user_id) DO UPDATE SET role = excluded.role")?
+    defer { _ = st.close() }
+    bind_t(st, 1, org_id)?
+    bind_t(st, 2, uid)?
+    bind_t(st, 3, role)?
+    _ = step_checked(st)?
+    self.commit_or_rollback()?
+    committed = true
+    OrgMemberRow { org_id: org_id, user_id: uid, email: uemail, role: role }
+  }
+
+  pub fn list_org_members(org_id: String): Array(OrgMemberRow) | ControlError {
+    st = self.prep("SELECT am.account_id, am.user_id, u.email, am.role FROM account_members am JOIN users u ON u.id = am.user_id WHERE am.account_id = ?1 ORDER BY u.email ASC")?
+    defer { _ = st.close() }
+    bind_t(st, 1, org_id)?
+    out: Array(OrgMemberRow) = []
+    while step_checked(st)? {
+      out.push(OrgMemberRow {
+        org_id: st.col_text(0),
+        user_id: st.col_text(1),
+        email: st.col_text(2),
+        role: st.col_text(3)
+      })
+    }
+    out
+  }
+
+  pub fn remove_org_member(org_id: String, user_id: String, actor_is_owner: Bool = true): Bool | ControlError {
+    self.exec_sql("BEGIN IMMEDIATE;")?
+    committed = false
+    defer {
+      if !committed { _ = self.exec_sql("ROLLBACK;") }
+    }
+    st_r = self.prep("SELECT role FROM account_members WHERE account_id = ?1 AND user_id = ?2")?
+    defer { _ = st_r.close() }
+    bind_t(st_r, 1, org_id)?
+    bind_t(st_r, 2, user_id)?
+    if !step_checked(st_r)? {
+      self.commit_or_rollback()?
+      committed = true
+      return false
+    }
+    role = st_r.col_text(0)
+    if role == "owner" {
+      if !actor_is_owner {
+        return ControlError.new_err("only an organization owner can remove another owner")
+      }
+      st_cnt = self.prep("SELECT COUNT(*) FROM account_members WHERE account_id = ?1 AND role = 'owner'")?
+      defer { _ = st_cnt.close() }
+      bind_t(st_cnt, 1, org_id)?
+      if step_checked(st_cnt)? && st_cnt.col_int(0) <= 1 {
+        return ControlError.new_err("cannot remove the last owner of an organization")
+      }
+    }
+    st_del = self.prep("DELETE FROM account_members WHERE account_id = ?1 AND user_id = ?2")?
+    defer { _ = st_del.close() }
+    bind_t(st_del, 1, org_id)?
+    bind_t(st_del, 2, user_id)?
+    _ = step_checked(st_del)?
+    self.commit_or_rollback()?
+    committed = true
+    true
+  }
+
+  pub fn add_project_member_by_email(project_id: String, email: String, role: String): Void | ControlError {
+    if role != "admin" && role != "developer" && role != "viewer" {
+      return ControlError.new_err("invalid project member role '${role}'")
+    }
+    norm = normalize_email(email)
+    st_u = self.prep("SELECT id FROM users WHERE email = ?1")?
+    defer { _ = st_u.close() }
+    bind_t(st_u, 1, norm)?
+    if !step_checked(st_u)? {
+      return ControlError.new_err("user '${norm}' not found")
+    }
+    uid = st_u.col_text(0)
+    st = self.prep("INSERT INTO project_members (project_id, user_id, role) VALUES (?1, ?2, ?3) ON CONFLICT(project_id, user_id) DO UPDATE SET role = excluded.role")?
+    defer { _ = st.close() }
+    bind_t(st, 1, project_id)?
+    bind_t(st, 2, uid)?
+    bind_t(st, 3, role)?
+    _ = step_checked(st)?
+  }
+
+  // --- Hybrid Cluster Node Topology ---
+
+  pub fn update_node_lan_group(node_id: String, lan_group: String, lan_ip: String): Bool | ControlError {
+    st_chk = self.prep("SELECT 1 FROM nodes WHERE id = ?1")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, node_id)?
+    if !step_checked(st_chk)? { return false }
+    st = self.prep("UPDATE nodes SET lan_group = ?1, lan_ip = ?2 WHERE id = ?3")?
+    defer { _ = st.close() }
+    bind_t(st, 1, lan_group.strip())?
+    bind_t(st, 2, lan_ip.strip())?
+    bind_t(st, 3, node_id)?
+    _ = step_checked(st)?
+    true
+  }
+
+  pub fn list_node_topologies: Array(NodeTopologyRow) | ControlError {
+    st = self.prep("SELECT id, name, private_ip, public_ip, container_subnet, lan_group, lan_ip, wg_public_key, wg_endpoint_port FROM nodes ORDER BY name ASC")?
+    defer { _ = st.close() }
+    out: Array(NodeTopologyRow) = []
+    while step_checked(st)? {
+      out.push(NodeTopologyRow {
+        id: st.col_text(0),
+        name: st.col_text(1),
+        private_ip: st.col_text(2),
+        public_ip: st.col_text(3),
+        container_subnet: st.col_text(4),
+        lan_group: st.col_text(5),
+        lan_ip: st.col_text(6),
+        wg_public_key: st.col_text(7),
+        wg_endpoint_port: st.col_int(8)
+      })
+    }
+    out
+  }
+
+  // --- Managed DNS Zones & Records ---
+
+  pub fn create_dns_zone(
+    project_id: String,
+    domain: String,
+    provider: String = "nsd",
+    status: String = "active",
+    assigned_ns_json: String = "[]"
+  ): DnsZoneRow | ControlError {
+    d = domain.strip().to_lower()
+    if d.size == 0 || d.size > 253 {
+      return ControlError.new_err("invalid DNS zone domain")
+    }
+    if provider != "nsd" && provider != "cloudflare" {
+      return ControlError.new_err("DNS provider must be 'nsd' or 'cloudflare'")
+    }
+    zid = "zn_${random_token_hex(8)}"
+    ts = time.now().unix_ms()
+    st = self.prep("INSERT INTO dns_zones (id, project_id, domain, provider, serial, status, assigned_ns_json, created_at) VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6, ?7)")?
+    defer { _ = st.close() }
+    bind_t(st, 1, zid)?
+    bind_t(st, 2, project_id)?
+    bind_t(st, 3, d)?
+    bind_t(st, 4, provider)?
+    bind_t(st, 5, status)?
+    bind_t(st, 6, assigned_ns_json)?
+    bind_i(st, 7, ts)?
+    _ = step_checked(st)?
+    DnsZoneRow { id: zid, project_id: project_id, domain: d, provider: provider, serial: 1, status: status, assigned_ns_json: assigned_ns_json, created_at: ts }
+  }
+
+  pub fn update_dns_zone_status(zone_id: String, status: String, allow_same_ns_override: Bool = false): Bool | ControlError {
+    self.exec_sql("BEGIN IMMEDIATE;")?
+    committed = false
+    defer {
+      if !committed { _ = self.exec_sql("ROLLBACK;") }
+    }
+    st_chk = self.prep("SELECT domain, assigned_ns_json FROM dns_zones WHERE id = ?1")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, zone_id)?
+    if !step_checked(st_chk)? {
+      self.commit_or_rollback()?
+      committed = true
+      return false
+    }
+    dom = st_chk.col_text(0)
+    my_ns = st_chk.col_text(1)
+    if status == "active" {
+      // Defense in depth: never allow superseding an active zone with an identical
+      // nameserver pair (prevents cross-tenant DNS takeover via shared NS delegation).
+      st_act = self.prep("SELECT id, assigned_ns_json FROM dns_zones WHERE domain = ?1 AND status = 'active' AND id != ?2 LIMIT 1")?
+      defer { _ = st_act.close() }
+      bind_t(st_act, 1, dom)?
+      bind_t(st_act, 2, zone_id)?
+      if step_checked(st_act)? {
+        active_ns = st_act.col_text(1)
+        active_set = parse_norm_ns_set(active_ns)
+        my_set = parse_norm_ns_set(my_ns)
+        if !allow_same_ns_override && (my_set.size == 0 || ns_set_is_subset(my_set, active_set)) {
+          return ControlError.new_err("cannot supersede active zone '${dom}' using identical or subset nameserver assignment")
+        }
+      }
+      st_dem = self.prep("UPDATE dns_zones SET status = 'superseded' WHERE domain = ?1 AND status = 'active' AND id != ?2")?
+      defer { _ = st_dem.close() }
+      bind_t(st_dem, 1, dom)?
+      bind_t(st_dem, 2, zone_id)?
+      _ = step_checked(st_dem)?
+    }
+    st = self.prep("UPDATE dns_zones SET status = ?1 WHERE id = ?2")?
+    defer { _ = st.close() }
+    bind_t(st, 1, status)?
+    bind_t(st, 2, zone_id)?
+    _ = step_checked(st)?
+    self.commit_or_rollback()?
+    committed = true
+    true
+  }
+
+  pub fn get_active_dns_zone_by_domain(domain: String): DnsZoneRow? | ControlError {
+    st = self.prep("SELECT id, project_id, domain, provider, serial, status, assigned_ns_json, created_at FROM dns_zones WHERE domain = ?1 AND status = 'active' LIMIT 1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, domain.strip().to_lower())?
+    if step_checked(st)? {
+      return DnsZoneRow {
+        id: st.col_text(0),
+        project_id: st.col_text(1),
+        domain: st.col_text(2),
+        provider: st.col_text(3),
+        serial: st.col_int(4),
+        status: st.col_text(5),
+        assigned_ns_json: st.col_text(6),
+        created_at: st.col_int(7)
+      }
+    }
+    nil
+  }
+
+  pub fn is_cluster_enabled(cluster_id: String): Bool | ControlError {
+    st = self.prep("SELECT enabled FROM clusters WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, cluster_id)?
+    if step_checked(st)? { return st.col_int(0) == 1 }
+    false
+  }
+
+  pub fn create_dns_records_batch(
+    zone_id: String,
+    names: Array(String),
+    rtypes: Array(String),
+    values: Array(String),
+    ttls: Array(Int),
+    priorities: Array(Int)
+  ): Int | ControlError {
+    self.exec_sql("BEGIN IMMEDIATE;")?
+    committed = false
+    defer {
+      if !committed { _ = self.exec_sql("ROLLBACK;") }
+    }
+    ts = time.now().unix_ms()
+    count = 0
+    for i in 0..names.size {
+      rid = "rec_${random_token_hex(8)}"
+      eff_ttl = if ttls[i] < 30 { 30 } else if ttls[i] > 86400 { 86400 } else { ttls[i] }
+      st = self.prep("INSERT INTO dns_records (id, zone_id, name, rtype, value, ttl, priority, managed_by_service_id, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, '', ?8)")?
+      defer { _ = st.close() }
+      bind_t(st, 1, rid)?
+      bind_t(st, 2, zone_id)?
+      bind_t(st, 3, names[i].strip())?
+      bind_t(st, 4, rtypes[i].strip())?
+      bind_t(st, 5, values[i].strip())?
+      bind_i(st, 6, eff_ttl)?
+      bind_i(st, 7, priorities[i])?
+      bind_i(st, 8, ts)?
+      _ = step_checked(st)?
+      count = count + 1
+    }
+    if count > 0 {
+      _ = self.bump_dns_zone_serial(zone_id)?
+    }
+    self.commit_or_rollback()?
+    committed = true
+    count
+  }
+
+  pub fn list_dns_nameservers(only_enabled: Bool = true): Array(DnsNameserverRow) | ControlError {
+    sql = if only_enabled {
+      "SELECT id, node_id, label, fqdn, public_ip, enabled, created_at FROM dns_nameservers WHERE enabled = 1 ORDER BY label ASC"
+    } else {
+      "SELECT id, node_id, label, fqdn, public_ip, enabled, created_at FROM dns_nameservers ORDER BY label ASC"
+    }
+    st = self.prep(sql)?
+    defer { _ = st.close() }
+    out: Array(DnsNameserverRow) = []
+    while step_checked(st)? {
+      out.push(DnsNameserverRow {
+        id: st.col_text(0),
+        node_id: st.col_text(1),
+        label: st.col_text(2),
+        fqdn: st.col_text(3),
+        public_ip: st.col_text(4),
+        enabled: st.col_int(5) == 1,
+        created_at: st.col_int(6)
+      })
+    }
+    out
+  }
+
+  pub fn create_dns_nameserver(node_id: String, label: String, fqdn: String, public_ip: String): DnsNameserverRow | ControlError {
+    id = "ns_${random_token_hex(8)}"
+    ts = time.now().unix_ms()
+    st = self.prep("INSERT INTO dns_nameservers (id, node_id, label, fqdn, public_ip, enabled, created_at) VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6)")?
+    defer { _ = st.close() }
+    bind_t(st, 1, id)?
+    bind_t(st, 2, node_id.strip())?
+    bind_t(st, 3, label.strip().to_lower())?
+    bind_t(st, 4, fqdn.strip().to_lower())?
+    bind_t(st, 5, public_ip.strip())?
+    bind_i(st, 6, ts)?
+    _ = step_checked(st)?
+    DnsNameserverRow { id: id, node_id: node_id.strip(), label: label.strip().to_lower(), fqdn: fqdn.strip().to_lower(), public_ip: public_ip.strip(), enabled: true, created_at: ts }
+  }
+
+  pub fn delete_dns_nameserver(id: String): Bool | ControlError {
+    st_chk = self.prep("SELECT 1 FROM dns_nameservers WHERE id = ?1")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, id)?
+    if !step_checked(st_chk)? { return false }
+    st = self.prep("DELETE FROM dns_nameservers WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, id)?
+    _ = step_checked(st)?
+    true
+  }
+
+  pub fn list_dns_zones(project_id: String = ""): Array(DnsZoneRow) | ControlError {
+    st = if project_id.size > 0 {
+      s = self.prep("SELECT id, project_id, domain, provider, serial, status, assigned_ns_json, created_at FROM dns_zones WHERE project_id = ?1 ORDER BY domain ASC")?
+      bind_t(s, 1, project_id)?
+      s
+    } else {
+      self.prep("SELECT id, project_id, domain, provider, serial, status, assigned_ns_json, created_at FROM dns_zones ORDER BY domain ASC")?
+    }
+    defer { _ = st.close() }
+    out: Array(DnsZoneRow) = []
+    while step_checked(st)? {
+      out.push(DnsZoneRow {
+        id: st.col_text(0),
+        project_id: st.col_text(1),
+        domain: st.col_text(2),
+        provider: st.col_text(3),
+        serial: st.col_int(4),
+        status: st.col_text(5),
+        assigned_ns_json: st.col_text(6),
+        created_at: st.col_int(7)
+      })
+    }
+    out
+  }
+
+  pub fn get_dns_zone(id: String): DnsZoneRow? | ControlError {
+    st = self.prep("SELECT id, project_id, domain, provider, serial, status, assigned_ns_json, created_at FROM dns_zones WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, id)?
+    if step_checked(st)? {
+      return DnsZoneRow {
+        id: st.col_text(0),
+        project_id: st.col_text(1),
+        domain: st.col_text(2),
+        provider: st.col_text(3),
+        serial: st.col_int(4),
+        status: st.col_text(5),
+        assigned_ns_json: st.col_text(6),
+        created_at: st.col_int(7)
+      }
+    }
+    nil
+  }
+
+  pub fn get_dns_zone_by_domain(domain: String): DnsZoneRow? | ControlError {
+    st = self.prep("SELECT id, project_id, domain, provider, serial, status, assigned_ns_json, created_at FROM dns_zones WHERE domain = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, domain.strip().to_lower())?
+    if step_checked(st)? {
+      return DnsZoneRow {
+        id: st.col_text(0),
+        project_id: st.col_text(1),
+        domain: st.col_text(2),
+        provider: st.col_text(3),
+        serial: st.col_int(4),
+        status: st.col_text(5),
+        assigned_ns_json: st.col_text(6),
+        created_at: st.col_int(7)
+      }
+    }
+    nil
+  }
+
+  pub fn bump_dns_zone_serial(zone_id: String): Int | ControlError {
+    st = self.prep("UPDATE dns_zones SET serial = serial + 1 WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, zone_id)?
+    _ = step_checked(st)?
+    st2 = self.prep("SELECT serial FROM dns_zones WHERE id = ?1")?
+    defer { _ = st2.close() }
+    bind_t(st2, 1, zone_id)?
+    if step_checked(st2)? { return st2.col_int(0) }
+    1
+  }
+
+  pub fn delete_dns_zone(id: String): Bool | ControlError {
+    st_chk = self.prep("SELECT 1 FROM dns_zones WHERE id = ?1")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, id)?
+    if !step_checked(st_chk)? { return false }
+    st = self.prep("DELETE FROM dns_zones WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, id)?
+    _ = step_checked(st)?
+    true
+  }
+
+  pub fn create_dns_record(
+    zone_id: String,
+    name: String,
+    rtype: String,
+    value: String,
+    ttl: Int = 300,
+    priority: Int = 0,
+    managed_by_service_id: String = ""
+  ): DnsRecordRow | ControlError {
+    rid = "rec_${random_token_hex(8)}"
+    ts = time.now().unix_ms()
+    eff_ttl = if ttl < 30 { 30 } else if ttl > 86400 { 86400 } else { ttl }
+    st = self.prep("INSERT INTO dns_records (id, zone_id, name, rtype, value, ttl, priority, managed_by_service_id, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)")?
+    defer { _ = st.close() }
+    bind_t(st, 1, rid)?
+    bind_t(st, 2, zone_id)?
+    bind_t(st, 3, name.strip())?
+    bind_t(st, 4, rtype.strip())?
+    bind_t(st, 5, value.strip())?
+    bind_i(st, 6, eff_ttl)?
+    bind_i(st, 7, priority)?
+    bind_t(st, 8, managed_by_service_id.strip())?
+    bind_i(st, 9, ts)?
+    _ = step_checked(st)?
+    _ = self.bump_dns_zone_serial(zone_id)?
+    DnsRecordRow {
+      id: rid,
+      zone_id: zone_id,
+      name: name.strip(),
+      rtype: rtype.strip(),
+      value: value.strip(),
+      ttl: eff_ttl,
+      priority: priority,
+      managed_by_service_id: managed_by_service_id.strip(),
+      created_at: ts
+    }
+  }
+
+  pub fn list_dns_records(zone_id: String): Array(DnsRecordRow) | ControlError {
+    st = self.prep("SELECT id, zone_id, name, rtype, value, ttl, priority, managed_by_service_id, created_at FROM dns_records WHERE zone_id = ?1 ORDER BY name ASC, rtype ASC")?
+    defer { _ = st.close() }
+    bind_t(st, 1, zone_id)?
+    out: Array(DnsRecordRow) = []
+    while step_checked(st)? {
+      out.push(DnsRecordRow {
+        id: st.col_text(0),
+        zone_id: st.col_text(1),
+        name: st.col_text(2),
+        rtype: st.col_text(3),
+        value: st.col_text(4),
+        ttl: st.col_int(5),
+        priority: st.col_int(6),
+        managed_by_service_id: st.col_text(7),
+        created_at: st.col_int(8)
+      })
+    }
+    out
+  }
+
+  pub fn delete_dns_record(zone_id: String, record_id: String, force: Bool = false): Bool | ControlError {
+    st_chk = self.prep("SELECT managed_by_service_id FROM dns_records WHERE id = ?1 AND zone_id = ?2")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, record_id)?
+    bind_t(st_chk, 2, zone_id)?
+    if !step_checked(st_chk)? { return false }
+    mgr = st_chk.col_text(0)
+    if mgr.size > 0 && !force {
+      return ControlError.new_err("record is auto-managed by service '${mgr}'; pass force=true or delete the owning service")
+    }
+    st = self.prep("DELETE FROM dns_records WHERE id = ?1 AND zone_id = ?2")?
+    defer { _ = st.close() }
+    bind_t(st, 1, record_id)?
+    bind_t(st, 2, zone_id)?
+    _ = step_checked(st)?
+    _ = self.bump_dns_zone_serial(zone_id)?
+    true
+  }
+
+  pub fn delete_dns_records_for_service(service_id: String): Void | ControlError {
+    st_z = self.prep("SELECT DISTINCT zone_id FROM dns_records WHERE managed_by_service_id = ?1")?
+    defer { _ = st_z.close() }
+    bind_t(st_z, 1, service_id)?
+    zones: Array(String) = []
+    while step_checked(st_z)? {
+      zones.push(st_z.col_text(0))
+    }
+    st = self.prep("DELETE FROM dns_records WHERE managed_by_service_id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, service_id)?
+    _ = step_checked(st)?
+    for zid in zones {
+      _ = self.bump_dns_zone_serial(zid)?
+    }
+  }
+
+  // --- PaaS Managed Services (Recipe Engine) ---
+
+  pub fn create_service(
+    project_id: String,
+    category: String,
+    recipe: String,
+    name: String,
+    topology: String,
+    config_json: String,
+    status: String = "READY"
+  ): ServiceRow | ControlError {
+    sid = "svc_${random_token_hex(8)}"
+    ts = time.now().unix_ms()
+    st = self.prep("INSERT INTO services (id, project_id, category, recipe, name, topology, config_json, status, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)")?
+    defer { _ = st.close() }
+    bind_t(st, 1, sid)?
+    bind_t(st, 2, project_id)?
+    bind_t(st, 3, category)?
+    bind_t(st, 4, recipe)?
+    bind_t(st, 5, name.strip())?
+    bind_t(st, 6, topology.strip())?
+    bind_t(st, 7, config_json)?
+    bind_t(st, 8, status)?
+    bind_i(st, 9, ts)?
+    _ = step_checked(st)?
+    ServiceRow {
+      id: sid,
+      project_id: project_id,
+      category: category,
+      recipe: recipe,
+      name: name.strip(),
+      topology: topology.strip(),
+      config_json: config_json,
+      status: status,
+      created_at: ts
+    }
+  }
+
+  pub fn list_services(project_id: String = "", category: String = ""): Array(ServiceRow) | ControlError {
+    st = if project_id.size > 0 && category.size > 0 {
+      s = self.prep("SELECT id, project_id, category, recipe, name, topology, config_json, status, created_at FROM services WHERE project_id = ?1 AND category = ?2 ORDER BY created_at DESC")?
+      bind_t(s, 1, project_id)?
+      bind_t(s, 2, category)?
+      s
+    } else if project_id.size > 0 {
+      s = self.prep("SELECT id, project_id, category, recipe, name, topology, config_json, status, created_at FROM services WHERE project_id = ?1 ORDER BY created_at DESC")?
+      bind_t(s, 1, project_id)?
+      s
+    } else if category.size > 0 {
+      s = self.prep("SELECT id, project_id, category, recipe, name, topology, config_json, status, created_at FROM services WHERE category = ?1 ORDER BY created_at DESC")?
+      bind_t(s, 1, category)?
+      s
+    } else {
+      self.prep("SELECT id, project_id, category, recipe, name, topology, config_json, status, created_at FROM services ORDER BY created_at DESC")?
+    }
+    defer { _ = st.close() }
+    out: Array(ServiceRow) = []
+    while step_checked(st)? {
+      out.push(ServiceRow {
+        id: st.col_text(0),
+        project_id: st.col_text(1),
+        category: st.col_text(2),
+        recipe: st.col_text(3),
+        name: st.col_text(4),
+        topology: st.col_text(5),
+        config_json: st.col_text(6),
+        status: st.col_text(7),
+        created_at: st.col_int(8)
+      })
+    }
+    out
+  }
+
+  pub fn get_service(id: String): ServiceRow? | ControlError {
+    st = self.prep("SELECT id, project_id, category, recipe, name, topology, config_json, status, created_at FROM services WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, id)?
+    if step_checked(st)? {
+      return ServiceRow {
+        id: st.col_text(0),
+        project_id: st.col_text(1),
+        category: st.col_text(2),
+        recipe: st.col_text(3),
+        name: st.col_text(4),
+        topology: st.col_text(5),
+        config_json: st.col_text(6),
+        status: st.col_text(7),
+        created_at: st.col_int(8)
+      }
+    }
+    nil
+  }
+
+  pub fn update_service_status_and_config(id: String, status: String, config_json: String): Void | ControlError {
+    st = self.prep("UPDATE services SET status = ?1, config_json = ?2 WHERE id = ?3")?
+    defer { _ = st.close() }
+    bind_t(st, 1, status)?
+    bind_t(st, 2, config_json)?
+    bind_t(st, 3, id)?
+    _ = step_checked(st)?
+  }
+
+  pub fn delete_service(id: String): Bool | ControlError {
+    st_chk = self.prep("SELECT 1 FROM services WHERE id = ?1")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, id)?
+    if !step_checked(st_chk)? { return false }
+    self.delete_dns_records_for_service(id)?
+    st = self.prep("DELETE FROM services WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, id)?
+    _ = step_checked(st)?
+    true
+  }
+
+  // --- Container Templates & Progressive CPU Allocation ---
+
+  pub fn list_container_templates(only_enabled: Bool = true): Array(ContainerTemplateRow) | ControlError {
+    sql = if only_enabled {
+      "SELECT id, distro, release, arch, version_prefix, enabled, created_at FROM container_templates WHERE enabled = 1 ORDER BY distro ASC, version_prefix DESC, release ASC"
+    } else {
+      "SELECT id, distro, release, arch, version_prefix, enabled, created_at FROM container_templates ORDER BY distro ASC, version_prefix DESC, release ASC"
+    }
+    st = self.prep(sql)?
+    defer { _ = st.close() }
+    out: Array(ContainerTemplateRow) = []
+    while step_checked(st)? {
+      out.push(ContainerTemplateRow {
+        id: st.col_text(0),
+        distro: st.col_text(1),
+        distro_release: st.col_text(2),
+        arch: st.col_text(3),
+        version_prefix: st.col_text(4),
+        enabled: st.col_int(5) == 1,
+        created_at: st.col_int(6)
+      })
+    }
+    out
+  }
+
+  pub fn update_node_arch(node_id: String, arch: String): Void | ControlError {
+    st = self.prep("UPDATE nodes SET arch = ?1 WHERE id = ?2")?
+    defer { _ = st.close() }
+    bind_t(st, 1, arch.strip().to_lower())?
+    bind_t(st, 2, node_id)?
+    _ = step_checked(st)?
+  }
+
+  pub fn update_node_public_ipv6(node_id: String, public_ipv6: String): Void | ControlError {
+    st = self.prep("UPDATE nodes SET public_ipv6 = ?1 WHERE id = ?2")?
+    defer { _ = st.close() }
+    bind_t(st, 1, public_ipv6.strip())?
+    bind_t(st, 2, node_id)?
+    _ = step_checked(st)?
+  }
+
+  pub fn update_node_hdd_telemetry(node_id: String, hdd_total_gb: Int, hdd_used_gb: Int, storage_tiers: String): Void | ControlError {
+    st = self.prep("UPDATE nodes SET hdd_total_gb = ?1, hdd_used_gb = ?2, storage_tiers = CASE WHEN ?3 != '' THEN ?3 ELSE storage_tiers END WHERE id = ?4")?
+    defer { _ = st.close() }
+    bind_i(st, 1, if hdd_total_gb >= 0 { hdd_total_gb } else { 0 })?
+    bind_i(st, 2, if hdd_used_gb >= 0 { hdd_used_gb } else { 0 })?
+    bind_t(st, 3, storage_tiers.strip().to_lower())?
+    bind_t(st, 4, node_id)?
+    _ = step_checked(st)?
+  }
+
+  pub fn get_node_public_ipv6(node_id: String): String | ControlError {
+    st = self.prep("SELECT public_ipv6 FROM nodes WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, node_id)?
+    if step_checked(st)? { return st.col_text(0) }
+    ""
+  }
+
+  pub fn list_cluster_arches: Array(String) | ControlError {
+    st = self.prep("SELECT DISTINCT arch FROM nodes WHERE status != 'revoked' AND arch != '' ORDER BY arch ASC")?
+    defer { _ = st.close() }
+    out: Array(String) = []
+    while step_checked(st)? {
+      out.push(st.col_text(0))
+    }
+    if out.size == 0 { out.push("amd64") }
+    out
+  }
+
+  pub fn upsert_synced_template(distro: String, distro_release: String, arch: String): Bool | ControlError {
+    d = distro.strip().to_lower()
+    r = distro_release.strip().to_lower()
+    a = arch.strip().to_lower()
+    st_chk = self.prep("SELECT 1 FROM container_templates WHERE distro = ?1 AND release = ?2 LIMIT 1")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, d)?
+    bind_t(st_chk, 2, r)?
+    if step_checked(st_chk)? { return false }
+    vp = known_template_version_prefix(d, r)
+    tid = "tpl_${random_token_hex(8)}"
+    ts = time.now().unix_ms()
+    st = self.prep("INSERT OR IGNORE INTO container_templates (id, distro, release, arch, version_prefix, enabled, created_at) VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6)")?
+    defer { _ = st.close() }
+    bind_t(st, 1, tid)?
+    bind_t(st, 2, d)?
+    bind_t(st, 3, r)?
+    bind_t(st, 4, a)?
+    bind_t(st, 5, vp)?
+    bind_i(st, 6, ts)?
+    _ = step_checked(st)?
+    true
+  }
+
+  pub fn create_container_template(distro: String, distro_release: String, version_prefix: String = "", enabled: Bool = true): ContainerTemplateRow | ControlError {
+    d = distro.strip().to_lower()
+    r = distro_release.strip().to_lower()
+    vp = version_prefix.strip()
+    tid = "tpl_${random_token_hex(8)}"
+    ts = time.now().unix_ms()
+    st = self.prep("INSERT INTO container_templates (id, distro, release, version_prefix, enabled, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?
+    defer { _ = st.close() }
+    bind_t(st, 1, tid)?
+    bind_t(st, 2, d)?
+    bind_t(st, 3, r)?
+    bind_t(st, 4, vp)?
+    bind_i(st, 5, if enabled { 1 } else { 0 })?
+    bind_i(st, 6, ts)?
+    _ = step_checked(st)?
+    ContainerTemplateRow { id: tid, distro: d, distro_release: r, version_prefix: vp, enabled: enabled, created_at: ts }
+  }
+
+  pub fn update_container_template(id: String, version_prefix: String, enabled: Bool): Bool | ControlError {
+    st_chk = self.prep("SELECT 1 FROM container_templates WHERE id = ?1")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, id)?
+    if !step_checked(st_chk)? { return false }
+    st = self.prep("UPDATE container_templates SET version_prefix = ?1, enabled = ?2 WHERE id = ?3")?
+    defer { _ = st.close() }
+    bind_t(st, 1, version_prefix.strip())?
+    bind_i(st, 2, if enabled { 1 } else { 0 })?
+    bind_t(st, 3, id)?
+    _ = step_checked(st)?
+    true
+  }
+
+  pub fn delete_container_template(id: String): Bool | ControlError {
+    st_chk = self.prep("SELECT 1 FROM container_templates WHERE id = ?1")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, id)?
+    if !step_checked(st_chk)? { return false }
+    st = self.prep("DELETE FROM container_templates WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, id)?
+    _ = step_checked(st)?
+    true
+  }
+
+  // Progressive automatic CPU capacity accounting for a node:
+  //   - Exclusive containers claim full dedicated physical cores (E).
+  //   - Shared containers dynamically share ceil(S / 1000) physical cores.
+  //   - Available exclusive cores = max(0, N - E - ceil(S / 1000)).
+  //   - Available shared millicores = max(0, (N - E) * 1000 - S).
+  pub fn get_node_cpu_capacity(node_id: String): NodeCpuCapacity | ControlError {
+    st_n = self.prep("SELECT total_cores FROM nodes WHERE id = ?1")?
+    defer { _ = st_n.close() }
+    bind_t(st_n, 1, node_id)?
+    total = if step_checked(st_n)? { st_n.col_int(0) } else { 0 }
+
+    st_e = self.prep("SELECT COALESCE(SUM(vcpus), 0) FROM containers WHERE node_id = ?1 AND shared_cpu = 0 AND state != 'DELETING'")?
+    defer { _ = st_e.close() }
+    bind_t(st_e, 1, node_id)?
+    excl = if step_checked(st_e)? { st_e.col_int(0) } else { 0 }
+
+    st_s = self.prep("SELECT COALESCE(SUM(millicores), 0) FROM containers WHERE node_id = ?1 AND shared_cpu = 1 AND state != 'DELETING'")?
+    defer { _ = st_s.close() }
+    bind_t(st_s, 1, node_id)?
+    shared_m = if step_checked(st_s)? { st_s.col_int(0) } else { 0 }
+
+    shared_phys = if shared_m > 0 { (shared_m + 999) / 1000 } else { 0 }
+    avail_excl = if total > 0 {
+      r = total - excl - shared_phys
+      if r > 0 { r } else { 0 }
+    } else {
+      0
+    }
+    avail_shared = if total > 0 {
+      r = (total - excl) * 1000 - shared_m
+      if r > 0 { r } else { 0 }
+    } else {
+      0
+    }
+    NodeCpuCapacity {
+      total_cores: total,
+      exclusive_cores: excl,
+      shared_millicores: shared_m,
+      shared_physical_cores: shared_phys,
+      available_exclusive_cores: avail_excl,
+      available_shared_millicores: avail_shared
+    }
+  }
+
+  pub fn list_all_node_cpu_capacities: Hash(String, NodeCpuCapacity) | ControlError {
+    out: Hash(String, NodeCpuCapacity) = [:]
+    st = self.prep("SELECT n.id, n.total_cores, COALESCE(c.excl_cores, 0), COALESCE(c.shared_m, 0) FROM nodes n LEFT JOIN (SELECT node_id, SUM(CASE WHEN shared_cpu = 0 THEN vcpus ELSE 0 END) AS excl_cores, SUM(CASE WHEN shared_cpu = 1 THEN millicores ELSE 0 END) AS shared_m FROM containers WHERE state != 'DELETING' GROUP BY node_id) c ON c.node_id = n.id")?
+    defer { _ = st.close() }
+    while step_checked(st)? {
+      nid = st.col_text(0)
+      total = st.col_int(1)
+      excl = st.col_int(2)
+      shared_m = st.col_int(3)
+      shared_phys = if shared_m > 0 { (shared_m + 999) / 1000 } else { 0 }
+      avail_excl = if total - excl - shared_phys > 0 { total - excl - shared_phys } else { 0 }
+      avail_shared = if (total - excl) * 1000 - shared_m > 0 { (total - excl) * 1000 - shared_m } else { 0 }
+      out[nid] = NodeCpuCapacity {
+        total_cores: total,
+        exclusive_cores: excl,
+        shared_millicores: shared_m,
+        shared_physical_cores: shared_phys,
+        available_exclusive_cores: avail_excl,
+        available_shared_millicores: avail_shared
+      }
+    }
+    out
+  }
+
+  pub fn list_all_node_cluster_meta: Hash(String, Array(String)) | ControlError {
+    out: Hash(String, Array(String)) = [:]
+    st = self.prep("SELECT id, cluster_id, cordoned, storage_tiers, public_ipv6, arch, allowed_plan_modes FROM nodes")?
+    defer { _ = st.close() }
+    while step_checked(st)? {
+      out[st.col_text(0)] = [st.col_text(1), st.col_int(2).to_s(), st.col_text(3), st.col_text(4), st.col_text(5), st.col_text(6)]
+    }
+    out
+  }
+
+  pub fn get_all_settings: Hash(String, String) | ControlError {
+    out: Hash(String, String) = [:]
+    st = self.prep("SELECT key, value FROM platform_settings")?
+    defer { _ = st.close() }
+    while step_checked(st)? {
+      out[st.col_text(0)] = st.col_text(1)
+    }
+    out
+  }
+
+  // --- Regions / Clusters, Server Plans, Flexible Pricing, & Platform Settings ---
+
+  pub fn get_setting(key: String, default_val: String = ""): String | ControlError {
+    st = self.prep("SELECT value FROM platform_settings WHERE key = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, key)?
+    if step_checked(st)? { return st.col_text(0) }
+    default_val
+  }
+
+  pub fn set_setting(key: String, val: String): Void | ControlError {
+    st = self.prep("INSERT INTO platform_settings (key, value, updated_at) VALUES (?1, ?2, ?3) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at")?
+    defer { _ = st.close() }
+    bind_t(st, 1, key)?
+    bind_t(st, 2, val)?
+    bind_i(st, 3, time.now().unix_ms())?
+    _ = step_checked(st)?
+  }
+
+  pub fn get_flexible_pricing: FlexiblePricing | ControlError {
+    cpu = (self.get_setting("flex_cpu_cents_mo", "800")?).to_i() ?? 800
+    ram = (self.get_setting("flex_ram_gb_cents_mo", "400")?).to_i() ?? 400
+    ssd = (self.get_setting("flex_ssd_gb_cents_mo", "20")?).to_i() ?? 20
+    hdd = (self.get_setting("flex_hdd_gb_cents_mo", "5")?).to_i() ?? 5
+    FlexiblePricing { cpu_cents_mo: cpu, ram_gb_cents_mo: ram, ssd_gb_cents_mo: ssd, hdd_gb_cents_mo: hdd }
+  }
+
+  pub fn set_flexible_pricing(p: FlexiblePricing): Void | ControlError {
+    self.set_setting("flex_cpu_cents_mo", "${p.cpu_cents_mo}")?
+    self.set_setting("flex_ram_gb_cents_mo", "${p.ram_gb_cents_mo}")?
+    self.set_setting("flex_ssd_gb_cents_mo", "${p.ssd_gb_cents_mo}")?
+    self.set_setting("flex_hdd_gb_cents_mo", "${p.hdd_gb_cents_mo}")?
+  }
+
+  pub fn list_clusters(only_enabled: Bool = true, include_staff_only: Bool = true): Array(ClusterRow) | ControlError {
+    sql = if only_enabled && !include_staff_only {
+      "SELECT id, code, display_name, country, city, wg_cidr, container_cidr, enabled, created_at, visibility FROM clusters WHERE enabled = 1 AND visibility = 'public' ORDER BY code ASC"
+    } else if only_enabled {
+      "SELECT id, code, display_name, country, city, wg_cidr, container_cidr, enabled, created_at, visibility FROM clusters WHERE enabled = 1 ORDER BY code ASC"
+    } else if !include_staff_only {
+      "SELECT id, code, display_name, country, city, wg_cidr, container_cidr, enabled, created_at, visibility FROM clusters WHERE visibility = 'public' ORDER BY code ASC"
+    } else {
+      "SELECT id, code, display_name, country, city, wg_cidr, container_cidr, enabled, created_at, visibility FROM clusters ORDER BY code ASC"
+    }
+    st = self.prep(sql)?
+    defer { _ = st.close() }
+    out: Array(ClusterRow) = []
+    while step_checked(st)? {
+      out.push(ClusterRow {
+        id: st.col_text(0),
+        code: st.col_text(1),
+        display_name: st.col_text(2),
+        country: st.col_text(3),
+        city: st.col_text(4),
+        wg_cidr: st.col_text(5),
+        container_cidr: st.col_text(6),
+        enabled: st.col_int(7) == 1,
+        created_at: st.col_int(8),
+        visibility: st.col_text(9)
+      })
+    }
+    out
+  }
+
+  pub fn get_cluster_visibility(cluster_id: String): String | ControlError {
+    st = self.prep("SELECT visibility FROM clusters WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, cluster_id)?
+    if step_checked(st)? { return st.col_text(0) }
+    "public"
+  }
+
+  pub fn create_cluster(
+    code: String,
+    display_name: String,
+    country: String = "",
+    city: String = "",
+    wg_cidr: String = "100.64.0.0/16",
+    container_cidr: String = "10.100.0.0/16",
+    visibility: String = "public"
+  ): ClusterRow | ControlError {
+    c = code.strip().to_lower()
+    dn = display_name.strip()
+    vis = if visibility.strip().to_lower() == "staff_only" { "staff_only" } else { "public" }
+    cid = "cls_${c}"
+    ts = time.now().unix_ms()
+    st = self.prep("INSERT INTO clusters (id, code, display_name, country, city, wg_cidr, container_cidr, enabled, created_at, visibility) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8, ?9)")?
+    defer { _ = st.close() }
+    bind_t(st, 1, cid)?
+    bind_t(st, 2, c)?
+    bind_t(st, 3, dn)?
+    bind_t(st, 4, country.strip())?
+    bind_t(st, 5, city.strip())?
+    bind_t(st, 6, wg_cidr.strip())?
+    bind_t(st, 7, container_cidr.strip())?
+    bind_i(st, 8, ts)?
+    bind_t(st, 9, vis)?
+    _ = step_checked(st)?
+    ClusterRow {
+      id: cid, code: c, display_name: dn, country: country.strip(), city: city.strip(),
+      wg_cidr: wg_cidr.strip(), container_cidr: container_cidr.strip(), enabled: true, created_at: ts, visibility: vis
+    }
+  }
+
+  pub fn update_cluster(
+    id: String,
+    code: String,
+    display_name: String,
+    country: String,
+    city: String,
+    wg_cidr: String,
+    container_cidr: String,
+    enabled: Bool,
+    visibility: String = "public"
+  ): Bool | ControlError {
+    st_chk = self.prep("SELECT 1 FROM clusters WHERE id = ?1")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, id)?
+    if !step_checked(st_chk)? { return false }
+    vis = if visibility.strip().to_lower() == "staff_only" { "staff_only" } else { "public" }
+    st = self.prep("UPDATE clusters SET code = ?1, display_name = ?2, country = ?3, city = ?4, wg_cidr = ?5, container_cidr = ?6, enabled = ?7, visibility = ?8 WHERE id = ?9")?
+    defer { _ = st.close() }
+    bind_t(st, 1, code.strip().to_lower())?
+    bind_t(st, 2, display_name.strip())?
+    bind_t(st, 3, country.strip())?
+    bind_t(st, 4, city.strip())?
+    bind_t(st, 5, wg_cidr.strip())?
+    bind_t(st, 6, container_cidr.strip())?
+    bind_i(st, 7, if enabled { 1 } else { 0 })?
+    bind_t(st, 8, vis)?
+    bind_t(st, 9, id)?
+    _ = step_checked(st)?
+    true
+  }
+
+  pub fn delete_cluster(id: String): Bool | ControlError {
+    st_n = self.prep("SELECT COUNT(*) FROM nodes WHERE cluster_id = ?1")?
+    defer { _ = st_n.close() }
+    bind_t(st_n, 1, id)?
+    if step_checked(st_n)? && st_n.col_int(0) > 0 {
+      return ControlError.new_err("cannot delete region/cluster with assigned nodes")
+    }
+    st_chk = self.prep("SELECT 1 FROM clusters WHERE id = ?1")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, id)?
+    if !step_checked(st_chk)? { return false }
+    st = self.prep("DELETE FROM clusters WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, id)?
+    _ = step_checked(st)?
+    true
+  }
+
+  pub fn update_dns_record(
+    zone_id: String,
+    rec_id: String,
+    name: String,
+    rtype: String,
+    value: String,
+    ttl: Int,
+    priority: Int
+  ): Bool | ControlError {
+    st_chk = self.prep("SELECT 1 FROM dns_records WHERE id = ?1 AND zone_id = ?2")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, rec_id)?
+    bind_t(st_chk, 2, zone_id)?
+    if !step_checked(st_chk)? { return false }
+    st = self.prep("UPDATE dns_records SET name = ?1, rtype = ?2, value = ?3, ttl = ?4, priority = ?5 WHERE id = ?6 AND zone_id = ?7")?
+    defer { _ = st.close() }
+    bind_t(st, 1, name.strip())?
+    bind_t(st, 2, rtype.strip().to_upper())?
+    bind_t(st, 3, value.strip())?
+    bind_i(st, 4, if ttl >= 30 && ttl <= 86400 { ttl } else { 300 })?
+    bind_i(st, 5, if priority >= 0 { priority } else { 0 })?
+    bind_t(st, 6, rec_id)?
+    bind_t(st, 7, zone_id)?
+    _ = step_checked(st)?
+    self.bump_dns_zone_serial(zone_id)?
+    true
+  }
+
+  pub fn update_user_admin(
+    actor_role: String,
+    user_id: String,
+    new_role: String,
+    new_password: String,
+    reset_totp: Bool
+  ): Bool | ControlError {
+    pw_hash = if new_password.size > 0 { hash_password(new_password)? } else { "" }
+    self.exec_sql("BEGIN IMMEDIATE;")?
+    res = self.update_user_admin_tx(actor_role, user_id, new_role, pw_hash, reset_totp)
+    switch res {
+      case ok: Bool {
+        self.commit_or_rollback()?
+        ok
+      }
+      case err: ControlError {
+        _ = self.exec_sql("ROLLBACK;")
+        err
+      }
+    }
+  }
+
+  fn update_user_admin_tx(
+    actor_role: String,
+    user_id: String,
+    new_role: String,
+    pw_hash: String,
+    reset_totp: Bool
+  ): Bool | ControlError {
+    st_chk = self.prep("SELECT role FROM users WHERE id = ?1")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, user_id)?
+    if !step_checked(st_chk)? { return false }
+    cur_role = st_chk.col_text(0)
+    if cur_role == "super_admin" && actor_role != "super_admin" {
+      return ControlError.new_err("forbidden: only super_admin can modify a super_admin account")
+    }
+    role = if new_role.size > 0 { new_role } else { cur_role }
+    if cur_role == "super_admin" && role != "super_admin" {
+      st_cnt = self.prep("SELECT COUNT(*) FROM users WHERE role = 'super_admin'")?
+      defer { _ = st_cnt.close() }
+      if step_checked(st_cnt)? && st_cnt.col_int(0) <= 1 {
+        return ControlError.new_err("conflict: cannot demote the last super_admin")
+      }
+    }
+    if role != cur_role {
+      st_r = self.prep("UPDATE users SET role = ?1 WHERE id = ?2")?
+      defer { _ = st_r.close() }
+      bind_t(st_r, 1, role)?
+      bind_t(st_r, 2, user_id)?
+      _ = step_checked(st_r)?
+    }
+    if pw_hash.size > 0 {
+      st_p = self.prep("UPDATE users SET password_hash = ?1, login_failed_attempts = 0, login_locked_until = 0 WHERE id = ?2")?
+      defer { _ = st_p.close() }
+      bind_t(st_p, 1, pw_hash)?
+      bind_t(st_p, 2, user_id)?
+      _ = step_checked(st_p)?
+      st_rev = self.prep("DELETE FROM sessions WHERE user_id = ?1")?
+      defer { _ = st_rev.close() }
+      bind_t(st_rev, 1, user_id)?
+      _ = step_checked(st_rev)?
+    }
+    if reset_totp {
+      st_t = self.prep("UPDATE users SET totp_secret_enc = '', totp_enabled = 0, totp_last_step = 0, totp_failed_attempts = 0, totp_locked_until = 0 WHERE id = ?1")?
+      defer { _ = st_t.close() }
+      bind_t(st_t, 1, user_id)?
+      _ = step_checked(st_t)?
+    }
+    true
+  }
+
+  pub fn rename_org(org_id: String, new_name: String): Bool | ControlError {
+    st_chk = self.prep("SELECT 1 FROM accounts WHERE id = ?1 AND kind = 'organization'")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, org_id)?
+    if !step_checked(st_chk)? { return false }
+    st = self.prep("UPDATE accounts SET name = ?1 WHERE id = ?2")?
+    defer { _ = st.close() }
+    bind_t(st, 1, new_name.strip())?
+    bind_t(st, 2, org_id)?
+    _ = step_checked(st)?
+    true
+  }
+
+  pub fn delete_org(org_id: String): Bool | ControlError {
+    st_chk = self.prep("SELECT 1 FROM accounts WHERE id = ?1 AND kind = 'organization'")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, org_id)?
+    if !step_checked(st_chk)? { return false }
+    checks: Array(Array(String)) = [
+      ["SELECT COUNT(*) FROM containers c JOIN projects p ON p.id = c.project_id WHERE p.account_id = ?1", "cloud servers"],
+      ["SELECT COUNT(*) FROM proxies x JOIN projects p ON p.id = x.project_id WHERE p.account_id = ?1", "proxies"],
+      ["SELECT COUNT(*) FROM certificates c JOIN projects p ON p.id = c.project_id WHERE p.account_id = ?1", "certificates"],
+      ["SELECT COUNT(*) FROM dns_zones z JOIN projects p ON p.id = z.project_id WHERE p.account_id = ?1", "DNS zones"],
+      ["SELECT COUNT(*) FROM services s JOIN projects p ON p.id = s.project_id WHERE p.account_id = ?1", "managed services"]
+    ]
+    for chk in checks {
+      st_c = self.prep(chk[0])?
+      defer { _ = st_c.close() }
+      bind_t(st_c, 1, org_id)?
+      if step_checked(st_c)? && st_c.col_int(0) > 0 {
+        return ControlError.new_err("conflict: organization owns active ${chk[1]}")
+      }
+    }
+    st = self.prep("DELETE FROM accounts WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, org_id)?
+    _ = step_checked(st)?
+    true
+  }
+
+  pub fn delete_project(project_id: String): Bool | ControlError {
+    st_chk = self.prep("SELECT is_default FROM projects WHERE id = ?1")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, project_id)?
+    if !step_checked(st_chk)? { return false }
+    if st_chk.col_int(0) == 1 {
+      return ControlError.new_err("conflict: cannot delete default project")
+    }
+    checks: Array(Array(String)) = [
+      ["SELECT COUNT(*) FROM containers WHERE project_id = ?1", "cloud servers"],
+      ["SELECT COUNT(*) FROM proxies WHERE project_id = ?1", "proxies"],
+      ["SELECT COUNT(*) FROM certificates WHERE project_id = ?1", "certificates"],
+      ["SELECT COUNT(*) FROM dns_zones WHERE project_id = ?1", "DNS zones"],
+      ["SELECT COUNT(*) FROM services WHERE project_id = ?1", "managed services"]
+    ]
+    for chk in checks {
+      st_c = self.prep(chk[0])?
+      defer { _ = st_c.close() }
+      bind_t(st_c, 1, project_id)?
+      if step_checked(st_c)? && st_c.col_int(0) > 0 {
+        return ControlError.new_err("conflict: project owns active ${chk[1]}")
+      }
+    }
+    st = self.prep("DELETE FROM projects WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, project_id)?
+    _ = step_checked(st)?
+    true
+  }
+
+  pub fn update_node_admin_attrs(
+    node_id: String,
+    cluster_id: String,
+    cordoned: Bool,
+    storage_tiers: String,
+    allowed_plan_modes: String = ""
+  ): Bool | ControlError {
+    cid = cluster_id.strip()
+    if cid.size > 0 {
+      st_cl = self.prep("SELECT 1 FROM clusters WHERE id = ?1")?
+      defer { _ = st_cl.close() }
+      bind_t(st_cl, 1, cid)?
+      if !step_checked(st_cl)? {
+        return ControlError.new_err("region/cluster '${cid}' not found")
+      }
+    }
+    st_chk = self.prep("SELECT 1 FROM nodes WHERE id = ?1")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, node_id)?
+    if !step_checked(st_chk)? { return false }
+    pm = allowed_plan_modes.strip().to_lower()
+    st = self.prep("UPDATE nodes SET cluster_id = CASE WHEN ?1 != '' THEN ?1 ELSE cluster_id END, cordoned = ?2, storage_tiers = CASE WHEN ?3 != '' THEN ?3 ELSE storage_tiers END, allowed_plan_modes = CASE WHEN ?4 != '' THEN ?4 ELSE allowed_plan_modes END WHERE id = ?5")?
+    defer { _ = st.close() }
+    bind_t(st, 1, cid)?
+    bind_i(st, 2, if cordoned { 1 } else { 0 })?
+    bind_t(st, 3, storage_tiers.strip().to_lower())?
+    bind_t(st, 4, pm)?
+    bind_t(st, 5, node_id)?
+    _ = step_checked(st)?
+    true
+  }
+
+  pub fn get_node_cluster_and_cordon(node_id: String): Array(String) | ControlError {
+    st = self.prep("SELECT cluster_id, cordoned, storage_tiers, hdd_total_gb, hdd_used_gb, allowed_plan_modes FROM nodes WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, node_id)?
+    if step_checked(st)? {
+      return [
+        st.col_text(0),
+        "${st.col_int(1)}",
+        st.col_text(2),
+        "${st.col_int(3)}",
+        "${st.col_int(4)}",
+        st.col_text(5)
+      ]
+    }
+    ["cls_hil1", "0", "ssd", "0", "0", "all"]
+  }
+
+  pub fn list_server_plans(only_enabled: Bool = true): Array(ServerPlanRow) | ControlError {
+    sql = if only_enabled {
+      "SELECT id, name, storage_tier, vcpus, cpu_share_pct, ram_mb, disk_gb, price_cents_mo, enabled, created_at FROM server_plans WHERE enabled = 1 ORDER BY storage_tier ASC, price_cents_mo ASC"
+    } else {
+      "SELECT id, name, storage_tier, vcpus, cpu_share_pct, ram_mb, disk_gb, price_cents_mo, enabled, created_at FROM server_plans ORDER BY storage_tier ASC, price_cents_mo ASC"
+    }
+    st = self.prep(sql)?
+    defer { _ = st.close() }
+    out: Array(ServerPlanRow) = []
+    while step_checked(st)? {
+      out.push(ServerPlanRow {
+        id: st.col_text(0),
+        name: st.col_text(1),
+        storage_tier: st.col_text(2),
+        vcpus: st.col_int(3),
+        cpu_share_pct: st.col_int(4),
+        ram_mb: st.col_int(5),
+        disk_gb: st.col_int(6),
+        price_cents_mo: st.col_int(7),
+        enabled: st.col_int(8) == 1,
+        created_at: st.col_int(9)
+      })
+    }
+    out
+  }
+
+  pub fn get_server_plan(id: String): ServerPlanRow? | ControlError {
+    st = self.prep("SELECT id, name, storage_tier, vcpus, cpu_share_pct, ram_mb, disk_gb, price_cents_mo, enabled, created_at FROM server_plans WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, id)?
+    if step_checked(st)? {
+      return ServerPlanRow {
+        id: st.col_text(0),
+        name: st.col_text(1),
+        storage_tier: st.col_text(2),
+        vcpus: st.col_int(3),
+        cpu_share_pct: st.col_int(4),
+        ram_mb: st.col_int(5),
+        disk_gb: st.col_int(6),
+        price_cents_mo: st.col_int(7),
+        enabled: st.col_int(8) == 1,
+        created_at: st.col_int(9)
+      }
+    }
+    nil
+  }
+
+  pub fn create_server_plan(
+    name: String,
+    storage_tier: String,
+    vcpus: Int,
+    cpu_share_pct: Int,
+    ram_mb: Int,
+    disk_gb: Int,
+    price_cents_mo: Int,
+    enabled: Bool = true
+  ): ServerPlanRow | ControlError {
+    pid = "pln_${random_token_hex(8)}"
+    ts = time.now().unix_ms()
+    st = self.prep("INSERT INTO server_plans (id, name, storage_tier, vcpus, cpu_share_pct, ram_mb, disk_gb, price_cents_mo, enabled, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)")?
+    defer { _ = st.close() }
+    bind_t(st, 1, pid)?
+    bind_t(st, 2, name.strip())?
+    bind_t(st, 3, storage_tier.strip().to_lower())?
+    bind_i(st, 4, vcpus)?
+    bind_i(st, 5, cpu_share_pct)?
+    bind_i(st, 6, ram_mb)?
+    bind_i(st, 7, disk_gb)?
+    bind_i(st, 8, price_cents_mo)?
+    bind_i(st, 9, if enabled { 1 } else { 0 })?
+    bind_i(st, 10, ts)?
+    _ = step_checked(st)?
+    ServerPlanRow {
+      id: pid, name: name.strip(), storage_tier: storage_tier.strip().to_lower(),
+      vcpus: vcpus, cpu_share_pct: cpu_share_pct, ram_mb: ram_mb, disk_gb: disk_gb,
+      price_cents_mo: price_cents_mo, enabled: enabled, created_at: ts
+    }
+  }
+
+  pub fn update_server_plan(
+    id: String,
+    name: String,
+    storage_tier: String,
+    vcpus: Int,
+    cpu_share_pct: Int,
+    ram_mb: Int,
+    disk_gb: Int,
+    price_cents_mo: Int,
+    enabled: Bool
+  ): Bool | ControlError {
+    st_chk = self.prep("SELECT 1 FROM server_plans WHERE id = ?1")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, id)?
+    if !step_checked(st_chk)? { return false }
+    st = self.prep("UPDATE server_plans SET name = ?1, storage_tier = ?2, vcpus = ?3, cpu_share_pct = ?4, ram_mb = ?5, disk_gb = ?6, price_cents_mo = ?7, enabled = ?8 WHERE id = ?9")?
+    defer { _ = st.close() }
+    bind_t(st, 1, name.strip())?
+    bind_t(st, 2, storage_tier.strip().to_lower())?
+    bind_i(st, 3, vcpus)?
+    bind_i(st, 4, cpu_share_pct)?
+    bind_i(st, 5, ram_mb)?
+    bind_i(st, 6, disk_gb)?
+    bind_i(st, 7, price_cents_mo)?
+    bind_i(st, 8, if enabled { 1 } else { 0 })?
+    bind_t(st, 9, id)?
+    _ = step_checked(st)?
+    true
+  }
+
+  pub fn rename_project(project_id: String, new_name: String): Bool | ControlError {
+    st_chk = self.prep("SELECT 1 FROM projects WHERE id = ?1")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, project_id)?
+    if !step_checked(st_chk)? { return false }
+    st = self.prep("UPDATE projects SET name = ?1 WHERE id = ?2")?
+    defer { _ = st.close() }
+    bind_t(st, 1, new_name.strip())?
+    bind_t(st, 2, project_id)?
+    _ = step_checked(st)?
+    true
+  }
+
+  pub fn change_user_password(user_id: String, current_password: String, new_password: String, keep_token: String): Void | ControlError {
+    st_u = self.prep("SELECT password_hash FROM users WHERE id = ?1")?
+    defer { _ = st_u.close() }
+    bind_t(st_u, 1, user_id)?
+    if !step_checked(st_u)? {
+      return ControlError.new_err("user not found")
+    }
+    cur_hash = st_u.col_text(0)
+    if !verify_password(current_password, cur_hash) {
+      return ControlError.new_err("unauthorized: current password is incorrect")
+    }
+    new_hash = hash_password(new_password)?
+    keep_h = digest.sha256_hex(keep_token.bytes)
+    self.exec_sql("BEGIN IMMEDIATE;")?
+    ok = false
+    defer {
+      if !ok { _ = self.exec_sql("ROLLBACK;") }
+    }
+    st_p = self.prep("UPDATE users SET password_hash = ?1 WHERE id = ?2")?
+    defer { _ = st_p.close() }
+    bind_t(st_p, 1, new_hash)?
+    bind_t(st_p, 2, user_id)?
+    _ = step_checked(st_p)?
+    // Revoke all other sessions for this user while keeping the caller's active session.
+    st_s = self.prep("DELETE FROM sessions WHERE user_id = ?1 AND token_hash != ?2")?
+    defer { _ = st_s.close() }
+    bind_t(st_s, 1, user_id)?
+    bind_t(st_s, 2, keep_h)?
+    _ = step_checked(st_s)?
+    self.commit_or_rollback()?
+    ok = true
+  }
+
+  pub fn delete_server_plan(id: String): Bool | ControlError {
+    st_chk = self.prep("SELECT 1 FROM server_plans WHERE id = ?1")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, id)?
+    if !step_checked(st_chk)? { return false }
+    st = self.prep("DELETE FROM server_plans WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, id)?
+    _ = step_checked(st)?
+    true
+  }
+
+  // --- Notifications ---
+
+  pub fn create_notification(user_id: String, kind: String, title: String, body: String): NotificationRow | ControlError {
+    nid = "ntf_${random_token_hex(8)}"
+    ts = time.now().unix_ms()
+    st = self.prep("INSERT INTO notifications (id, user_id, kind, title, body, read_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6)")?
+    defer { _ = st.close() }
+    bind_t(st, 1, nid)?
+    bind_t(st, 2, user_id)?
+    bind_t(st, 3, kind.strip())?
+    bind_t(st, 4, title.strip())?
+    bind_t(st, 5, body.strip())?
+    bind_i(st, 6, ts)?
+    _ = step_checked(st)?
+    NotificationRow { id: nid, user_id: user_id, kind: kind.strip(), title: title.strip(), body: body.strip(), read_at: 0, created_at: ts }
+  }
+
+  pub fn list_notifications(user_id: String, limit: Int = 50): Array(NotificationRow) | ControlError {
+    st = self.prep("SELECT id, user_id, kind, title, body, read_at, created_at FROM notifications WHERE user_id = ?1 ORDER BY created_at DESC LIMIT ?2")?
+    defer { _ = st.close() }
+    bind_t(st, 1, user_id)?
+    bind_i(st, 2, limit)?
+    out: Array(NotificationRow) = []
+    while step_checked(st)? {
+      out.push(NotificationRow {
+        id: st.col_text(0),
+        user_id: st.col_text(1),
+        kind: st.col_text(2),
+        title: st.col_text(3),
+        body: st.col_text(4),
+        read_at: st.col_int(5),
+        created_at: st.col_int(6)
+      })
+    }
+    out
+  }
+
+  pub fn mark_notification_read(user_id: String, notif_id: String): Void | ControlError {
+    ts = time.now().unix_ms()
+    st = if notif_id.size > 0 {
+      s = self.prep("UPDATE notifications SET read_at = ?1 WHERE user_id = ?2 AND id = ?3 AND read_at = 0")?
+      bind_i(s, 1, ts)?
+      bind_t(s, 2, user_id)?
+      bind_t(s, 3, notif_id)?
+      s
+    } else {
+      s = self.prep("UPDATE notifications SET read_at = ?1 WHERE user_id = ?2 AND read_at = 0")?
+      bind_i(s, 1, ts)?
+      bind_t(s, 2, user_id)?
+      s
+    }
+    defer { _ = st.close() }
+    _ = step_checked(st)?
+  }
+
+  // --- Password Reset Tokens ---
+
+  pub fn create_password_reset_token(email: String, ttl_minutes: Int = 30): String? | ControlError {
+    norm = normalize_email(email)
+    st_u = self.prep("SELECT id FROM users WHERE email = ?1")?
+    defer { _ = st_u.close() }
+    bind_t(st_u, 1, norm)?
+    if !step_checked(st_u)? { return nil }
+    uid = st_u.col_text(0)
+    raw = random_token_hex(32)
+    th = hash_session_token(raw)
+    ts = time.now().unix_ms()
+    exp = ts + ttl_minutes * 60000
+    self.exec_sql("BEGIN IMMEDIATE;")?
+    committed = false
+    defer {
+      if !committed { _ = self.exec_sql("ROLLBACK;") }
+    }
+    // Prune expired tokens globally and invalidate prior unused tokens for this user
+    // to prevent unbounded table growth from unauthenticated requests.
+    st_prune = self.prep("DELETE FROM password_reset_tokens WHERE expires_at <= ?1 OR (user_id = ?2 AND used_at = 0)")?
+    defer { _ = st_prune.close() }
+    bind_i(st_prune, 1, ts)?
+    bind_t(st_prune, 2, uid)?
+    _ = step_checked(st_prune)?
+    st = self.prep("INSERT INTO password_reset_tokens (token_hash, user_id, expires_at, used_at, created_at) VALUES (?1, ?2, ?3, 0, ?4)")?
+    defer { _ = st.close() }
+    bind_t(st, 1, th)?
+    bind_t(st, 2, uid)?
+    bind_i(st, 3, exp)?
+    bind_i(st, 4, ts)?
+    _ = step_checked(st)?
+    self.commit_or_rollback()?
+    committed = true
+    raw
+  }
+
+  pub fn consume_password_reset_token(raw_token: String, new_password: String): String? | ControlError {
+    if new_password.size < 8 || new_password.size > 72 {
+      return ControlError.new_err("password must be 8..72 characters")
+    }
+    th = hash_session_token(raw_token.strip())
+    now = time.now().unix_ms()
+    // Verify token existence BEFORE invoking bcrypt to prevent unauthenticated CPU DoS.
+    st_pre = self.prep("SELECT user_id FROM password_reset_tokens WHERE token_hash = ?1 AND used_at = 0 AND expires_at > ?2")?
+    defer { _ = st_pre.close() }
+    bind_t(st_pre, 1, th)?
+    bind_i(st_pre, 2, now)?
+    if !step_checked(st_pre)? {
+      return nil
+    }
+    pw_hash = hash_password(new_password)?
+    self.exec_sql("BEGIN IMMEDIATE;")?
+    committed = false
+    defer {
+      if !committed { _ = self.exec_sql("ROLLBACK;") }
+    }
+    st_chk = self.prep("SELECT user_id FROM password_reset_tokens WHERE token_hash = ?1 AND used_at = 0 AND expires_at > ?2")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, th)?
+    bind_i(st_chk, 2, now)?
+    if !step_checked(st_chk)? {
+      self.commit_or_rollback()?
+      committed = true
+      return nil
+    }
+    uid = st_chk.col_text(0)
+    // Invalidate ALL unused reset tokens for this user upon password reset.
+    st_use = self.prep("UPDATE password_reset_tokens SET used_at = ?1 WHERE user_id = ?2 AND used_at = 0")?
+    defer { _ = st_use.close() }
+    bind_i(st_use, 1, now)?
+    bind_t(st_use, 2, uid)?
+    _ = step_checked(st_use)?
+
+    st_pw = self.prep("UPDATE users SET password_hash = ?1, login_failed_attempts = 0, login_locked_until = 0 WHERE id = ?2")?
+    defer { _ = st_pw.close() }
+    bind_t(st_pw, 1, pw_hash)?
+    bind_t(st_pw, 2, uid)?
+    _ = step_checked(st_pw)?
+
+    // Revoke all existing sessions after password reset.
+    st_rev = self.prep("DELETE FROM sessions WHERE user_id = ?1")?
+    defer { _ = st_rev.close() }
+    bind_t(st_rev, 1, uid)?
+    _ = step_checked(st_rev)?
+
+    self.commit_or_rollback()?
+    committed = true
+    uid
+  }
+
+  // --- Staff Permissions, Custom Roles & Support System ---
+
+  pub fn get_staff_permissions(user_id: String): String | ControlError {
+    st = self.prep("SELECT COALESCE(sp.permissions_csv, ''), COALESCE(sr.permissions_csv, '') FROM users u LEFT JOIN staff_permissions sp ON sp.user_id = u.id LEFT JOIN staff_roles sr ON sr.id = u.staff_role_id WHERE u.id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, user_id)?
+    if step_checked(st)? { return merge_perm_csvs(st.col_text(0), st.col_text(1)) }
+    ""
+  }
+
+  pub fn get_user_profile_meta(user_id: String): Array(String) | ControlError {
+    st = self.prep("SELECT COALESCE(first_name, ''), COALESCE(last_name, ''), COALESCE(staff_role_id, '') FROM users WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, user_id)?
+    if step_checked(st)? { return [st.col_text(0), st.col_text(1), st.col_text(2)] }
+    ["", "", ""]
+  }
+
+  pub fn update_user_profile_name(user_id: String, first_name: String, last_name: String): Void | ControlError {
+    st = self.prep("UPDATE users SET first_name = ?1, last_name = ?2 WHERE id = ?3")?
+    defer { _ = st.close() }
+    bind_t(st, 1, first_name.strip())?
+    bind_t(st, 2, last_name.strip())?
+    bind_t(st, 3, user_id)?
+    _ = step_checked(st)?
+  }
+
+  pub fn set_user_staff_role(user_id: String, role_id: String): Void | ControlError {
+    rid = role_id.strip()
+    if rid.size > 0 {
+      st_chk = self.prep("SELECT 1 FROM staff_roles WHERE id = ?1")?
+      defer { _ = st_chk.close() }
+      bind_t(st_chk, 1, rid)?
+      if !step_checked(st_chk)? { return ControlError.new_err("staff role '${rid}' not found") }
+    }
+    st = self.prep("UPDATE users SET staff_role_id = ?1 WHERE id = ?2")?
+    defer { _ = st.close() }
+    bind_t(st, 1, rid)?
+    bind_t(st, 2, user_id)?
+    _ = step_checked(st)?
+  }
+
+  pub fn list_staff_roles: Array(StaffRoleRow) | ControlError {
+    st = self.prep("SELECT id, name, description, permissions_csv, is_builtin, updated_at FROM staff_roles ORDER BY is_builtin DESC, name ASC")?
+    defer { _ = st.close() }
+    out: Array(StaffRoleRow) = []
+    while step_checked(st)? {
+      out.push(StaffRoleRow {
+        id: st.col_text(0),
+        name: st.col_text(1),
+        description: st.col_text(2),
+        permissions_csv: st.col_text(3),
+        is_builtin: st.col_int(4) == 1,
+        updated_at: st.col_int(5)
+      })
+    }
+    out
+  }
+
+  pub fn create_staff_role(name: String, description: String, perms_csv: String): StaffRoleRow | ControlError {
+    id = "srole_${random_token_hex(8)}"
+    ts = time.now().unix_ms()
+    nm = name.strip()
+    ds = description.strip()
+    pc = perms_csv.strip()
+    st = self.prep("INSERT INTO staff_roles (id, name, description, permissions_csv, is_builtin, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, 0, ?5, ?5)")?
+    defer { _ = st.close() }
+    bind_t(st, 1, id)?
+    bind_t(st, 2, nm)?
+    bind_t(st, 3, ds)?
+    bind_t(st, 4, pc)?
+    bind_i(st, 5, ts)?
+    _ = step_checked(st)?
+    StaffRoleRow { id: id, name: nm, description: ds, permissions_csv: pc, is_builtin: false, updated_at: ts }
+  }
+
+  pub fn update_staff_role(role_id: String, name: String, description: String, perms_csv: String): Bool | ControlError {
+    ts = time.now().unix_ms()
+    st_chk = self.prep("SELECT 1 FROM staff_roles WHERE id = ?1")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, role_id)?
+    if !step_checked(st_chk)? { return false }
+    st = self.prep("UPDATE staff_roles SET name = ?1, description = ?2, permissions_csv = ?3, updated_at = ?4 WHERE id = ?5")?
+    defer { _ = st.close() }
+    bind_t(st, 1, name.strip())?
+    bind_t(st, 2, description.strip())?
+    bind_t(st, 3, perms_csv.strip())?
+    bind_i(st, 4, ts)?
+    bind_t(st, 5, role_id)?
+    _ = step_checked(st)?
+    true
+  }
+
+  pub fn delete_staff_role(role_id: String): Bool | ControlError {
+    st_chk = self.prep("SELECT is_builtin FROM staff_roles WHERE id = ?1")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, role_id)?
+    if !step_checked(st_chk)? { return false }
+    if st_chk.col_int(0) == 1 {
+      return ControlError.new_err("conflict: built-in staff roles cannot be deleted")
+    }
+    st_u = self.prep("UPDATE users SET staff_role_id = '' WHERE staff_role_id = ?1")?
+    defer { _ = st_u.close() }
+    bind_t(st_u, 1, role_id)?
+    _ = step_checked(st_u)?
+    st = self.prep("DELETE FROM staff_roles WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, role_id)?
+    _ = step_checked(st)?
+    true
+  }
+
+  pub fn list_staff_users(required_perm: String = ""): Array(Array(String)) | ControlError {
+    st = self.prep("SELECT u.id, u.email, u.role, COALESCE(u.first_name, ''), COALESCE(u.last_name, ''), COALESCE(sr.name, ''), COALESCE(sp.permissions_csv, ''), COALESCE(sr.permissions_csv, '') FROM users u LEFT JOIN staff_roles sr ON sr.id = u.staff_role_id LEFT JOIN staff_permissions sp ON sp.user_id = u.id ORDER BY u.email ASC")?
+    defer { _ = st.close() }
+    out: Array(Array(String)) = []
+    while step_checked(st)? {
+      role = st.col_text(2)
+      eff = merge_perm_csvs(st.col_text(6), st.col_text(7))
+      is_adm = role == "super_admin" || role == "admin"
+      perm_ok = if required_perm.size == 0 {
+        is_adm || eff.size > 0
+      } else if is_adm {
+        true
+      } else {
+        found = false
+        for p in eff.split(",") {
+          if p.strip() == required_perm { found = true }
+        }
+        found
+      }
+      if perm_ok {
+        dname = format_display_name(st.col_text(3), st.col_text(4), "Staff")
+        rlabel = if st.col_text(5).size > 0 { st.col_text(5) } else { role }
+        out.push([st.col_text(0), st.col_text(1), dname, rlabel, role])
+      }
+    }
+    out
+  }
+
+  pub fn set_staff_permissions(user_id: String, perms_csv: String): Void | ControlError {
+    st = self.prep("INSERT INTO staff_permissions (user_id, permissions_csv, updated_at) VALUES (?1, ?2, ?3) ON CONFLICT(user_id) DO UPDATE SET permissions_csv = excluded.permissions_csv, updated_at = excluded.updated_at")?
+    defer { _ = st.close() }
+    bind_t(st, 1, user_id)?
+    bind_t(st, 2, perms_csv.strip())?
+    bind_i(st, 3, time.now().unix_ms())?
+    _ = step_checked(st)?
+  }
+
+  pub fn user_has_staff_perm(user_id: String, perm: String): Bool {
+    csv = switch self.get_staff_permissions(user_id) {
+      case s: String { s }
+      case ControlError { "" }
+    }
+    if csv.size == 0 { return false }
+    for part in csv.split(",") {
+      p = part.strip()
+      if p == perm { return true }
+      // Uniform resource.write implies legacy granular action aliases
+      if (perm == "support.reply" || perm == "support.transfer" || perm == "support.close") && p == "support.write" { return true }
+      if perm == "support.write" && (p == "support.reply" || p == "support.transfer" || p == "support.close") { return true }
+      if (perm == "nodes.manage" || perm == "ips.write") && (p == "nodes.write" || p == "nodes.manage" || p == "ips.write") { return true }
+      if perm == "dns.manage" && p == "dns.write" { return true }
+      if perm == "billing.read" && p == "plans.read" { return true }
+    }
+    false
+  }
+
+  pub fn search_customer_users(query: String): Array(Array(String)) | ControlError {
+    pat = "%${query.strip().to_lower()}%"
+    st = self.prep("SELECT id, email, COALESCE(first_name, ''), COALESCE(last_name, '') FROM users WHERE LOWER(email) LIKE ?1 OR LOWER(COALESCE(first_name, '') || ' ' || COALESCE(last_name, '')) LIKE ?1 ORDER BY email ASC LIMIT 20")?
+    defer { _ = st.close() }
+    bind_t(st, 1, pat)?
+    out: Array(Array(String)) = []
+    while step_checked(st)? {
+      dname = format_display_name(st.col_text(2), st.col_text(3), "")
+      out.push([st.col_text(0), st.col_text(1), dname])
+    }
+    out
+  }
+
+  pub fn create_support_ticket_on_behalf(
+    customer_user_id: String,
+    staff_user_id: String,
+    subject: String,
+    first_message: String
+  ): SupportTicketRow | ControlError {
+    tid = "sup_${random_token_hex(8)}"
+    mid = "msg_${random_token_hex(8)}"
+    ts = time.now().unix_ms()
+    self.exec_sql("BEGIN IMMEDIATE;")?
+    committed = false
+    defer {
+      if !committed { _ = self.exec_sql("ROLLBACK;") }
+    }
+    st = self.prep("INSERT INTO support_tickets (id, user_id, subject, status, holder_user_id, created_at, updated_at, customer_last_read_at, staff_last_read_at, last_sender_kind) VALUES (?1, ?2, ?3, 'open', ?4, ?5, ?5, 0, ?5, 'staff')")?
+    defer { _ = st.close() }
+    bind_t(st, 1, tid)?
+    bind_t(st, 2, customer_user_id)?
+    bind_t(st, 3, subject.strip())?
+    bind_t(st, 4, staff_user_id)?
+    bind_i(st, 5, ts)?
+    _ = step_checked(st)?
+
+    st_m = self.prep("INSERT INTO support_messages (id, ticket_id, sender_user_id, sender_kind, body, created_at) VALUES (?1, ?2, ?3, 'staff', ?4, ?5)")?
+    defer { _ = st_m.close() }
+    bind_t(st_m, 1, mid)?
+    bind_t(st_m, 2, tid)?
+    bind_t(st_m, 3, staff_user_id)?
+    bind_t(st_m, 4, first_message.strip())?
+    bind_i(st_m, 5, ts)?
+    _ = step_checked(st_m)?
+
+    self.commit_or_rollback()?
+    committed = true
+    SupportTicketRow { id: tid, user_id: customer_user_id, user_email: "", subject: subject.strip(), status: "open", holder_user_id: staff_user_id, created_at: ts, updated_at: ts }
+  }
+
+  pub fn create_support_ticket(user_id: String, subject: String, first_message: String): SupportTicketRow | ControlError {
+    tid = "sup_${random_token_hex(8)}"
+    mid = "msg_${random_token_hex(8)}"
+    ts = time.now().unix_ms()
+    self.exec_sql("BEGIN IMMEDIATE;")?
+    committed = false
+    defer {
+      if !committed { _ = self.exec_sql("ROLLBACK;") }
+    }
+    st = self.prep("INSERT INTO support_tickets (id, user_id, subject, status, holder_user_id, created_at, updated_at, customer_last_read_at, staff_last_read_at, last_sender_kind) VALUES (?1, ?2, ?3, 'unread', '', ?4, ?4, ?4, 0, 'customer')")?
+    defer { _ = st.close() }
+    bind_t(st, 1, tid)?
+    bind_t(st, 2, user_id)?
+    bind_t(st, 3, subject.strip())?
+    bind_i(st, 4, ts)?
+    _ = step_checked(st)?
+
+    st_m = self.prep("INSERT INTO support_messages (id, ticket_id, sender_user_id, sender_kind, body, created_at) VALUES (?1, ?2, ?3, 'customer', ?4, ?5)")?
+    defer { _ = st_m.close() }
+    bind_t(st_m, 1, mid)?
+    bind_t(st_m, 2, tid)?
+    bind_t(st_m, 3, user_id)?
+    bind_t(st_m, 4, first_message.strip())?
+    bind_i(st_m, 5, ts)?
+    _ = step_checked(st_m)?
+
+    self.commit_or_rollback()?
+    committed = true
+    SupportTicketRow { id: tid, user_id: user_id, user_email: "", subject: subject.strip(), status: "unread", holder_user_id: "", created_at: ts, updated_at: ts }
+  }
+
+  pub fn list_support_tickets(for_user_id: String, is_staff_viewer: Bool, view: String = "active"): Array(SupportTicketRow) | ControlError {
+    base_sel = "SELECT t.id, t.user_id, u.email, COALESCE(u.first_name, ''), COALESCE(u.last_name, ''), t.subject, t.status, t.holder_user_id, COALESCE(hu.first_name, ''), COALESCE(hu.last_name, ''), COALESCE(hu.email, ''), t.created_at, t.updated_at, COALESCE(t.customer_last_read_at, 0), COALESCE(t.staff_last_read_at, 0), COALESCE(t.last_sender_kind, 'customer') FROM support_tickets t JOIN users u ON u.id = t.user_id LEFT JOIN users hu ON hu.id = t.holder_user_id"
+    st = if !is_staff_viewer {
+      s = self.prep("${base_sel} WHERE t.user_id = ?1 ORDER BY t.updated_at DESC")?
+      bind_t(s, 1, for_user_id)?
+      s
+    } else if view == "unassigned" {
+      self.prep("${base_sel} WHERE t.status != 'closed' AND t.holder_user_id = '' ORDER BY t.updated_at DESC")?
+    } else if view == "mine" {
+      s = self.prep("${base_sel} WHERE t.holder_user_id = ?1 AND t.status != 'closed' ORDER BY t.updated_at DESC")?
+      bind_t(s, 1, for_user_id)?
+      s
+    } else if view == "closed" {
+      self.prep("${base_sel} WHERE t.status = 'closed' ORDER BY t.updated_at DESC")?
+    } else {
+      self.prep("${base_sel} ORDER BY t.updated_at DESC")?
+    }
+    defer { _ = st.close() }
+    out: Array(SupportTicketRow) = []
+    while step_checked(st)? {
+      upd = st.col_int(12)
+      cust_rd = st.col_int(13)
+      staff_rd = st.col_int(14)
+      last_sk = st.col_text(15)
+      status = st.col_text(6)
+      holder_id = st.col_text(7)
+      unread = if !is_staff_viewer {
+        last_sk == "staff" && upd > cust_rd
+      } else {
+        status != "closed" && ((holder_id.size == 0) || (holder_id == for_user_id && last_sk == "customer" && upd > staff_rd))
+      }
+      hname = if holder_id.size > 0 { format_display_name(st.col_text(8), st.col_text(9), if st.col_text(10).size > 0 { st.col_text(10) } else { "Staff" }) } else { "" }
+      out.push(SupportTicketRow {
+        id: st.col_text(0),
+        user_id: st.col_text(1),
+        user_email: st.col_text(2),
+        user_name: format_display_name(st.col_text(3), st.col_text(4), "Customer"),
+        subject: st.col_text(5),
+        status: status,
+        holder_user_id: holder_id,
+        holder_name: hname,
+        unread_for_viewer: unread,
+        created_at: st.col_int(11),
+        updated_at: upd
+      })
+    }
+    out
+  }
+
+  pub fn get_support_ticket(id: String): SupportTicketRow? | ControlError {
+    st = self.prep("SELECT t.id, t.user_id, u.email, COALESCE(u.first_name, ''), COALESCE(u.last_name, ''), t.subject, t.status, t.holder_user_id, COALESCE(hu.first_name, ''), COALESCE(hu.last_name, ''), COALESCE(hu.email, ''), t.created_at, t.updated_at FROM support_tickets t JOIN users u ON u.id = t.user_id LEFT JOIN users hu ON hu.id = t.holder_user_id WHERE t.id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, id)?
+    if step_checked(st)? {
+      hid = st.col_text(7)
+      hname = if hid.size > 0 { format_display_name(st.col_text(8), st.col_text(9), if st.col_text(10).size > 0 { st.col_text(10) } else { "Staff" }) } else { "" }
+      return SupportTicketRow {
+        id: st.col_text(0),
+        user_id: st.col_text(1),
+        user_email: st.col_text(2),
+        user_name: format_display_name(st.col_text(3), st.col_text(4), "Customer"),
+        subject: st.col_text(5),
+        status: st.col_text(6),
+        holder_user_id: hid,
+        holder_name: hname,
+        created_at: st.col_int(11),
+        updated_at: st.col_int(12)
+      }
+    }
+    nil
+  }
+
+  pub fn list_support_messages(ticket_id: String, is_staff_viewer: Bool = false): Array(SupportMessageRow) | ControlError {
+    st = self.prep("SELECT m.id, m.ticket_id, m.sender_user_id, m.sender_kind, COALESCE(u.first_name, ''), COALESCE(u.last_name, ''), m.body, COALESCE(m.internal_body, ''), m.created_at FROM support_messages m LEFT JOIN users u ON u.id = m.sender_user_id WHERE m.ticket_id = ?1 ORDER BY m.created_at ASC")?
+    defer { _ = st.close() }
+    bind_t(st, 1, ticket_id)?
+    out: Array(SupportMessageRow) = []
+    while step_checked(st)? {
+      sk = st.col_text(3)
+      fb = if sk == "staff" { "Staff" } else if sk == "system" { "System" } else { "Customer" }
+      cust_body = st.col_text(6)
+      int_body = st.col_text(7)
+      eff_body = if sk == "system" && is_staff_viewer && int_body.size > 0 { int_body } else { cust_body }
+      out.push(SupportMessageRow {
+        id: st.col_text(0),
+        ticket_id: st.col_text(1),
+        sender_user_id: st.col_text(2),
+        sender_kind: sk,
+        sender_name: format_display_name(st.col_text(4), st.col_text(5), fb),
+        body: eff_body,
+        created_at: st.col_int(8)
+      })
+    }
+    out
+  }
+
+  pub fn mark_support_ticket_read(ticket_id: String, is_staff_viewer: Bool): Void | ControlError {
+    ts = time.now().unix_ms()
+    sql = if is_staff_viewer {
+      "UPDATE support_tickets SET staff_last_read_at = ?1 WHERE id = ?2 AND updated_at > COALESCE(staff_last_read_at, 0)"
+    } else {
+      "UPDATE support_tickets SET customer_last_read_at = ?1 WHERE id = ?2 AND updated_at > COALESCE(customer_last_read_at, 0)"
+    }
+    st = self.prep(sql)?
+    defer { _ = st.close() }
+    bind_i(st, 1, ts)?
+    bind_t(st, 2, ticket_id)?
+    _ = step_checked(st)?
+  }
+
+  pub fn count_unread_support_for_user(user_id: String, is_staff_viewer: Bool): Int | ControlError {
+    st = if !is_staff_viewer {
+      s = self.prep("SELECT COUNT(*) FROM support_tickets WHERE user_id = ?1 AND last_sender_kind = 'staff' AND updated_at > COALESCE(customer_last_read_at, 0)")?
+      bind_t(s, 1, user_id)?
+      s
+    } else {
+      s = self.prep("SELECT COUNT(*) FROM support_tickets WHERE status != 'closed' AND (holder_user_id = '' OR (holder_user_id = ?1 AND last_sender_kind = 'customer' AND updated_at > COALESCE(staff_last_read_at, 0)))")?
+      bind_t(s, 1, user_id)?
+      s
+    }
+    defer { _ = st.close() }
+    if step_checked(st)? { return st.col_int(0) }
+    0
+  }
+
+  pub fn add_support_message(ticket_id: String, sender_user_id: String, sender_kind: String, body: String): SupportMessageRow | ControlError {
+    mid = "msg_${random_token_hex(8)}"
+    ts = time.now().unix_ms()
+    st = self.prep("INSERT INTO support_messages (id, ticket_id, sender_user_id, sender_kind, body, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?
+    defer { _ = st.close() }
+    bind_t(st, 1, mid)?
+    bind_t(st, 2, ticket_id)?
+    bind_t(st, 3, sender_user_id)?
+    bind_t(st, 4, sender_kind)?
+    bind_t(st, 5, body.strip())?
+    bind_i(st, 6, ts)?
+    _ = step_checked(st)?
+    next_st = if sender_kind == "staff" { "open" } else { "unread" }
+    read_col = if sender_kind == "staff" { "staff_last_read_at" } else { "customer_last_read_at" }
+    st_u = self.prep("UPDATE support_tickets SET status = CASE WHEN status = 'closed' THEN 'closed' ELSE ?1 END, updated_at = ?2, last_sender_kind = ?3, ${read_col} = ?2 WHERE id = ?4")?
+    defer { _ = st_u.close() }
+    bind_t(st_u, 1, next_st)?
+    bind_i(st_u, 2, ts)?
+    bind_t(st_u, 3, sender_kind)?
+    bind_t(st_u, 4, ticket_id)?
+    _ = step_checked(st_u)?
+    SupportMessageRow { id: mid, ticket_id: ticket_id, sender_user_id: sender_user_id, sender_kind: sender_kind, body: body.strip(), created_at: ts }
+  }
+
+  pub fn add_support_system_event(
+    ticket_id: String,
+    actor_user_id: String,
+    customer_body: String,
+    internal_body: String = ""
+  ): Void | ControlError {
+    mid = "msg_${random_token_hex(8)}"
+    ts = time.now().unix_ms()
+    st = self.prep("INSERT INTO support_messages (id, ticket_id, sender_user_id, sender_kind, body, internal_body, created_at) VALUES (?1, ?2, ?3, 'system', ?4, ?5, ?6)")?
+    defer { _ = st.close() }
+    bind_t(st, 1, mid)?
+    bind_t(st, 2, ticket_id)?
+    bind_t(st, 3, actor_user_id)?
+    bind_t(st, 4, customer_body.strip())?
+    bind_t(st, 5, internal_body.strip())?
+    bind_i(st, 6, ts)?
+    _ = step_checked(st)?
+  }
+
+  pub fn update_support_ticket_state(ticket_id: String, status: String, holder_user_id: String): Void | ControlError {
+    ts = time.now().unix_ms()
+    st = self.prep("UPDATE support_tickets SET status = ?1, holder_user_id = ?2, updated_at = ?3 WHERE id = ?4")?
+    defer { _ = st.close() }
+    bind_t(st, 1, status)?
+    bind_t(st, 2, holder_user_id)?
+    bind_i(st, 3, ts)?
+    bind_t(st, 4, ticket_id)?
+    _ = step_checked(st)?
+  }
+
+  // --- Server Auto-Recovery Monitors ---
+
+  pub fn get_server_monitor(container_id: String): ServerMonitorRow? | ControlError {
+    st = self.prep("SELECT container_id, enabled, check_port, check_path, interval_sec, fail_threshold, max_reboots, window_minutes, cooldown_sec, paused_reason, grace_until_ms, consecutive_failures, auto_reboots, window_start_ms, state FROM server_monitors WHERE container_id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, container_id)?
+    if step_checked(st)? {
+      return ServerMonitorRow {
+        container_id: st.col_text(0),
+        enabled: st.col_int(1) == 1,
+        check_port: st.col_int(2),
+        check_path: st.col_text(3),
+        interval_sec: st.col_int(4),
+        fail_threshold: st.col_int(5),
+        max_reboots: st.col_int(6),
+        window_minutes: st.col_int(7),
+        cooldown_sec: st.col_int(8),
+        paused_reason: st.col_text(9),
+        grace_until_ms: st.col_int(10),
+        consecutive_failures: st.col_int(11),
+        auto_reboots: st.col_int(12),
+        window_start_ms: st.col_int(13),
+        state: st.col_text(14)
+      }
+    }
+    nil
+  }
+
+  pub fn upsert_server_monitor(
+    container_id: String,
+    enabled: Bool,
+    check_port: Int,
+    check_path: String,
+    interval_sec: Int,
+    fail_threshold: Int,
+    max_reboots: Int,
+    window_minutes: Int,
+    cooldown_sec: Int,
+    initial_paused_reason: String = ""
+  ): Void | ControlError {
+    ts = time.now().unix_ms()
+    st = self.prep("INSERT INTO server_monitors (container_id, enabled, check_port, check_path, interval_sec, fail_threshold, max_reboots, window_minutes, cooldown_sec, paused_reason, grace_until_ms, consecutive_failures, auto_reboots, window_start_ms, state, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0, 0, 0, 0, 'ACTIVE', ?11) ON CONFLICT(container_id) DO UPDATE SET enabled = excluded.enabled, check_port = excluded.check_port, check_path = excluded.check_path, interval_sec = excluded.interval_sec, fail_threshold = excluded.fail_threshold, max_reboots = excluded.max_reboots, window_minutes = excluded.window_minutes, cooldown_sec = excluded.cooldown_sec, auto_reboots = CASE WHEN excluded.enabled = 1 AND state = 'CIRCUIT_OPEN' THEN 0 ELSE auto_reboots END, window_start_ms = CASE WHEN excluded.enabled = 1 AND state = 'CIRCUIT_OPEN' THEN 0 ELSE window_start_ms END, consecutive_failures = CASE WHEN excluded.enabled = 1 AND state = 'CIRCUIT_OPEN' THEN 0 ELSE consecutive_failures END, state = CASE WHEN excluded.enabled = 1 AND state = 'CIRCUIT_OPEN' THEN 'ACTIVE' ELSE state END, updated_at = excluded.updated_at")?
+    defer { _ = st.close() }
+    bind_t(st, 1, container_id)?
+    bind_i(st, 2, if enabled { 1 } else { 0 })?
+    bind_i(st, 3, check_port)?
+    bind_t(st, 4, check_path.strip())?
+    bind_i(st, 5, interval_sec)?
+    bind_i(st, 6, fail_threshold)?
+    bind_i(st, 7, max_reboots)?
+    bind_i(st, 8, window_minutes)?
+    bind_i(st, 9, cooldown_sec)?
+    bind_t(st, 10, initial_paused_reason)?
+    bind_i(st, 11, ts)?
+    _ = step_checked(st)?
+  }
+
+  // Couples manual server stop / start / restart actions cleanly to the server's monitor.
+  pub fn sync_monitor_on_lifecycle(container_id: String, action: String): Void | ControlError {
+    mon = switch self.get_server_monitor(container_id)? {
+      case m: ServerMonitorRow { m }
+      case nil { return }
+    }
+    now = time.now().unix_ms()
+    cool_ms = (if mon.cooldown_sec > 0 { mon.cooldown_sec } else { 60 }) * 1000
+    if action == "stop" {
+      st = self.prep("UPDATE server_monitors SET paused_reason = 'manual_stop', consecutive_failures = 0, updated_at = ?1 WHERE container_id = ?2")?
+      defer { _ = st.close() }
+      bind_i(st, 1, now)?
+      bind_t(st, 2, container_id)?
+      _ = step_checked(st)?
+    } else if action == "start" || action == "restart" {
+      st = self.prep("UPDATE server_monitors SET paused_reason = '', grace_until_ms = ?1, consecutive_failures = 0, auto_reboots = CASE WHEN state = 'CIRCUIT_OPEN' THEN 0 ELSE auto_reboots END, window_start_ms = CASE WHEN state = 'CIRCUIT_OPEN' THEN 0 ELSE window_start_ms END, state = 'ACTIVE', updated_at = ?2 WHERE container_id = ?3")?
+      defer { _ = st.close() }
+      bind_i(st, 1, now + cool_ms)?
+      bind_i(st, 2, now)?
+      bind_t(st, 3, container_id)?
+      _ = step_checked(st)?
+    }
+  }
+
+  pub fn list_enabled_server_monitors: Array(ServerMonitorRow) | ControlError {
+    st = self.prep("SELECT container_id, enabled, check_port, check_path, interval_sec, fail_threshold, max_reboots, window_minutes, cooldown_sec, paused_reason, grace_until_ms, consecutive_failures, auto_reboots, window_start_ms, state FROM server_monitors WHERE enabled = 1 AND paused_reason = '' AND state != 'CIRCUIT_OPEN' ORDER BY container_id")?
+    defer { _ = st.close() }
+    out: Array(ServerMonitorRow) = []
+    while step_checked(st)? {
+      out.push(ServerMonitorRow {
+        container_id: st.col_text(0),
+        enabled: st.col_int(1) == 1,
+        check_port: st.col_int(2),
+        check_path: st.col_text(3),
+        interval_sec: st.col_int(4),
+        fail_threshold: st.col_int(5),
+        max_reboots: st.col_int(6),
+        window_minutes: st.col_int(7),
+        cooldown_sec: st.col_int(8),
+        paused_reason: st.col_text(9),
+        grace_until_ms: st.col_int(10),
+        consecutive_failures: st.col_int(11),
+        auto_reboots: st.col_int(12),
+        window_start_ms: st.col_int(13),
+        state: st.col_text(14)
+      })
+    }
+    out
+  }
+
+  pub fn update_server_monitor_runtime(
+    container_id: String,
+    paused_reason: String,
+    grace_until_ms: Int,
+    consecutive_failures: Int,
+    auto_reboots: Int,
+    window_start_ms: Int,
+    state: String
+  ): Void | ControlError {
+    now = time.now().unix_ms()
+    st = self.prep("UPDATE server_monitors SET paused_reason = ?1, grace_until_ms = ?2, consecutive_failures = ?3, auto_reboots = ?4, window_start_ms = ?5, state = ?6, updated_at = ?7 WHERE container_id = ?8")?
+    defer { _ = st.close() }
+    bind_t(st, 1, paused_reason)?
+    bind_i(st, 2, grace_until_ms)?
+    bind_i(st, 3, consecutive_failures)?
+    bind_i(st, 4, auto_reboots)?
+    bind_i(st, 5, window_start_ms)?
+    bind_t(st, 6, state)?
+    bind_i(st, 7, now)?
+    bind_t(st, 8, container_id)?
+    _ = step_checked(st)?
+  }
+
+  pub fn get_project_owner_id(project_id: String): String | ControlError {
+    st = self.prep("SELECT a.owner_user_id FROM projects p JOIN accounts a ON a.id = p.account_id WHERE p.id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, project_id)?
+    if step_checked(st)? {
+      return st.col_text(0)
+    }
+    ""
+  }
+
+  pub fn get_container_storage_tier(container_id: String): String | ControlError {
+    st = self.prep("SELECT storage_tier FROM containers WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, container_id)?
+    if step_checked(st)? {
+      t = st.col_text(0).strip().to_lower()
+      if t == "hdd" { return "hdd" }
+    }
+    "ssd"
+  }
+
+  // --- Multi-Step Operation Jobs ---
+
+  pub fn create_operation_job(
+    project_id: String,
+    user_id: String,
+    kind: String,
+    title: String,
+    step_labels: Array(String)
+  ): String | ControlError {
+    jid = "job_${random_token_hex(8)}"
+    ts = time.now().unix_ms()
+    self.exec_sql("BEGIN IMMEDIATE;")?
+    tx_ok = false
+    defer {
+      if !tx_ok { _ = self.exec_sql("ROLLBACK;") }
+    }
+    st = self.prep("INSERT INTO operation_jobs (id, project_id, user_id, kind, title, status, error_msg, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, 'running', '', ?6, ?6)")?
+    defer { _ = st.close() }
+    bind_t(st, 1, jid)?
+    bind_t(st, 2, project_id)?
+    bind_t(st, 3, user_id)?
+    bind_t(st, 4, kind)?
+    bind_t(st, 5, title)?
+    bind_i(st, 6, ts)?
+    _ = step_checked(st)?
+    for i in 0..step_labels.size {
+      sid = "jst_${random_token_hex(6)}"
+      st_s = self.prep("INSERT INTO operation_steps (id, job_id, seq, label, status, detail, started_at, finished_at) VALUES (?1, ?2, ?3, ?4, 'pending', '', 0, 0)")?
+      defer { _ = st_s.close() }
+      bind_t(st_s, 1, sid)?
+      bind_t(st_s, 2, jid)?
+      bind_i(st_s, 3, i)?
+      bind_t(st_s, 4, step_labels[i])?
+      _ = step_checked(st_s)?
+    }
+    self.commit_or_rollback()?
+    tx_ok = true
+    jid
+  }
+
+  pub fn update_operation_step(job_id: String, seq: Int, status: String, detail: String = ""): Void | ControlError {
+    ts = time.now().unix_ms()
+    st = self.prep("UPDATE operation_steps SET status = ?1, detail = ?2, started_at = CASE WHEN ?1 = 'running' AND started_at = 0 THEN ?3 ELSE started_at END, finished_at = CASE WHEN ?1 IN ('done', 'failed') THEN ?3 ELSE finished_at END WHERE job_id = ?4 AND seq = ?5")?
+    defer { _ = st.close() }
+    bind_t(st, 1, status)?
+    bind_t(st, 2, detail)?
+    bind_i(st, 3, ts)?
+    bind_t(st, 4, job_id)?
+    bind_i(st, 5, seq)?
+    _ = step_checked(st)?
+    st_j = self.prep("UPDATE operation_jobs SET updated_at = ?1 WHERE id = ?2")?
+    defer { _ = st_j.close() }
+    bind_i(st_j, 1, ts)?
+    bind_t(st_j, 2, job_id)?
+    _ = step_checked(st_j)?
+  }
+
+  pub fn finish_operation_job(job_id: String, status: String, error_msg: String = ""): Void | ControlError {
+    ts = time.now().unix_ms()
+    st = self.prep("UPDATE operation_jobs SET status = ?1, error_msg = ?2, updated_at = ?3 WHERE id = ?4")?
+    defer { _ = st.close() }
+    bind_t(st, 1, status)?
+    bind_t(st, 2, error_msg)?
+    bind_i(st, 3, ts)?
+    bind_t(st, 4, job_id)?
+    _ = step_checked(st)?
+  }
+
+  pub fn get_operation_job_meta(job_id: String): Array(String)? | ControlError {
+    st = self.prep("SELECT id, project_id, user_id, kind, title, status, error_msg, created_at, updated_at FROM operation_jobs WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, job_id)?
+    if step_checked(st)? {
+      return [
+        st.col_text(0),
+        st.col_text(1),
+        st.col_text(2),
+        st.col_text(3),
+        st.col_text(4),
+        st.col_text(5),
+        st.col_text(6),
+        st.col_int(7).to_s(),
+        st.col_int(8).to_s()
+      ]
+    }
+    nil
+  }
+
+  pub fn list_operation_steps(job_id: String): Array(Array(String)) | ControlError {
+    st = self.prep("SELECT seq, label, status, detail, started_at, finished_at FROM operation_steps WHERE job_id = ?1 ORDER BY seq ASC")?
+    defer { _ = st.close() }
+    bind_t(st, 1, job_id)?
+    out: Array(Array(String)) = []
+    while step_checked(st)? {
+      out.push([
+        st.col_int(0).to_s(),
+        st.col_text(1),
+        st.col_text(2),
+        st.col_text(3),
+        st.col_int(4).to_s(),
+        st.col_int(5).to_s()
+      ])
+    }
+    out
+  }
+
+  // --- Optional Full-Backup Service (Garage S3 / S3-compatible) ---
+
+  pub fn upsert_backup_policy(
+    project_id: String,
+    target_kind: String,
+    target_id: String,
+    schedule: String,
+    retention_count: Int,
+    enabled: Bool
+  ): String | ControlError {
+    ts = time.now().unix_ms()
+    pid = "bkp_${random_token_hex(8)}"
+    ret = if retention_count >= 1 && retention_count <= 90 { retention_count } else { 7 }
+    st = self.prep("INSERT INTO backup_policies (id, project_id, target_kind, target_id, schedule, retention_count, enabled, last_run_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8) ON CONFLICT(target_kind, target_id) DO UPDATE SET schedule = excluded.schedule, retention_count = excluded.retention_count, enabled = excluded.enabled, updated_at = excluded.updated_at")?
+    defer { _ = st.close() }
+    bind_t(st, 1, pid)?
+    bind_t(st, 2, project_id)?
+    bind_t(st, 3, target_kind)?
+    bind_t(st, 4, target_id)?
+    bind_t(st, 5, schedule)?
+    bind_i(st, 6, ret)?
+    bind_i(st, 7, if enabled { 1 } else { 0 })?
+    bind_i(st, 8, ts)?
+    _ = step_checked(st)?
+    pid
+  }
+
+  pub fn list_backup_policies(project_id: String): Array(Array(String)) | ControlError {
+    st = self.prep("SELECT id, project_id, target_kind, target_id, schedule, retention_count, enabled, last_run_at FROM backup_policies WHERE project_id = ?1 ORDER BY updated_at DESC")?
+    defer { _ = st.close() }
+    bind_t(st, 1, project_id)?
+    out: Array(Array(String)) = []
+    while step_checked(st)? {
+      out.push([
+        st.col_text(0),
+        st.col_text(1),
+        st.col_text(2),
+        st.col_text(3),
+        st.col_text(4),
+        st.col_int(5).to_s(),
+        st.col_int(6).to_s(),
+        st.col_int(7).to_s()
+      ])
+    }
+    out
+  }
+
+  pub fn record_backup_run(
+    project_id: String,
+    target_kind: String,
+    target_id: String,
+    target_name: String,
+    object_key: String,
+    size_bytes: Int,
+    status: String,
+    error_msg: String = ""
+  ): String | ControlError {
+    rid = "bkr_${random_token_hex(8)}"
+    ts = time.now().unix_ms()
+    st = self.prep("INSERT INTO backup_runs (id, project_id, target_kind, target_id, target_name, object_key, size_bytes, status, error_msg, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)")?
+    defer { _ = st.close() }
+    bind_t(st, 1, rid)?
+    bind_t(st, 2, project_id)?
+    bind_t(st, 3, target_kind)?
+    bind_t(st, 4, target_id)?
+    bind_t(st, 5, target_name)?
+    bind_t(st, 6, object_key)?
+    bind_i(st, 7, size_bytes)?
+    bind_t(st, 8, status)?
+    bind_t(st, 9, error_msg)?
+    bind_i(st, 10, ts)?
+    _ = step_checked(st)?
+    st_p = self.prep("UPDATE backup_policies SET last_run_at = ?1 WHERE target_kind = ?2 AND target_id = ?3")?
+    defer { _ = st_p.close() }
+    bind_i(st_p, 1, ts)?
+    bind_t(st_p, 2, target_kind)?
+    bind_t(st_p, 3, target_id)?
+    _ = step_checked(st_p)?
+    rid
+  }
+
+  pub fn prune_backup_runs(target_kind: String, target_id: String, keep_n: Int): Int | ControlError {
+    k = if keep_n >= 1 { keep_n } else { 7 }
+    st = self.prep("SELECT id FROM backup_runs WHERE target_kind = ?1 AND target_id = ?2 AND status = 'done' ORDER BY created_at DESC LIMIT -1 OFFSET ?3")?
+    defer { _ = st.close() }
+    bind_t(st, 1, target_kind)?
+    bind_t(st, 2, target_id)?
+    bind_i(st, 3, k)?
+    to_del: Array(String) = []
+    while step_checked(st)? {
+      to_del.push(st.col_text(0))
+    }
+    for id in to_del {
+      st_d = self.prep("DELETE FROM backup_runs WHERE id = ?1")?
+      defer { _ = st_d.close() }
+      bind_t(st_d, 1, id)?
+      _ = step_checked(st_d)?
+    }
+    to_del.size
+  }
+
+  pub fn list_backup_runs(project_id: String): Array(Array(String)) | ControlError {
+    st = self.prep("SELECT id, project_id, target_kind, target_id, target_name, object_key, size_bytes, status, error_msg, created_at FROM backup_runs WHERE project_id = ?1 ORDER BY created_at DESC LIMIT 100")?
+    defer { _ = st.close() }
+    bind_t(st, 1, project_id)?
+    out: Array(Array(String)) = []
+    while step_checked(st)? {
+      out.push([
+        st.col_text(0),
+        st.col_text(1),
+        st.col_text(2),
+        st.col_text(3),
+        st.col_text(4),
+        st.col_text(5),
+        st.col_int(6).to_s(),
+        st.col_text(7),
+        st.col_text(8),
+        st.col_int(9).to_s()
+      ])
+    }
+    out
+  }
+
+  pub fn delete_backup_run(run_id: String, project_id: String): Bool | ControlError {
+    st_chk = self.prep("SELECT 1 FROM backup_runs WHERE id = ?1 AND project_id = ?2")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, run_id)?
+    bind_t(st_chk, 2, project_id)?
+    if !step_checked(st_chk)? { return false }
+    st = self.prep("DELETE FROM backup_runs WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, run_id)?
+    _ = step_checked(st)?
+    true
+  }
+
+  // --- Dedicated & Floating Public IP Pools ---
+
+  pub fn create_ip_pool_entry(cluster_id: String, ip_address: String, kind: String, price_cents_mo: Int, node_id: String = "", managed: Bool = true): String | ControlError {
+    id = "pip_${random_token_hex(8)}"
+    ts = time.now().unix_ms()
+    st = self.prep("INSERT INTO ip_pools (id, cluster_id, ip_address, kind, price_cents_mo, assigned_container_id, assigned_project_id, created_at, node_id, managed) VALUES (?1, ?2, ?3, ?4, ?5, '', '', ?6, ?7, ?8)")?
+    defer { _ = st.close() }
+    bind_t(st, 1, id)?
+    bind_t(st, 2, if cluster_id.strip().size > 0 { cluster_id.strip() } else { "cls_hil1" })?
+    bind_t(st, 3, ip_address.strip())?
+    bind_t(st, 4, kind.strip().to_lower())?
+    bind_i(st, 5, if price_cents_mo >= 0 { price_cents_mo } else { 0 })?
+    bind_i(st, 6, ts)?
+    bind_t(st, 7, node_id.strip())?
+    bind_i(st, 8, if managed { 1 } else { 0 })?
+    _ = step_checked(st)?
+    id
+  }
+
+  pub fn upsert_detected_node_public_ip(cluster_id: String, node_id: String, ip_address: String): Void | ControlError {
+    id = "pip_${random_token_hex(8)}"
+    ts = time.now().unix_ms()
+    st = self.prep("INSERT INTO ip_pools (id, cluster_id, ip_address, kind, price_cents_mo, assigned_container_id, assigned_project_id, created_at, node_id, managed) VALUES (?1, ?2, ?3, 'dedicated', 0, '', '', ?4, ?5, 0) ON CONFLICT(ip_address) DO NOTHING")?
+    defer { _ = st.close() }
+    bind_t(st, 1, id)?
+    bind_t(st, 2, if cluster_id.strip().size > 0 { cluster_id.strip() } else { "cls_hil1" })?
+    bind_t(st, 3, ip_address.strip())?
+    bind_i(st, 4, ts)?
+    bind_t(st, 5, node_id.strip())?
+    _ = step_checked(st)?
+  }
+
+  pub fn update_ip_pool_entry(
+    ip_id: String,
+    managed: Bool,
+    kind: String,
+    price_cents_mo: Int,
+    node_id: String,
+    cluster_id: String = ""
+  ): Bool | ControlError {
+    self.exec_sql("BEGIN IMMEDIATE;")?
+    tx_ok = false
+    defer { if !tx_ok { _ = self.exec_sql("ROLLBACK;") } }
+    st_chk = self.prep("SELECT assigned_container_id, kind, price_cents_mo, COALESCE(node_id, ''), cluster_id FROM ip_pools WHERE id = ?1")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, ip_id)?
+    if !step_checked(st_chk)? { return false }
+    cur_ctr = st_chk.col_text(0)
+    cur_node = st_chk.col_text(3)
+    req_node = node_id.strip()
+    if !managed && cur_ctr.size > 0 {
+      return ControlError.new_err("conflict: cannot turn off management while public IP is assigned to a cloud server")
+    }
+    if req_node.size > 0 && req_node != cur_node && cur_ctr.size > 0 {
+      return ControlError.new_err("conflict: cannot move public IP to another node while assigned to a cloud server")
+    }
+    eff_kind = if kind.strip().size > 0 { kind.strip().to_lower() } else { st_chk.col_text(1) }
+    eff_price = if price_cents_mo >= 0 { price_cents_mo } else { st_chk.col_int(2) }
+    eff_node = if req_node.size > 0 { req_node } else { cur_node }
+    eff_cluster = if cluster_id.strip().size > 0 { cluster_id.strip() } else { st_chk.col_text(4) }
+    st = self.prep("UPDATE ip_pools SET managed = ?1, kind = ?2, price_cents_mo = ?3, node_id = ?4, cluster_id = ?5 WHERE id = ?6")?
+    defer { _ = st.close() }
+    bind_i(st, 1, if managed { 1 } else { 0 })?
+    bind_t(st, 2, eff_kind)?
+    bind_i(st, 3, eff_price)?
+    bind_t(st, 4, eff_node)?
+    bind_t(st, 5, eff_cluster)?
+    bind_t(st, 6, ip_id)?
+    _ = step_checked(st)?
+    self.commit_or_rollback()?
+    tx_ok = true
+    true
+  }
+
+  pub fn list_ip_pool_entries(project_id: String = "", include_all: Bool = false): Array(Array(String)) | ControlError {
+    st = if include_all {
+      self.prep("SELECT ip.id, ip.cluster_id, ip.ip_address, ip.kind, ip.price_cents_mo, ip.assigned_container_id, ip.assigned_project_id, ip.created_at, COALESCE(ip.node_id, ''), COALESCE(ip.managed, 1), COALESCE(c.name, '') FROM ip_pools ip LEFT JOIN containers c ON c.id = ip.assigned_container_id ORDER BY ip.node_id, ip.kind, ip.ip_address")?
+    } else {
+      self.prep("SELECT ip.id, ip.cluster_id, ip.ip_address, ip.kind, ip.price_cents_mo, ip.assigned_container_id, ip.assigned_project_id, ip.created_at, COALESCE(ip.node_id, ''), COALESCE(ip.managed, 1), COALESCE(c.name, '') FROM ip_pools ip LEFT JOIN containers c ON c.id = ip.assigned_container_id WHERE COALESCE(ip.managed, 1) = 1 AND (ip.assigned_project_id = '' OR ip.assigned_project_id = ?1) ORDER BY ip.node_id, ip.kind, ip.ip_address")?
+    }
+    defer { _ = st.close() }
+    if !include_all { bind_t(st, 1, project_id)? }
+    out: Array(Array(String)) = []
+    while step_checked(st)? {
+      out.push([
+        st.col_text(0),
+        st.col_text(1),
+        st.col_text(2),
+        st.col_text(3),
+        st.col_int(4).to_s(),
+        st.col_text(5),
+        st.col_text(6),
+        st.col_int(7).to_s(),
+        st.col_text(8),
+        st.col_int(9).to_s(),
+        st.col_text(10)
+      ])
+    }
+    out
+  }
+
+  pub fn get_ip_pool_entry(ip_id: String): Array(String)? | ControlError {
+    st = self.prep("SELECT id, cluster_id, ip_address, kind, price_cents_mo, assigned_container_id, assigned_project_id, created_at, COALESCE(node_id, ''), COALESCE(managed, 1) FROM ip_pools WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, ip_id)?
+    if step_checked(st)? {
+      return [
+        st.col_text(0),
+        st.col_text(1),
+        st.col_text(2),
+        st.col_text(3),
+        st.col_int(4).to_s(),
+        st.col_text(5),
+        st.col_text(6),
+        st.col_int(7).to_s(),
+        st.col_text(8),
+        st.col_int(9).to_s()
+      ]
+    }
+    nil
+  }
+
+  pub fn container_has_assigned_public_ip(container_id: String): Bool | ControlError {
+    st = self.prep("SELECT COUNT(*) FROM ip_pools WHERE assigned_container_id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, container_id)?
+    if step_checked(st)? { return st.col_int(0) > 0 }
+    false
+  }
+
+  pub fn assign_public_ip(ip_id: String, container_id: String, project_id: String): Array(String)? | ControlError {
+    self.exec_sql("BEGIN IMMEDIATE;")?
+    tx_ok = false
+    defer { if !tx_ok { _ = self.exec_sql("ROLLBACK;") } }
+    st_chk = self.prep("SELECT kind, assigned_container_id, assigned_project_id, ip_address, cluster_id, COALESCE(managed, 1) FROM ip_pools WHERE id = ?1")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, ip_id)?
+    if !step_checked(st_chk)? { return nil }
+    kind = st_chk.col_text(0)
+    cur_ctr = st_chk.col_text(1)
+    cur_proj = st_chk.col_text(2)
+    pub_ip = st_chk.col_text(3)
+    cl_id = st_chk.col_text(4)
+    is_managed = st_chk.col_int(5) == 1
+    if !is_managed {
+      return ControlError.new_err("conflict: public IP is unmanaged — enable management before assigning")
+    }
+    if cur_ctr.size > 0 && cur_proj != project_id {
+      return ControlError.new_err("conflict: public IP is already assigned to another project")
+    }
+    if cur_ctr.size > 0 && kind != "floating" && cur_ctr != container_id {
+      return ControlError.new_err("conflict: dedicated IP must be unassigned before moving to another server")
+    }
+    st = self.prep("UPDATE ip_pools SET assigned_container_id = ?1, assigned_project_id = ?2 WHERE id = ?3")?
+    defer { _ = st.close() }
+    bind_t(st, 1, container_id)?
+    bind_t(st, 2, project_id)?
+    bind_t(st, 3, ip_id)?
+    _ = step_checked(st)?
+    self.commit_or_rollback()?
+    tx_ok = true
+    [pub_ip, cur_ctr, cur_proj, cl_id]
+  }
+
+  pub fn restore_public_ip_assignment(ip_id: String, container_id: String, project_id: String): Void | ControlError {
+    st = self.prep("UPDATE ip_pools SET assigned_container_id = ?1, assigned_project_id = ?2 WHERE id = ?3")?
+    defer { _ = st.close() }
+    bind_t(st, 1, container_id)?
+    bind_t(st, 2, project_id)?
+    bind_t(st, 3, ip_id)?
+    _ = step_checked(st)?
+  }
+
+  pub fn unassign_public_ip(ip_id: String): Bool | ControlError {
+    st = self.prep("UPDATE ip_pools SET assigned_container_id = '', assigned_project_id = '' WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, ip_id)?
+    _ = step_checked(st)?
+    true
+  }
+
+  pub fn delete_ip_pool_entry(ip_id: String): Bool | ControlError {
+    st_chk = self.prep("SELECT assigned_container_id FROM ip_pools WHERE id = ?1")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, ip_id)?
+    if !step_checked(st_chk)? { return false }
+    if st_chk.col_text(0).size > 0 {
+      return ControlError.new_err("conflict: unassign public IP before deleting from pool")
+    }
+    st = self.prep("DELETE FROM ip_pools WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, ip_id)?
+    _ = step_checked(st)?
+    true
+  }
+
+  // --- Custom LXC Templates & S3 Artifact Versioning ---
+
+  pub fn upsert_custom_template(
+    name: String,
+    source_container_id: String,
+    arch: String,
+    artifact_url: String,
+    sha256: String,
+    enabled: Bool
+  ): Array(String) | ControlError {
+    nm = name.strip().to_lower()
+    ts = time.now().unix_ms()
+    st_chk = self.prep("SELECT id, version FROM custom_templates WHERE name = ?1")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, nm)?
+    if step_checked(st_chk)? {
+      ex_id = st_chk.col_text(0)
+      next_v = st_chk.col_int(1) + 1
+      st_u = self.prep("UPDATE custom_templates SET source_container_id = ?1, arch = ?2, version = ?3, artifact_url = ?4, sha256 = ?5, enabled = ?6, updated_at = ?7 WHERE id = ?8")?
+      defer { _ = st_u.close() }
+      bind_t(st_u, 1, source_container_id)?
+      bind_t(st_u, 2, arch)?
+      bind_i(st_u, 3, next_v)?
+      bind_t(st_u, 4, artifact_url)?
+      bind_t(st_u, 5, sha256)?
+      bind_i(st_u, 6, if enabled { 1 } else { 0 })?
+      bind_i(st_u, 7, ts)?
+      bind_t(st_u, 8, ex_id)?
+      _ = step_checked(st_u)?
+      return [ex_id, next_v.to_s()]
+    }
+    id = "ctpl_${random_token_hex(8)}"
+    st = self.prep("INSERT INTO custom_templates (id, name, source_container_id, arch, version, artifact_url, sha256, enabled, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6, ?7, ?8, ?8)")?
+    defer { _ = st.close() }
+    bind_t(st, 1, id)?
+    bind_t(st, 2, nm)?
+    bind_t(st, 3, source_container_id)?
+    bind_t(st, 4, arch)?
+    bind_t(st, 5, artifact_url)?
+    bind_t(st, 6, sha256)?
+    bind_i(st, 7, if enabled { 1 } else { 0 })?
+    bind_i(st, 8, ts)?
+    _ = step_checked(st)?
+    [id, "1"]
+  }
+
+  pub fn list_custom_templates(only_enabled: Bool = true): Array(Array(String)) | ControlError {
+    st = if only_enabled {
+      self.prep("SELECT id, name, source_container_id, arch, version, artifact_url, sha256, enabled, updated_at FROM custom_templates WHERE enabled = 1 ORDER BY name")?
+    } else {
+      self.prep("SELECT id, name, source_container_id, arch, version, artifact_url, sha256, enabled, updated_at FROM custom_templates ORDER BY name")?
+    }
+    defer { _ = st.close() }
+    out: Array(Array(String)) = []
+    while step_checked(st)? {
+      out.push([
+        st.col_text(0),
+        st.col_text(1),
+        st.col_text(2),
+        st.col_text(3),
+        st.col_int(4).to_s(),
+        st.col_text(5),
+        st.col_text(6),
+        st.col_int(7).to_s(),
+        st.col_int(8).to_s()
+      ])
+    }
+    out
+  }
+
+  pub fn delete_custom_template(tid: String): Bool | ControlError {
+    st_chk = self.prep("SELECT 1 FROM custom_templates WHERE id = ?1")?
+    defer { _ = st_chk.close() }
+    bind_t(st_chk, 1, tid)?
+    if !step_checked(st_chk)? { return false }
+    st = self.prep("DELETE FROM custom_templates WHERE id = ?1")?
+    defer { _ = st.close() }
+    bind_t(st, 1, tid)?
+    _ = step_checked(st)?
+    true
+  }
+
+  pub fn update_container_bandwidth(container_id: String, bandwidth_mbps: Int): Void | ControlError {
+    st = self.prep("UPDATE containers SET bandwidth_mbps = ?1 WHERE id = ?2")?
+    defer { _ = st.close() }
+    bind_i(st, 1, if bandwidth_mbps >= 0 { bandwidth_mbps } else { 0 })?
+    bind_t(st, 2, container_id)?
+    _ = step_checked(st)?
+  }
+
+  pub fn list_recent_operation_jobs(user_id: String, is_admin_flag: Bool, limit: Int = 25): Array(Array(String)) | ControlError {
+    lim = if limit > 0 && limit <= 100 { limit } else { 25 }
+    st = if is_admin_flag {
+      self.prep("SELECT id, project_id, user_id, kind, title, status, error_msg, created_at, updated_at FROM operation_jobs ORDER BY created_at DESC LIMIT ?1")?
+    } else {
+      self.prep("SELECT id, project_id, user_id, kind, title, status, error_msg, created_at, updated_at FROM operation_jobs WHERE user_id = ?2 ORDER BY created_at DESC LIMIT ?1")?
+    }
+    defer { _ = st.close() }
+    bind_i(st, 1, lim)?
+    if !is_admin_flag { bind_t(st, 2, user_id)? }
+    out: Array(Array(String)) = []
+    while step_checked(st)? {
+      out.push([
+        st.col_text(0),
+        st.col_text(1),
+        st.col_text(2),
+        st.col_text(3),
+        st.col_text(4),
+        st.col_text(5),
+        st.col_text(6),
+        st.col_int(7).to_s(),
+        st.col_int(8).to_s()
+      ])
+    }
+    out
+  }
+}
+
+fn known_template_version_prefix(distro: String, rel: String): String {
+  if distro == "ubuntu" {
+    if rel == "resolute" { return "26.04" }
+    if rel == "plucky" { return "25.04" }
+    if rel == "oracular" { return "24.10" }
+    if rel == "noble" { return "24.04" }
+    if rel == "jammy" { return "22.04" }
+    if rel == "focal" { return "20.04" }
+  }
+  if distro == "debian" {
+    if rel == "forky" { return "14" }
+    if rel == "trixie" { return "13" }
+    if rel == "bookworm" { return "12" }
+    if rel == "bullseye" { return "11" }
+  }
+  ""
+}
+
+fn db_parse_ipv4_u32(ip: String): Int? {
+  octs = ip.strip().split(".")
+  if octs.size != 4 { return nil }
+  acc = 0
+  for o in octs {
+    if o.size == 0 || o.size > 3 { return nil }
+    if o.size > 1 && o.starts_with("0") { return nil }
+    v = o.to_i() ?? -1
+    if v < 0 || v > 255 { return nil }
+    acc = (acc << 8) | v
+  }
+  acc
+}
+
+fn db_first_free_ipv4_in_cidr(cidr: String, used_ips: Hash(String, Bool)): String? {
+  parts = cidr.strip().split("/")
+  if parts.size != 2 { return nil }
+  net_u32 = switch db_parse_ipv4_u32(parts[0]) {
+    case n: Int { n }
+    case nil { return nil }
+  }
+  prefix = parts[1].to_i() ?? -1
+  if prefix < 8 || prefix > 30 { return nil }
+  host_bits = 32 - prefix
+  host_mask = (1 << host_bits) - 1
+  net_mask = 4294967295 - host_mask
+  net_addr = net_u32 & net_mask
+  bcast_addr = net_addr | host_mask
+  // Start at net_addr + 2 (reserve network address and .1 gateway).
+  cand = net_addr + 2
+  while cand < bcast_addr {
+    a = (cand >> 24) & 255
+    b = (cand >> 16) & 255
+    c = (cand >> 8) & 255
+    d = cand & 255
+    if a != 127 && !(a == 169 && b == 254) {
+      ip = "${a}.${b}.${c}.${d}"
+      if !used_ips.has(ip) {
+        return ip
+      }
+    }
+    cand = cand + 1
+  }
+  nil
 }

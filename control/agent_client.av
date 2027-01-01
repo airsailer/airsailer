@@ -543,6 +543,31 @@ pub class AgentClient {
     self.call_ok_with(fn_use, "POST", node.agent_url, "/v1/containers/${name}/clone", b.end().to_s(), token)
   }
 
+  pub fn exec_container(
+    node: NodeRow,
+    name: String,
+    program: String,
+    args: Array(String),
+    token: String = ""
+  ): Int | ControlError {
+    if !is_valid_agent_segment(name) {
+      return ControlError.new_err("invalid container name: '${name}'")
+    }
+    b = json.Json.object()
+    b.set("program", program)
+    _ = b.key("args").arr()
+    for a in args {
+      _ = b.add(a)
+    }
+    _ = b.end()
+    fn_use = self.long_call_fn ?? self.call_fn
+    raw = self.call_ok_with(fn_use, "POST", node.agent_url, "/v1/containers/${name}/exec", b.end().to_s(), token)?
+    switch json.Json.parse(raw) {
+      case doc: json.Json { doc.int("exit_code") ?? 0 }
+      case json.JsonError { 0 }
+    }
+  }
+
   pub fn reconcile_proxy(node: NodeRow, proxy_json: String, token: String = ""): String | ControlError {
     self.call_ok("POST", node.agent_url, "/v1/proxies/reconcile", proxy_json, token)
   }
@@ -596,6 +621,27 @@ pub class AgentClient {
     b = json.Json.object()
     b.set("token", chal_token)
     self.call_ok("DELETE", node.agent_url, "/v1/acme/challenge", b.end().to_s(), auth_token)
+  }
+
+  pub fn apply_firewall_isolation(node: NodeRow, spec_json: String, token: String = ""): String | ControlError {
+    self.call_ok("POST", node.agent_url, "/v1/firewall/isolation", spec_json, token)
+  }
+
+  pub fn set_container_bandwidth(node: NodeRow, name: String, bandwidth_mbps: Int, token: String = ""): String | ControlError {
+    if !is_valid_agent_segment(name) {
+      return ControlError.new_err("invalid container name '${name}'")
+    }
+    b = json.Json.object()
+    b.set("bandwidth_mbps", bandwidth_mbps)
+    self.call_ok("POST", node.agent_url, "/v1/containers/${name}/bandwidth", b.end().to_s(), token)
+  }
+
+  pub fn apply_dedicated_ip_nat(node: NodeRow, public_ip: String, container_ip: String, remove: Bool, token: String = ""): String | ControlError {
+    b = json.Json.object()
+    b.set("public_ip", public_ip)
+    b.set("container_ip", container_ip)
+    b.set("remove", remove)
+    self.call_ok("POST", node.agent_url, "/v1/network/dedicated-ip", b.end().to_s(), token)
   }
 
   pub fn fanout_reconcile_proxy(

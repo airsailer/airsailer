@@ -1,0 +1,215 @@
+// Lightweight, zero-dependency pure-Avant TOML parser for declarative Airsailer
+// IaC + CaC project manifests and custom PaaS recipes.
+// Supports [section] tables, [[array_of_tables]], strings, ints, bools, and arrays.
+
+import control.crypto { ControlError }
+
+pub class TomlDoc {
+  pub scalars: Hash(String, String)
+  pub arrays: Hash(String, Array(String))
+  pub table_arrays: Hash(String, Array(Hash(String, String)))
+
+  fn initialize(self.scalars, self.arrays, self.table_arrays) {
+  }
+
+  pub fn str(section: String, key: String): String? {
+    full = if section.size > 0 { "${section}.${key}" } else { key }
+    self.scalars.get(full)
+  }
+
+  pub fn int(section: String, key: String): Int? {
+    if v = self.str(section, key) {
+      return v.to_i()
+    }
+    nil
+  }
+
+  pub fn bool(section: String, key: String): Bool? {
+    if v = self.str(section, key) {
+      if v == "true" { return true }
+      if v == "false" { return false }
+    }
+    nil
+  }
+
+  pub fn str_array(section: String, key: String): Array(String) {
+    full = if section.size > 0 { "${section}.${key}" } else { key }
+    self.arrays.get(full) ?? []
+  }
+
+  pub fn tables(name: String): Array(Hash(String, String)) {
+    self.table_arrays.get(name) ?? []
+  }
+}
+
+fn strip_toml_comment(line: String): String {
+  in_dq = false
+  in_sq = false
+  esc = false
+  bs = line.bytes
+  for i in 0..bs.size {
+    b = bs[i]
+    if esc {
+      esc = false
+      continue
+    }
+    if in_dq {
+      if b == 92 { esc = true } else if b == 34 { in_dq = false }
+    } else if in_sq {
+      if b == 39 { in_sq = false }
+    } else {
+      if b == 34 {
+        in_dq = true
+      } else if b == 39 {
+        in_sq = true
+      } else if b == 35 {
+        return line.slice(0, i)
+      }
+    }
+  }
+  line
+}
+
+fn unquote_toml_value(raw: String): String | ControlError {
+  v = raw.strip()
+  if v.size >= 2 && v.starts_with("\"") && v.ends_with("\"") {
+    inner = v.slice(1, v.size - 1)
+    out = Buf.new()
+    bs = inner.bytes
+    i = 0
+    while i < bs.size {
+      b = bs[i]
+      if b == 92 && i + 1 < bs.size {
+        nx = bs[i + 1]
+        if nx == 110 {
+          out.push_byte(10)
+        } else if nx == 114 {
+          out.push_byte(13)
+        } else if nx == 116 {
+          out.push_byte(9)
+        } else {
+          out.push_byte(nx)
+        }
+        i = i + 2
+      } else {
+        out.push_byte(b)
+        i = i + 1
+      }
+    }
+    return out.to_s()
+  }
+  if v.size >= 2 && v.starts_with("'") && v.ends_with("'") {
+    return v.slice(1, v.size - 1)
+  }
+  v
+}
+
+fn parse_toml_array(raw: String): Array(String) | ControlError {
+  inner = raw.slice(1, raw.size - 1).strip()
+  out: Array(String) = []
+  if inner.size == 0 { return out }
+  cur = Buf.new()
+  in_dq = false
+  in_sq = false
+  esc = false
+  bs = inner.bytes
+  for i in 0..bs.size {
+    b = bs[i]
+    if esc {
+      cur.push_byte(b)
+      esc = false
+      continue
+    }
+    if in_dq {
+      cur.push_byte(b)
+      if b == 92 { esc = true } else if b == 34 { in_dq = false }
+    } else if in_sq {
+      cur.push_byte(b)
+      if b == 39 { in_sq = false }
+    } else if b == 44 {
+      item = unquote_toml_value(cur.to_s())?
+      if item.size > 0 { out.push(item) }
+      cur = Buf.new()
+    } else {
+      if b == 34 { in_dq = true } else if b == 39 { in_sq = true }
+      cur.push_byte(b)
+    }
+  }
+  tail = cur.to_s().strip()
+  if tail.size > 0 {
+    out.push(unquote_toml_value(tail)?)
+  }
+  out
+}
+
+pub fn parse_toml(src: String): TomlDoc | ControlError {
+  scalars = Hash(String, String).new()
+  arrays = Hash(String, Array(String)).new()
+  table_arrays = Hash(String, Array(Hash(String, String))).new()
+
+  cur_section = ""
+  cur_arr_name = ""
+  cur_arr_entry: Hash(String, String)? = nil
+
+  lines = src.split("\n")
+  for line_idx in 0..lines.size {
+    raw_line = strip_toml_comment(lines[line_idx]).strip()
+    if raw_line.size == 0 { continue }
+
+    if raw_line.starts_with("[[") && raw_line.ends_with("]]") {
+      name = raw_line.slice(2, raw_line.size - 2).strip()
+      if name.size == 0 {
+        return ControlError.new_err("empty [[table]] header at line ${line_idx + 1}")
+      }
+      cur_section = ""
+      cur_arr_name = name
+      entry = Hash(String, String).new()
+      if existing = table_arrays.get(name) {
+        existing.push(entry)
+      } else {
+        table_arrays[name] = [entry]
+      }
+      cur_arr_entry = entry
+      continue
+    }
+
+    if raw_line.starts_with("[") && raw_line.ends_with("]") {
+      sec = raw_line.slice(1, raw_line.size - 1).strip()
+      if sec.size == 0 {
+        return ControlError.new_err("empty [section] header at line ${line_idx + 1}")
+      }
+      cur_section = sec
+      cur_arr_name = ""
+      cur_arr_entry = nil
+      continue
+    }
+
+    eq = switch raw_line.index_of("=") {
+      case idx: Int { idx }
+      case nil { return ControlError.new_err("expected key = value at line ${line_idx + 1}") }
+    }
+    key = raw_line.slice(0, eq).strip()
+    val_raw = raw_line.slice(eq + 1, raw_line.size).strip()
+    if key.size == 0 {
+      return ControlError.new_err("empty key at line ${line_idx + 1}")
+    }
+
+    if entry = cur_arr_entry {
+      _ = cur_arr_name
+      if val_raw.starts_with("[") && val_raw.ends_with("]") {
+        arr = parse_toml_array(val_raw)?
+        entry[key] = arr.join(",")
+      } else {
+        entry[key] = unquote_toml_value(val_raw)?
+      }
+    } else {
+      full_key = if cur_section.size > 0 { "${cur_section}.${key}" } else { key }
+      if val_raw.starts_with("[") && val_raw.ends_with("]") {
+        arrays[full_key] = parse_toml_array(val_raw)?
+      } else {
+        scalars[full_key] = unquote_toml_value(val_raw)?
+      }
+    }
+  }
+  TomlDoc.new(scalars, arrays, table_arrays)
+}

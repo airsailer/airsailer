@@ -3,6 +3,7 @@
 // sync, targeted ACME HTTP-01 challenge management, and container fstrim.
 
 import std.crypto
+import std.fs
 import std.http
 import std.json
 import std.process
@@ -172,6 +173,9 @@ pub class AgentService {
     if method == "POST" && path == "/v1/firewall/isolation" {
       return self.handle_firewall_isolation(body_str)
     }
+    if method == "POST" && path == "/v1/network/dedicated-ip" {
+      return self.handle_dedicated_ip_nat(body_str)
+    }
 
     // Container-scoped routes: /v1/containers/<name>/<action>
     if path.starts_with("/v1/containers/") {
@@ -190,13 +194,27 @@ pub class AgentService {
           return self.handle_container_stats(name)
         }
         if method == "POST" && action == "start" {
-          return void_result(self.sail.start(name))
+          res = self.sail.start(name)
+          switch res {
+            case err: SailError { return json_err(400, err.message()) }
+            else {
+              self.enable_container_veth_proxy_arp(name)
+              return json_ok("{\"ok\":true}")
+            }
+          }
         }
         if method == "POST" && action == "stop" {
           return void_result(self.sail.stop(name))
         }
         if method == "POST" && action == "restart" {
-          return void_result(self.sail.restart(name))
+          res = self.sail.restart(name)
+          switch res {
+            case err: SailError { return json_err(400, err.message()) }
+            else {
+              self.enable_container_veth_proxy_arp(name)
+              return json_ok("{\"ok\":true}")
+            }
+          }
         }
         if method == "POST" && action == "resize" {
           return self.handle_container_resize(name, body_str)
@@ -207,16 +225,120 @@ pub class AgentService {
         if method == "POST" && action == "exec" {
           return self.handle_container_exec(name, body_str)
         }
+        if method == "POST" && action == "bandwidth" {
+          return self.handle_container_bandwidth(name, body_str)
+        }
       }
     }
 
     json_err(404, "not found")
   }
 
+  fn detect_host_arch: String {
+    switch CommandRunner.system().run("uname", ["-m"]) {
+      case out: process.Output {
+        if out.status == 0 {
+          m = out.stdout.strip()
+          if m == "x86_64" || m == "amd64" { return "amd64" }
+          if m == "aarch64" || m == "arm64" { return "arm64" }
+          if m.size > 0 { return m }
+        }
+      }
+      case SailError { }
+    }
+    "amd64"
+  }
+
+  fn detect_public_ipv6: String {
+    switch CommandRunner.system().run("ip", ["-6", "-o", "addr", "show", "scope", "global"]) {
+      case out: process.Output {
+        if out.status == 0 {
+          for line in out.stdout.split("\n") {
+            toks = line.strip().split(" ")
+            for i in 0..toks.size {
+              if toks[i] == "inet6" && i + 1 < toks.size {
+                raw = toks[i + 1].strip()
+                ip = if idx = raw.index_of("/") { raw.slice(0, idx) } else { raw }
+                low = ip.to_lower()
+                if ip.size > 0 && ip != "::1" && !low.starts_with("fe80:") && !low.starts_with("fc") && !low.starts_with("fd") {
+                  return ip
+                }
+              }
+            }
+          }
+        }
+      }
+      case SailError { }
+    }
+    ""
+  }
+
+  fn detect_public_ipv4s: Array(String) {
+    out: Array(String) = []
+    switch CommandRunner.system().run("ip", ["-4", "-o", "addr", "show", "scope", "global"]) {
+      case res: process.Output {
+        if res.status == 0 {
+          for line in res.stdout.split("\n") {
+            toks = line.strip().split(" ")
+            for i in 0..toks.size {
+              if toks[i] == "inet" && i + 1 < toks.size {
+                raw = toks[i + 1].strip()
+                ip = if idx = raw.index_of("/") { raw.slice(0, idx) } else { raw }
+                parts = ip.split(".")
+                if parts.size != 4 { continue }
+                o0 = parts[0].to_i() ?? -1
+                o1 = parts[1].to_i() ?? -1
+                if o0 <= 0 || o0 == 10 || o0 == 127 || o0 >= 224 { continue }
+                if o0 == 169 && o1 == 254 { continue }
+                if o0 == 172 && o1 >= 16 && o1 <= 31 { continue }
+                if o0 == 192 && o1 == 168 { continue }
+                if o0 == 100 && o1 >= 64 && o1 <= 127 { continue }
+                if !out.has(ip) { out.push(ip) }
+              }
+            }
+          }
+        }
+      }
+      case SailError { }
+    }
+    out
+  }
+
   fn render_host_status_json: String {
     hs = self.sail.host_status()
     b = json.Json.object()
     b.set("node_id", self.config.node_id)
+    b.set("arch", self.detect_host_arch())
+    b.set("public_ipv6", self.detect_public_ipv6())
+    _ = b.key("detected_public_ips").arr()
+    for pip in self.detect_public_ipv4s() { _ = b.add(pip) }
+    _ = b.end()
+    hdd_tot_gb = 0
+    hdd_used_gb = 0
+    if self.config.lvm_hdd_vg.size > 0 && self.config.lvm_hdd_thinpool.size > 0 {
+      target_hdd = "${self.config.lvm_hdd_vg}/${self.config.lvm_hdd_thinpool}"
+      if hout = CommandRunner.system().run("lvs", ["--noheadings", "--nosuffix", "--units", "b", "-o", "lv_size,data_percent", "--", target_hdd]) {
+        if hout.status == 0 {
+          toks: Array(String) = []
+          for p in hout.stdout.strip().split(" ") {
+            s = p.strip()
+            if s.size > 0 { toks.push(s) }
+          }
+          if toks.size >= 2 {
+            hb = toks[0].to_i() ?? 0
+            hp = toks[1].to_f() ?? 0.0
+            if hb > 0 {
+              hdd_tot_gb = hb / 1073741824
+              hdd_used_gb = ((hdd_tot_gb.to_f() * hp) / 100.0).to_i()
+            }
+          }
+        }
+      }
+    }
+    tiers = if hdd_tot_gb > 0 { "ssd,hdd" } else { "ssd" }
+    b.set("hdd_total_gb", hdd_tot_gb)
+    b.set("hdd_used_gb", hdd_used_gb)
+    b.set("storage_tiers", tiers)
     b.set("lxc_available", hs.lxc_available)
     b.set("lxc_version", hs.lxc_version)
     b.set("lxcfs_healthy", hs.lxcfs.healthy)
@@ -282,9 +404,10 @@ pub class AgentService {
           }
           case nil { self.config.network_mode }
         }
+        default_link = if mode == NetworkMode.veth_routed { "" } else { self.config.public_iface }
         nets.push(Network {
           mode: mode,
-          link: item.str("link") ?? self.config.public_iface,
+          link: item.str("link") ?? default_link,
           ip: item.str("ip") ?? "",
           gateway: item.str("gateway") ?? "dev",
           l2proxy: item.bool("l2proxy") ?? true,
@@ -307,8 +430,26 @@ pub class AgentService {
       autostart: autostart
     }
 
+    for net_cfg in nets {
+      if net_cfg.ip.size > 0 {
+        iface = if net_cfg.link.size > 0 { net_cfg.link } else { self.config.public_iface }
+        cleanup_stale_ipvlan_host_state(net_cfg.ip, iface)
+      }
+    }
+
     switch self.sail.create(spec) {
       case ci: ContainerInfo {
+        if nets.size > 0 && ci.state == "RUNNING" {
+          for net_cfg in nets {
+            if net_cfg.mode == NetworkMode.veth_routed && net_cfg.ip.size > 0 {
+              enable_veth_proxy_arp_for_ip(net_cfg.ip)
+            }
+          }
+          pin_script = build_static_network_pin_script(nets)
+          if pin_script.size > 0 {
+            _ = self.sail.exec(name, "/bin/sh", ["-c", pin_script])
+          }
+        }
         b = json.Json.object()
         b.set("name", ci.name)
         b.set("state", ci.state)
@@ -355,8 +496,39 @@ pub class AgentService {
     }
   }
 
+  fn enable_container_veth_proxy_arp(name: String) {
+    if !is_valid_agent_segment(name) {
+      return
+    }
+    cfg_path = "${self.config.lxc_base_path}/${name}/config"
+    ips: Array(String) = switch fs.read(cfg_path) {
+      case text: String { extract_lxc_config_ips(text) }
+      case IoError { [] }
+    }
+    for ip in ips {
+      enable_veth_proxy_arp_for_ip(ip)
+    }
+  }
+
   fn handle_container_destroy(name: String): http.Response {
-    void_result(self.sail.destroy(name, true))
+    if !is_valid_agent_segment(name) {
+      return json_err(400, "invalid container name '${name}'")
+    }
+    cfg_path = "${self.config.lxc_base_path}/${name}/config"
+    ips: Array(String) = switch fs.read(cfg_path) {
+      case text: String { extract_lxc_config_ips(text) }
+      case IoError { [] }
+    }
+    res = self.sail.destroy(name, true)
+    switch res {
+      case err: SailError { json_err(400, err.message()) }
+      else {
+        for ip in ips {
+          cleanup_stale_ipvlan_host_state(ip, self.config.public_iface)
+        }
+        json_ok("{\"ok\":true}")
+      }
+    }
   }
 
   fn handle_container_resize(name: String, body: String): http.Response {
@@ -406,12 +578,8 @@ pub class AgentService {
       }
     }
 
-    if gb > 0 {
-      switch self.sail.resize_disk(name, gb, fstype) {
-        case err: SailError { return json_err(400, err.message()) }
-        else { }
-      }
-    }
+    // Apply reversible RAM/cgroup2 resize before irreversible LVM disk extension so a live
+    // cgroup failure never leaves disk expanded out-of-sync with control-plane metadata.
     if ram_mb > 0 {
       ed = switch LxcConfigEditor.load(cfg_path) {
         case e: LxcConfigEditor { e }
@@ -435,6 +603,12 @@ pub class AgentService {
           }
           else { }
         }
+      }
+    }
+    if gb > 0 {
+      switch self.sail.resize_disk(name, gb, fstype) {
+        case err: SailError { return json_err(400, err.message()) }
+        else { }
       }
     }
     json_ok("{\"ok\":true}")
@@ -649,7 +823,54 @@ pub class AgentService {
         })
       }
     }
-    void_result(AgentFirewall.system().apply_isolation(cidr, pols))
+    flush_ips: Array(String) = []
+    if f_iter = doc.arr("flush_ips") {
+      for f in f_iter {
+        if s = f.str() { flush_ips.push(s) }
+      }
+    }
+    void_result(AgentFirewall.system().apply_isolation(cidr, pols, flush_ips))
+  }
+
+  fn handle_dedicated_ip_nat(body: String): http.Response {
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return json_err(400, "invalid JSON: ${err.message}") }
+    }
+    pub_ip = (doc.str("public_ip") ?? "").strip()
+    ctr_ip = (doc.str("container_ip") ?? "").strip()
+    rem = doc.bool("remove") ?? false
+    void_result(NetReconciler.system().apply_dedicated_ip_nat(pub_ip, ctr_ip, rem))
+  }
+
+  fn handle_container_bandwidth(name: String, body: String): http.Response {
+    if !is_valid_agent_segment(name) {
+      return json_err(400, "invalid container name '${name}'")
+    }
+    doc = switch json.Json.parse(body) {
+      case v: json.Json { v }
+      case err: json.JsonError { return json_err(400, "invalid JSON: ${err.message}") }
+    }
+    mbps = doc.int("bandwidth_mbps") ?? -1
+    if mbps < 0 || mbps > 100000 {
+      return json_err(400, "bandwidth_mbps must be in 0..100000")
+    }
+    cfg_text = switch fs.read("${self.config.lxc_base_path}/${name}/config") {
+      case s: String { s }
+      else { return json_err(404, "container config not found for '${name}'") }
+    }
+    ips = extract_lxc_config_ips(cfg_text)
+    if ips.size == 0 {
+      return json_err(404, "no container IP found for '${name}'")
+    }
+    veth = ""
+    if out = CommandRunner.system().run("ip", ["route", "get", ips[0]]) {
+      if out.status == 0 { veth = parse_veth_route_dev(out.stdout) }
+    }
+    if veth.size == 0 {
+      return json_err(404, "no active veth interface found for '${name}'")
+    }
+    void_result(NetReconciler.system().apply_veth_bandwidth(veth, mbps))
   }
 
   fn handle_acme_challenge(body: String, remove: Bool): http.Response {
@@ -700,5 +921,123 @@ fn void_result(res: Void | SailError): http.Response {
   switch res {
     case err: SailError { json_err(400, err.message()) }
     else { json_ok("{\"ok\":true}") }
+  }
+}
+
+pub fn strip_ip_cidr(addr: String): String {
+  s = addr.strip()
+  raw = if slash = s.index_of("/") {
+    s.slice(0, slash).strip()
+  } else {
+    s
+  }
+  bs = raw.bytes
+  if bs.size < 7 || bs.size > 15 {
+    return ""
+  }
+  dots = 0
+  for i in 0..bs.size {
+    b = bs[i]
+    if b == 46 {
+      dots += 1
+    } else if b < 48 || b > 57 {
+      return ""
+    }
+  }
+  if dots != 3 || bs[0] == 46 || bs[bs.size - 1] == 46 {
+    return ""
+  }
+  raw
+}
+
+pub fn extract_lxc_config_ips(cfg_text: String): Array(String) {
+  out: Array(String) = []
+  for line in cfg_text.split("\n") {
+    s = line.strip()
+    if s.starts_with("lxc.net.") && s.contains(".ipv4.address") {
+      if eq = s.index_of("=") {
+        val = s.slice(eq + 1, s.size).strip()
+        // LXC ipv4.address may have an optional trailing broadcast address after whitespace.
+        tok = if sp = val.index_of(" ") { val.slice(0, sp) } else { val }
+        clean = strip_ip_cidr(tok)
+        if clean.size > 0 {
+          out.push(clean)
+        }
+      }
+    }
+  }
+  out
+}
+
+fn cleanup_stale_ipvlan_host_state(ip: String, iface: String) {
+  clean = strip_ip_cidr(ip)
+  if clean.size > 0 {
+    _ = process.output("ip", ["route", "del", clean, "dev", "lo"])
+    if iface.size > 0 {
+      _ = process.output("ip", ["neigh", "del", "proxy", clean, "dev", iface])
+    }
+  }
+}
+
+pub fn build_static_network_pin_script(nets: Array(Network)): String {
+  has_ip = false
+  restore_cmds = ""
+  for n in nets {
+    clean_ip = strip_ip_cidr(n.ip)
+    if clean_ip.size == 0 {
+      continue
+    }
+    ifname = if is_valid_template_token(n.name) { n.name } else { "eth0" }
+    has_ip = true
+    restore_cmds = "${restore_cmds}ip link set dev ${ifname} up 2>/dev/null || true; ip addr replace ${clean_ip}/32 dev ${ifname} 2>/dev/null || true; "
+    if n.gateway == "dev" || n.gateway.size == 0 {
+      restore_cmds = "${restore_cmds}ip route replace default dev ${ifname} 2>/dev/null || true; "
+    } else {
+      gw = strip_ip_cidr(n.gateway)
+      if gw.size > 0 {
+        restore_cmds = "${restore_cmds}ip route replace default via ${gw} dev ${ifname} 2>/dev/null || true; "
+      }
+    }
+  }
+  if !has_ip {
+    return ""
+  }
+  // Prevent systemd-networkd / systemd-resolved inside Debian/Ubuntu LXC images
+  // from flushing liblxc-assigned static IPs or leaving a dangling resolv.conf symlink.
+  "mkdir -p /etc/systemd/network && printf '[Match]\\nName=eth*\\n\\n[Link]\\nUnmanaged=yes\\n' > /etc/systemd/network/00-airsailer-unmanaged.network; systemctl disable --now systemd-networkd.service systemd-networkd.socket 2>/dev/null || true; rm -f /etc/resolv.conf && printf 'nameserver 1.1.1.1\\nnameserver 8.8.8.8\\n' > /etc/resolv.conf; ${restore_cmds}true"
+}
+
+pub fn parse_veth_route_dev(ip_route_out: String): String {
+  for line in ip_route_out.split("\n") {
+    toks = line.strip().split(" ")
+    i = 0
+    while i + 1 < toks.size {
+      if toks[i] == "dev" {
+        dev = toks[i + 1].strip()
+        if dev.starts_with("veth") && is_valid_template_token(dev) {
+          return dev
+        }
+      }
+      i += 1
+    }
+  }
+  ""
+}
+
+fn enable_veth_proxy_arp_for_ip(ip: String) {
+  clean = strip_ip_cidr(ip)
+  if clean.size == 0 {
+    return
+  }
+  switch process.output("ip", ["-o", "route", "show", clean]) {
+    case out: process.Output {
+      if out.status == 0 {
+        dev = parse_veth_route_dev(out.stdout)
+        if dev.size > 0 {
+          _ = fs.write("/proc/sys/net/ipv4/conf/${dev}/proxy_arp", "1\n")
+        }
+      }
+    }
+    else { }
   }
 }

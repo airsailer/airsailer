@@ -12,8 +12,14 @@ import agent.nginx_reconciler {
   render_proxy_config,
   upstream_name
 }
-import agent.server { AgentService }
-import agent.setup { SetupRunner, StepStatus }
+import agent.server {
+  AgentService,
+  build_static_network_pin_script,
+  extract_lxc_config_ips,
+  parse_veth_route_dev,
+  strip_ip_cidr
+}
+import agent.setup { DetectedDisks, NginxSizing, SetupRunner, StepStatus, compute_nginx_sizing, parse_lsblk_disks, render_nginx_main_conf }
 import sail_containers {
   Client,
   ClientConfig,
@@ -21,6 +27,8 @@ import sail_containers {
   LxcDriver,
   LxcfsChecker,
   LxcfsHealth,
+  Network,
+  NetworkMode,
   SailError,
   StorageDriver,
   StorageMode
@@ -38,6 +46,16 @@ fn make_tmp(prefix: String): String {
 
 fn main {
   t = testing.Test.new()
+
+  t.test("parse_lsblk_disks classifies unmounted SSD vs HDD disks", () {
+    sample = "nvme0n1 0 disk /\nnvme1n1 0 disk\nsda 1 disk\nsdb 1 part /mnt/data\n"
+    d = parse_lsblk_disks(sample)
+    t.check_eq(d.ssd_devs.size, 1, "1 unmounted SSD")
+    t.check_eq(d.ssd_devs[0], "/dev/nvme1n1", "nvme1n1 detected as SSD")
+    t.check_eq(d.hdd_devs.size, 1, "1 unmounted HDD")
+    t.check_eq(d.hdd_devs[0], "/dev/sda", "sda detected as HDD")
+    nil
+  })
 
   t.test("net_reconciler: idempotent ip_forward, NAT, and peer routes", () {
     t.check(is_valid_cidr_or_ip("10.0.0.0/23"), "valid cidr")
@@ -63,11 +81,11 @@ fn main {
       case err: SailError { t.fail(err.message()) }
       else { }
     }
-    // 1 sysctl + 3x(check+add) iptables + 2 ip route replace = 9 commands
-    t.check_eq(cmds.size, 9, "9 commands on fresh host")
+    // 1 sysctl + 1 legacy-NAT check + 3x(check+add) iptables + 2 ip route replace = 10 commands
+    t.check_eq(cmds.size, 10, "10 commands on fresh host")
     t.check(cmds[0].starts_with("sysctl -w net.ipv4.ip_forward=1"), "sysctl first")
-    t.check(cmds[7].starts_with("ip route replace 10.0.2.0/23 via 192.168.0.2 dev enp1s1"), "10G peer route")
-    t.check(cmds[8].starts_with("ip route replace 10.0.4.0/23 via 192.168.0.3 dev wg0"), "wireguard peer route")
+    t.check(cmds[8].starts_with("ip route replace 10.0.2.0/23 via 192.168.0.2 dev enp1s1"), "10G peer route")
+    t.check(cmds[9].starts_with("ip route replace 10.0.4.0/23 via 192.168.0.3 dev wg0"), "wireguard peer route")
     nil
   })
 
@@ -663,6 +681,121 @@ fn main {
 
     sr_loc = SetupRunner.create(AgentConfig.local_defaults(), "${dir}/loc-sys.conf", ok_runner, unhealthy)
     t.check(sr_loc.step_lxcfs().status == StepStatus.skipped, "local mode skips unhealthy LXCFS")
+
+    t.check_eq(strip_ip_cidr("10.100.1.2/32"), "10.100.1.2", "strip_ip_cidr strips /32 prefix")
+    t.check_eq(strip_ip_cidr(" 10.100.2.5 "), "10.100.2.5", "strip_ip_cidr preserves plain IPv4")
+    t.check_eq(strip_ip_cidr("--all"), "", "strip_ip_cidr rejects flag-like strings")
+    t.check_eq(strip_ip_cidr("10.100.1"), "", "strip_ip_cidr rejects malformed IPv4")
+    cfg_ips = extract_lxc_config_ips("lxc.net.0.type = ipvlan\nlxc.net.0.ipv4.address = 10.100.1.2/32 0.0.0.0\nlxc.net.1.ipv4.address = 10.200.0.9/24\n")
+    t.check_eq(cfg_ips.size, 2, "extract_lxc_config_ips extracts all NIC IPv4s")
+    t.check_eq(cfg_ips[0], "10.100.1.2", "extract_lxc_config_ips strips CIDR and broadcast")
+    t.check_eq(cfg_ips[1], "10.200.0.9", "extract_lxc_config_ips handles second NIC")
+
+    pin_cmd = build_static_network_pin_script([
+      Network {
+        mode: NetworkMode.ipvlan_l3s,
+        link: "eno1",
+        ip: "10.100.1.2/32",
+        gateway: "dev",
+        l2proxy: true,
+        mtu: 0,
+        name: "eth0"
+      }
+    ])
+    t.check(pin_cmd.contains("Unmanaged=yes"), "static pin script marks eth* unmanaged in systemd-networkd")
+    t.check(pin_cmd.contains("ip addr replace 10.100.1.2/32 dev eth0"), "static pin script restores container IPv4")
+    t.check(pin_cmd.contains("ip route replace default dev eth0"), "static pin script restores default dev route")
+    t.check(pin_cmd.contains("rm -f /etc/resolv.conf"), "static pin script replaces dangling resolv.conf")
+    t.check_eq(parse_veth_route_dev("10.100.1.2 dev veth5vIfg8 scope link \n"), "veth5vIfg8", "parse_veth_route_dev extracts veth interface name")
+    t.check_eq(parse_veth_route_dev("10.100.1.2 dev lo scope link \n"), "", "parse_veth_route_dev ignores non-veth interfaces")
+    t.check_eq(parse_veth_route_dev("10.100.1.2 dev eno1 scope link \n"), "", "parse_veth_route_dev never touches physical eno1")
+
+    // Dynamic hardware-derived Nginx sizing formula across hardware classes
+    sz_ci = compute_nginx_sizing(2, 4096)
+    t.check_eq(sz_ci.worker_connections, 16384, "2c/4G CI VM selects 16384 worker_connections")
+    t.check_eq(sz_ci.worker_rlimit_nofile, 65536, "2c/4G CI VM sets 65536 nofile")
+    t.check_eq(sz_ci.ssl_session_cache_mb, 20, "2c/4G CI VM sets 20m TLS cache")
+
+    sz_mid = compute_nginx_sizing(16, 65536)
+    t.check_eq(sz_mid.worker_connections, 32768, "16c/64G dedicated selects 32768 worker_connections")
+    t.check_eq(sz_mid.worker_rlimit_nofile, 131072, "16c/64G dedicated sets 131072 nofile")
+    t.check_eq(sz_mid.ssl_session_cache_mb, 100, "16c/64G dedicated sets 100m TLS cache")
+
+    sz_big = compute_nginx_sizing(32, 262144)
+    t.check_eq(sz_big.worker_connections, 65536, "32c/256G dedicated selects 65536 worker_connections (2.1M total)")
+    t.check_eq(sz_big.worker_rlimit_nofile, 262144, "32c/256G dedicated sets 262144 nofile")
+    t.check_eq(sz_big.ssl_session_cache_mb, 200, "32c/256G dedicated sets 200m TLS cache")
+
+    sz_ov = compute_nginx_sizing(8, 32768, 524288)
+    t.check_eq(sz_ov.worker_connections, 524288, "explicit override pins worker_connections")
+    t.check_eq(sz_ov.worker_rlimit_nofile, 1048576, "explicit override clamps nofile to Linux fs.nr_open ceiling 1048576")
+
+    main_conf = render_nginx_main_conf(sz_mid, "www-data", "/etc/nginx/sites-enabled", "/etc/nginx/stream.d", true)
+    t.check(main_conf.contains("worker_rlimit_nofile 131072;"), "nginx.conf emits computed worker_rlimit_nofile")
+    t.check(main_conf.contains("worker_connections 32768;"), "nginx.conf emits computed worker_connections")
+    t.check(main_conf.contains("gzip off;"), "nginx.conf disables gzip for transparent proxying")
+    t.check(main_conf.contains("access_log off;"), "nginx.conf disables host-level access_log")
+    t.check(main_conf.contains("proxy_buffers 8 16k;") && main_conf.contains("proxy_busy_buffers_size 32k;"), "nginx.conf pairs proxy_buffer_size with valid proxy_buffers and proxy_busy_buffers_size")
+    t.check(main_conf.contains("include /etc/nginx/stream.d/*.conf;"), "nginx.conf includes stream.d when stream module is enabled")
+    t.check(main_conf.contains("ssl_session_cache shared:SSL:100m;"), "nginx.conf emits scaled TLS session cache")
+
+    tls_spec = ProxySpec {
+      id: "tls-http2-check",
+      kind: ProxyKind.http,
+      visibility: ProxyVisibility.public,
+      domains: ["secure.example.com"],
+      certificate_id: "cert-1",
+      backends: [ProxyBackend { node_id: "node-1", ip: "10.0.0.2", port: 8080 }]
+    }
+    tls_conf = switch render_proxy_config(tls_spec, "node-1", "/etc/airsailer/certs", "/var/lib/airsailer/acme") {
+      case s: String { s }
+      else { "" }
+    }
+    t.check(tls_conf.contains("listen 443 ssl http2;") && tls_conf.contains("listen [::]:443 ssl http2;") && !tls_conf.contains("  http2 on;"), "HTTPS proxy uses Nginx 1.24+ compatible listen ... ssl http2")
+
+    no_stream_conf = render_nginx_main_conf(sz_ci, "nginx", "/etc/nginx/sites-enabled", "/etc/nginx/stream.d", false)
+    t.check(no_stream_conf.contains("user nginx;"), "nginx.conf respects detected nginx user")
+    t.check(!no_stream_conf.contains("stream {"), "nginx.conf omits stream block when stream module is unavailable")
+
+    // step_nginx_config: one-time backup, legacy tuning cleanup, and rollback on nginx -t failure
+    ng_dir = "${dir}/nginx"
+    _ = fs.make_dir(ng_dir)
+    ng_conf = "${ng_dir}/nginx.conf"
+    ng_legacy = "${ng_dir}/00-airsailer-tuning.conf"
+    _ = fs.write(ng_conf, "# stock distro nginx.conf\nhttp { gzip on; }\n")
+    _ = fs.write(ng_legacy, "# legacy tuning\n")
+    ng_ok_sr = SetupRunner.create(
+      AgentConfig.local_defaults("test-ng"),
+      "${dir}/sysctl-ng.conf",
+      CommandRunner.new((_cmd, _args) {
+        process.Output.new(0, "", "")
+      }),
+      unhealthy
+    )
+    rep_ok = ng_ok_sr.step_nginx_config(ng_conf, ng_legacy)
+    t.check_eq(rep_ok.status, StepStatus.applied, "step_nginx_config applies Airsailer-owned nginx.conf")
+    t.check(fs.exists("${ng_conf}.airsailer-orig"), "step_nginx_config creates one-time .airsailer-orig backup")
+    t.check(!fs.exists(ng_legacy), "step_nginx_config removes legacy 00-airsailer-tuning.conf")
+    rep_idem = ng_ok_sr.step_nginx_config(ng_conf, ng_legacy)
+    t.check_eq(rep_idem.status, StepStatus.already_ok, "step_nginx_config is idempotent on second run")
+
+    // Verify rollback when nginx -t fails
+    _ = fs.write(ng_conf, "# previous valid config\n")
+    ng_bad_sr = SetupRunner.create(
+      AgentConfig.local_defaults("test-ng-fail"),
+      "${dir}/sysctl-ng-fail.conf",
+      CommandRunner.new((cmd, _args) {
+        if cmd == "nginx" {
+          return process.Output.new(1, "", "nginx: configuration file test failed")
+        }
+        process.Output.new(0, "", "")
+      }),
+      unhealthy
+    )
+    rep_fail = ng_bad_sr.step_nginx_config(ng_conf, ng_legacy)
+    t.check_eq(rep_fail.status, StepStatus.failed, "step_nginx_config fails when nginx -t fails")
+    restored = fs.read(ng_conf) ?? ""
+    t.check_eq(restored, "# previous valid config\n", "step_nginx_config rolls back nginx.conf on nginx -t failure")
 
     _ = fs.remove_dir_all(dir)
     nil

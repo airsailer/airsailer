@@ -1,0 +1,301 @@
+// Pure state machines for Airsailer Server Auto-Recovery Monitors and Hardware Abuse Guardrails.
+// Both enforce rolling-window reboot caps to prevent infinite reboot loops and integrate with
+// manual server stop/start/restart lifecycle transitions.
+
+import std.http
+import std.net
+import std.time
+import control.agent_client { AgentClient }
+import control.crypto { ControlError }
+import control.db { ContainerRow, ControlDb, NodeRow, ProjectRow, ServerMonitorRow }
+
+pub struct MonitorConfig {
+  pub enabled: Bool
+  pub fail_threshold: Int
+  pub max_reboots: Int
+  pub window_minutes: Int
+  pub cooldown_sec: Int
+}
+
+pub struct MonitorRuntimeState {
+  pub paused_reason: String
+  pub grace_until_ms: Int
+  pub consecutive_failures: Int
+  pub auto_reboots: Int
+  pub window_start_ms: Int
+  pub state: String
+}
+
+pub struct MonitorTickOutcome {
+  pub action: String
+  pub next: MonitorRuntimeState
+}
+
+// Evaluates a single health probe tick for a server monitor.
+// Returns action in {"skip", "ok", "fail", "reboot", "circuit_open"}.
+pub fn evaluate_monitor_tick(
+  cfg: MonitorConfig,
+  cur: MonitorRuntimeState,
+  probe_ok: Bool,
+  now_ms: Int
+): MonitorTickOutcome {
+  if !cfg.enabled || cur.paused_reason.size > 0 || cur.state == "CIRCUIT_OPEN" || now_ms < cur.grace_until_ms {
+    return MonitorTickOutcome { action: "skip", next: cur }
+  }
+  if probe_ok {
+    return MonitorTickOutcome {
+      action: "ok",
+      next: MonitorRuntimeState {
+        paused_reason: cur.paused_reason,
+        grace_until_ms: cur.grace_until_ms,
+        consecutive_failures: 0,
+        auto_reboots: cur.auto_reboots,
+        window_start_ms: cur.window_start_ms,
+        state: "ACTIVE"
+      }
+    }
+  }
+
+  fails = cur.consecutive_failures + 1
+  thresh = if cfg.fail_threshold > 0 { cfg.fail_threshold } else { 3 }
+  if fails < thresh {
+    return MonitorTickOutcome {
+      action: "fail",
+      next: MonitorRuntimeState {
+        paused_reason: cur.paused_reason,
+        grace_until_ms: cur.grace_until_ms,
+        consecutive_failures: fails,
+        auto_reboots: cur.auto_reboots,
+        window_start_ms: cur.window_start_ms,
+        state: "DEGRADED"
+      }
+    }
+  }
+
+  win_ms = (if cfg.window_minutes > 0 { cfg.window_minutes } else { 60 }) * 60000
+  reboots = cur.auto_reboots
+  wstart = cur.window_start_ms
+  if wstart <= 0 || (now_ms - wstart) > win_ms {
+    reboots = 0
+    wstart = now_ms
+  }
+  max_r = if cfg.max_reboots > 0 { cfg.max_reboots } else { 3 }
+  if reboots >= max_r {
+    return MonitorTickOutcome {
+      action: "circuit_open",
+      next: MonitorRuntimeState {
+        paused_reason: cur.paused_reason,
+        grace_until_ms: cur.grace_until_ms,
+        consecutive_failures: fails,
+        auto_reboots: reboots,
+        window_start_ms: wstart,
+        state: "CIRCUIT_OPEN"
+      }
+    }
+  }
+
+  cool_ms = (if cfg.cooldown_sec > 0 { cfg.cooldown_sec } else { 60 }) * 1000
+  MonitorTickOutcome {
+    action: "reboot",
+    next: MonitorRuntimeState {
+      paused_reason: "",
+      grace_until_ms: now_ms + cool_ms,
+      consecutive_failures: 0,
+      auto_reboots: reboots + 1,
+      window_start_ms: wstart,
+      state: "RECOVERING"
+    }
+  }
+}
+
+pub struct AbusePolicy {
+  pub max_load_per_vcpu: Float64
+  pub max_reboots: Int
+  pub window_minutes: Int
+}
+
+pub struct AbuseState {
+  pub abuse_reboots: Int
+  pub window_start_ms: Int
+  pub warned: Bool
+}
+
+pub struct AbuseDecision {
+  pub action: String
+  pub next: AbuseState
+}
+
+// Evaluates a server's sustained resource load against the hardware abuse policy.
+// Exclusive dedicated-CPU servers are only flagged for severe load runaway (fork-bomb / thrash),
+// whereas shared-CPU servers are also guarded against sustained 100% CPU saturation.
+// Returns action in {"ok", "warn", "reboot", "suspend_shutdown"}.
+pub fn evaluate_abuse_sample(
+  policy: AbusePolicy,
+  cur: AbuseState,
+  vcpus: Int,
+  shared_cpu: Bool,
+  load_avg_1m: Float64,
+  sustained_cpu_100: Bool,
+  now_ms: Int
+): AbuseDecision {
+  // Ignore corrupt/NaN/negative telemetry samples without disarming an active warning.
+  if load_avg_1m != load_avg_1m || load_avg_1m < 0.0 {
+    return AbuseDecision { action: "ok", next: cur }
+  }
+  eff_vcpus = if vcpus > 0 { vcpus } else { 1 }
+  max_per_cpu = if policy.max_load_per_vcpu == policy.max_load_per_vcpu && policy.max_load_per_vcpu > 0.0 {
+    policy.max_load_per_vcpu
+  } else {
+    4.0
+  }
+  load_limit = max_per_cpu * eff_vcpus.to_f()
+  abusive = load_avg_1m > load_limit || (shared_cpu && sustained_cpu_100)
+  if !abusive {
+    return AbuseDecision {
+      action: "ok",
+      next: AbuseState { abuse_reboots: cur.abuse_reboots, window_start_ms: cur.window_start_ms, warned: false }
+    }
+  }
+  if !cur.warned {
+    return AbuseDecision {
+      action: "warn",
+      next: AbuseState { abuse_reboots: cur.abuse_reboots, window_start_ms: cur.window_start_ms, warned: true }
+    }
+  }
+  win_ms = (if policy.window_minutes > 0 { policy.window_minutes } else { 360 }) * 60000
+  reboots = cur.abuse_reboots
+  wstart = cur.window_start_ms
+  if wstart <= 0 || (now_ms - wstart) > win_ms {
+    reboots = 0
+    wstart = now_ms
+  }
+  max_r = if policy.max_reboots > 0 { policy.max_reboots } else { 3 }
+  if reboots >= max_r {
+    return AbuseDecision {
+      action: "suspend_shutdown",
+      next: AbuseState { abuse_reboots: reboots, window_start_ms: wstart, warned: true }
+    }
+  }
+  AbuseDecision {
+    action: "reboot",
+    next: AbuseState { abuse_reboots: reboots + 1, window_start_ms: wstart, warned: true }
+  }
+}
+
+// Default health probe for server auto-recovery monitors:
+// - When check_path is non-empty, issues an HTTP GET to http://<ip>:<port><path> (2xx-3xx = healthy).
+// - Otherwise performs a fast TCP connect to <ip>:<port>.
+pub fn default_monitor_probe(ip: String, port: Int, path: String): Bool {
+  if ip.size == 0 || port <= 0 || port > 65535 {
+    return false
+  }
+  p = path.strip()
+  if p.size > 0 {
+    norm_p = if p.starts_with("/") { p } else { "/${p}" }
+    host = if ip.contains(":") { "[${ip}]" } else { ip }
+    url = "http://${host}:${port}${norm_p}"
+    return switch http.get(url, false, 3000) {
+      case r: http.Response { r.status >= 200 && r.status < 400 }
+      case http.HttpError { false }
+    }
+  }
+  switch net.TcpConn.connect(ip, port, 3000) {
+    case c: net.TcpConn {
+      c.close()
+      true
+    }
+    case net.NetError { false }
+  }
+}
+
+// Executes one polling tick across all enabled, non-paused server auto-recovery monitors.
+// Returns the number of monitors evaluated.
+pub fn poll_server_monitors_once(
+  cdb: ControlDb,
+  agent: AgentClient,
+  auth_token: String,
+  probe_fn: fn(String, Int, String): Bool = default_monitor_probe,
+  now_ms: Int = 0
+): Int {
+  mons = switch cdb.list_enabled_server_monitors() {
+    case xs: Array(ServerMonitorRow) { xs }
+    case ControlError { return 0 }
+  }
+  if mons.size == 0 {
+    return 0
+  }
+  eff_now = if now_ms > 0 { now_ms } else { time.now().unix_ms() }
+  evaluated = 0
+  for m in mons {
+    ct = switch cdb.get_container(m.container_id) {
+      case c: ContainerRow { c }
+      else { continue }
+    }
+    if ct.state != "RUNNING" || ct.primary_ip.size == 0 {
+      continue
+    }
+    cfg = MonitorConfig {
+      enabled: m.enabled,
+      fail_threshold: m.fail_threshold,
+      max_reboots: m.max_reboots,
+      window_minutes: m.window_minutes,
+      cooldown_sec: m.cooldown_sec
+    }
+    cur = MonitorRuntimeState {
+      paused_reason: m.paused_reason,
+      grace_until_ms: m.grace_until_ms,
+      consecutive_failures: m.consecutive_failures,
+      auto_reboots: m.auto_reboots,
+      window_start_ms: m.window_start_ms,
+      state: m.state
+    }
+    // Skip probing while inside post-reboot grace window
+    if eff_now < cur.grace_until_ms {
+      continue
+    }
+    healthy = probe_fn(ct.primary_ip, m.check_port, m.check_path)
+    out = evaluate_monitor_tick(cfg, cur, healthy, eff_now)
+    evaluated = evaluated + 1
+    if out.action == "skip" {
+      continue
+    }
+    _ = cdb.update_server_monitor_runtime(
+      m.container_id,
+      out.next.paused_reason,
+      out.next.grace_until_ms,
+      out.next.consecutive_failures,
+      out.next.auto_reboots,
+      out.next.window_start_ms,
+      out.next.state
+    )
+    if out.action == "reboot" {
+      if node = cdb.get_node(ct.node_id) {
+        if node.status != "revoked" && node.agent_url.size > 0 {
+          _ = agent.container_action(node, ct.name, "restart", auth_token)
+        }
+      }
+      _ = cdb.record_audit("system-monitor", "monitor.auto_reboot", "${ct.name} (${ct.primary_ip}:${m.check_port})")
+      owner = switch cdb.get_project_owner_id(ct.project_id) { case s: String { s } case ControlError { "" } }
+      if owner.size > 0 {
+        _ = cdb.create_notification(
+          owner,
+          "warning",
+          "Auto-Recovery Reboot: ${ct.name}",
+          "Server ${ct.name} failed ${m.fail_threshold} consecutive health checks on port ${m.check_port} and was automatically rebooted (${out.next.auto_reboots}/${m.max_reboots})."
+        )
+      }
+    } else if out.action == "circuit_open" {
+      _ = cdb.record_audit("system-monitor", "monitor.circuit_open", "${ct.name} (${ct.primary_ip}:${m.check_port})")
+      owner = switch cdb.get_project_owner_id(ct.project_id) { case s: String { s } case ControlError { "" } }
+      if owner.size > 0 {
+        _ = cdb.create_notification(
+          owner,
+          "error",
+          "Auto-Recovery Circuit Open: ${ct.name}",
+          "Server ${ct.name} reached the maximum ${m.max_reboots} automatic reboots within ${m.window_minutes} minutes. Automatic recovery has paused until you manually inspect and restart the server."
+        )
+      }
+    }
+  }
+  evaluated
+}

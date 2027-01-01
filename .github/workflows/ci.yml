@@ -48,8 +48,8 @@ jobs:
 
       - name: Format & typecheck
         run: |
-          avant format --check agent control tests
-          avant check agent/main.av control/main.av
+          avant format --check agent control tether tests
+          avant check agent/main.av control/main.av tether/main.av
 
       - name: Unit tests coverage & JUnit (agent + control)
         run: |
@@ -66,7 +66,7 @@ jobs:
       - name: Integration & API tests coverage & JUnit
         run: |
           set -o pipefail
-          avant test --coverage --coverage-full-lines --junit junit-integration.xml tests/test_control_api.av tests/test_control_security.av tests/test_agent_client.av tests/test_login_lockout.av tests/test_cluster_join.av tests/test_wireguard.av tests/test_ops_and_telemetry.av tests/test_acme_ha.av | tee /tmp/cov-api.txt
+          avant test --coverage --coverage-full-lines --junit junit-integration.xml tests/test_control_api.av tests/test_control_security.av tests/test_agent_client.av tests/test_login_lockout.av tests/test_cluster_join.av tests/test_wireguard.av tests/test_ops_and_telemetry.av tests/test_acme_ha.av tests/test_tether.av tests/test_paas_foundations.av tests/test_dns_and_recipes.av tests/test_ops_and_support.av | tee /tmp/cov-api.txt
           cp coverage/lcov.info coverage/integration.lcov
           {
             echo "## Airsailer — Integration & API Test Coverage"
@@ -90,7 +90,8 @@ jobs:
         run: |
           avant compile agent/main.av /tmp/airsailer-agent --release --cpu=baseline
           avant compile control/main.av /tmp/airsailer-control --release --cpu=baseline
-          ls -lh /tmp/airsailer-agent /tmp/airsailer-control
+          avant compile tether/main.av /tmp/airsailer-tether --release --cpu=baseline
+          ls -lh /tmp/airsailer-agent /tmp/airsailer-control /tmp/airsailer-tether
 
       - name: Upload unit coverage to Codecov (soft)
         if: always() && hashFiles('coverage/unit.lcov') != ''

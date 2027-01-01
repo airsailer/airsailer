@@ -19,6 +19,7 @@ import agent.setup {
   SetupRunner,
   StepStatus,
   WizardPlan,
+  detect_default_public_iface,
   run_setup_wizard,
   write_agent_config_file,
   write_agent_nginx_mtls_file
@@ -31,8 +32,9 @@ fn print_usage {
   puts("airsailer-agent — Airsailer single-node LXC + Nginx agent")
   puts("")
   puts("Usage:")
-  puts("  airsailer-agent setup [--interactive] [--mode=local|production] [--10g] [--vg=vg] [--thinpool=airsailer] [--thinpool-gb=0] [--write-config=/etc/airsailer/agent.json] [--write-nginx-mtls=/etc/nginx/sites-enabled/airsailer-agent-mtls.conf]")
+  puts("  airsailer-agent setup [--interactive] [--mode=local|production] [--10g] [--vg=vg] [--thinpool=airsailer] [--thinpool-gb=0] [--nginx-connections=0] [--write-config=/etc/airsailer/agent.json] [--write-nginx-mtls=/etc/nginx/sites-enabled/airsailer-agent-mtls.conf]")
   puts("  airsailer-agent join  --control=https://HOST:9444 --token=TOKEN --ca-sha256=FP [--node-ip=IP] [--config=/etc/airsailer/agent.json]")
+  puts("  airsailer-agent leave [--ifname=wg-airsailer] [--certs-dir=/etc/airsailer/certs]")
   puts("  airsailer-agent wg-keygen")
   puts("  airsailer-agent wg-up --spec=/etc/airsailer/wg-mesh.json")
   puts("  airsailer-agent wg-status [--ifname=wg-airsailer]")
@@ -53,6 +55,24 @@ fn run_agent_join(args: Array(String), cfg_path: String) {
   puts(format_join_success_summary(res, cfg_path))
 }
 
+fn run_agent_leave(args: Array(String)) {
+  ifname = "wg-airsailer"
+  certs_dir = "/etc/airsailer/certs"
+  for i in 2..args.size {
+    a = args[i]
+    if a.starts_with("--ifname=") { ifname = a.slice(9, a.size).strip() }
+    if a.starts_with("--certs-dir=") { certs_dir = a.slice(12, a.size).strip() }
+  }
+  _ = WgManager.system().teardown(ifname)
+  _ = process.output("nft", ["delete", "table", "inet", "airsailer_wg"])
+  _ = process.output("nft", ["delete", "table", "inet", "airsailer_isolation"])
+  _ = fs.delete("${certs_dir}/ca.crt")
+  _ = fs.delete("${certs_dir}/node.crt")
+  _ = fs.delete("${certs_dir}/node.key")
+  _ = fs.delete("/etc/airsailer/wg-mesh.json")
+  puts("airsailer-agent leave complete: tore down '${ifname}', removed airsailer nftables, and wiped cluster certificates in '${certs_dir}'.")
+}
+
 fn main {
   args = process.args()
   if args.size < 2 {
@@ -61,6 +81,11 @@ fn main {
   }
   cmd = args[1]
 
+  if cmd == "leave" {
+    run_agent_leave(args)
+    return
+  }
+
   if cmd == "setup" {
     interactive = false
     mode = "local"
@@ -68,6 +93,7 @@ fn main {
     vg = "vg"
     thinpool = "airsailer"
     thinpool_gb = 0
+    nginx_conns = 0
     write_cfg = ""
     write_mtls = ""
     force_cfg = false
@@ -79,6 +105,7 @@ fn main {
       if a.starts_with("--vg=") { vg = a.slice(5, a.size) }
       if a.starts_with("--thinpool=") { thinpool = a.slice(11, a.size) }
       if a.starts_with("--thinpool-gb=") { thinpool_gb = a.slice(14, a.size).to_i() ?? 0 }
+      if a.starts_with("--nginx-connections=") { nginx_conns = a.slice(20, a.size).to_i() ?? 0 }
       if a.starts_with("--write-config=") { write_cfg = a.slice(15, a.size) }
       if a.starts_with("--write-nginx-mtls=") { write_mtls = a.slice(19, a.size) }
       if a == "--force-config" { force_cfg = true }
@@ -95,10 +122,11 @@ fn main {
       })
     } else {
       c = if mode == "production" {
-        AgentConfig.production_defaults("node-1", "127.0.0.1", "eth0", "", vg, thinpool)
+        AgentConfig.production_defaults("node-1", "127.0.0.1", detect_default_public_iface(), "", vg, thinpool)
       } else {
         AgentConfig.local_defaults("local-1")
       }
+      c.nginx_worker_connections = nginx_conns
       WizardPlan { config: c, is_10g: is_10g, thinpool_gb: thinpool_gb }
     }
 
@@ -271,7 +299,7 @@ fn main {
     }
 
     // Reconcile host routes/NAT idempotently on startup (init-system agnostic).
-    switch NetReconciler.system().reconcile(cfg.container_subnet, cfg.peer_routes) {
+    switch NetReconciler.system().reconcile(cfg.container_subnet, cfg.peer_routes, cfg.cluster_container_cidr) {
       case err: SailError {
         puts("network reconciliation failed: ${err.message()}")
         if cfg.mode == AgentMode.production {
@@ -281,37 +309,10 @@ fn main {
       else { }
     }
 
-    // Scope mutexes by subsystem so slow container creation or fstrim never blocks
-    // /v1/health or Nginx/cert/ACME reconciliation across worker threads.
-    nginx_gate = Mutex(Int).new(0)
-    container_gate = Mutex(Int).new(0)
-    net_gate = Mutex(Int).new(0)
-
-    dispatch = (method: String, p: String, auth: String, body_str: String): http.Response {
-      run_req = (): http.Response {
-        req_cfg = if cfg_path.size > 0 {
-          switch load_agent_config(cfg_path) {
-            case c: AgentConfig { c }
-            case String { return http.Response.json("{\"error\":\"agent config reload failed\"}", 500) }
-          }
-        } else {
-          cfg
-        }
-        AgentService.new(req_cfg).handle_parts(method, p, auth, body_str)
-      }
-      if p.starts_with("/v1/proxies") || p.starts_with("/v1/certs") || p.starts_with("/v1/acme") {
-        return nginx_gate.with((_g): http.Response { run_req() })
-      }
-      if p.starts_with("/v1/containers") {
-        return container_gate.with((_g): http.Response { run_req() })
-      }
-      if p.starts_with("/v1/wireguard") || p.starts_with("/v1/firewall") {
-        return net_gate.with((_g): http.Response { run_req() })
-      }
-      run_req()
-    }
-
+    // Keep AgentService + ResourceManager resident in memory across RPCs instead of
+    // re-reading agent.json and double-scanning /var/lib/lxc on every request.
     if has_all_tls {
+      svc = AgentService.new(cfg)
       puts("airsailer-agent listening on https://${host}:${port} (native mTLS, node=${cfg.node_id})")
       listener = switch tls.listen(port, cfg.tls_cert_path, cfg.tls_key_path, host, cfg.tls_ca_path) {
         case l: tls.Listener { l }
@@ -327,20 +328,35 @@ fn main {
           case c: tls.Conn { c }
           case tls.TlsError { continue }
         }
-        // Avant std.tls.Conn is single-thread-affine (cannot be moved across spawn), so direct
-        // mTLS serves inline with a tight 30s timeout; for high-concurrency production nodes,
-        // terminate mTLS via local Nginx on private_ip proxying to multi-threaded 127.0.0.1:9443.
+        // Allow up to 300s for long-running container creation / package bootstrap execs over mTLS.
         _ = tls.serve_https_conn(conn, (req: tls.HttpsRequest): tls.HttpsReply {
-          resp = dispatch(req.method, req.path, req.header("authorization") ?? "", req.body_text() ?? "")
+          resp = svc.handle_parts(req.method, req.path, req.header("authorization") ?? "", req.body_text() ?? "")
           tls.HttpsReply {
             status: resp.status,
             content_type: "application/json",
             body: resp.body
           }
-        }, 4194304, 30000)
+        }, 4194304, 300000)
         conn.close()
       }
       return
+    }
+
+    nginx_gate = Mutex(Int).new(0)
+    container_gate = Mutex(Int).new(0)
+    net_gate = Mutex(Int).new(0)
+    dispatch = (method: String, p: String, auth: String, body_str: String): http.Response {
+      run_req = (): http.Response { AgentService.new(cfg).handle_parts(method, p, auth, body_str) }
+      if p.starts_with("/v1/proxies") || p.starts_with("/v1/certs") || p.starts_with("/v1/acme") {
+        return nginx_gate.with((_g): http.Response { run_req() })
+      }
+      if p.starts_with("/v1/containers") {
+        return container_gate.with((_g): http.Response { run_req() })
+      }
+      if p.starts_with("/v1/wireguard") || p.starts_with("/v1/firewall") {
+        return net_gate.with((_g): http.Response { run_req() })
+      }
+      run_req()
     }
 
     puts("airsailer-agent listening on http://${host}:${port} (loopback, node=${cfg.node_id})")

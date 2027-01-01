@@ -417,7 +417,16 @@ fn test_agent_firewall_isolation {
     }
     else { }
   }
-  assert_true(cmds.size == 3 && cmds[0] == "nft -f" && cmds[1] == "nft -f" && cmds[2] == "conntrack -D", "AgentFirewall applies both isolated tables via nft -f and flushes conntrack")
+  assert_true(cmds.size == 2 && cmds[0] == "nft -f" && cmds[1] == "nft -f", "AgentFirewall applies both isolated tables via nft -f without global conntrack flush")
+
+  switch fw.apply_isolation("10.100.0.0/16", [], ["10.100.1.9"]) {
+    case err: SailError {
+      puts("FAIL apply_isolation targeted flush: ${err.message()}")
+      exit(1)
+    }
+    else { }
+  }
+  assert_true(cmds.size == 5 && cmds[2] == "nft -f" && cmds[3] == "conntrack -D" && cmds[4] == "conntrack -D", "AgentFirewall flushes conntrack only for targeted revoked IPs")
 }
 
 fn test_db_wg_mesh_peers {

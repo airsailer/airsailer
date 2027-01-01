@@ -1,0 +1,318 @@
+// airsailer-tether CLI entrypoint: `enroll`, `ui`, and `status`.
+// Provides zero-trust mTLS access to airsailer-control's Web UI and API without
+// exposing port 8080 to the public internet or requiring SSH shell access.
+
+import std.http
+import std.json
+import std.process
+import std.sync
+import std.time
+import control.crypto { ControlError }
+import control.mtls_http { MtlsHttpReply, MtlsKeepAliveClient, mtls_http_request }
+import tether.client {
+  TetherConfig,
+  TetherListenTarget,
+  build_tether_http_response,
+  execute_tether_enroll_live,
+  is_cacheable_tether_asset,
+  load_tether_config,
+  parse_tether_cli_args,
+  parse_tether_listen_addr,
+  tether_request_timeout_ms
+}
+
+struct TetherWireReq {
+  method: String
+  raw_path: String
+  path: String
+  body: String
+  bearer: String
+  accept_gzip: Bool
+  reply: http.HttpReply
+}
+
+struct CachedStaticAsset {
+  reply: MtlsHttpReply
+  expires_at_ms: Int
+}
+
+fn lookup_cached_asset(
+  shared_cache: sync.Mutex(Hash(String, CachedStaticAsset)),
+  path: String,
+  now: Int
+): MtlsHttpReply? {
+  shared_cache.with((c): MtlsHttpReply? {
+    if hit = c.get(path) {
+      if hit.expires_at_ms > now { return hit.reply }
+    }
+    nil
+  })
+}
+
+fn print_usage {
+  puts("airsailer-tether — Zero-trust mTLS admin access for Airsailer")
+  puts("")
+  puts("Usage:")
+  puts("  airsailer-tether enroll --control=https://HOST:9444 --token=TOKEN --ca-sha256=FP [--dir=~/.config/airsailer-tether]")
+  puts("  airsailer-tether ui     [--listen=127.0.0.1:8080] [--dir=~/.config/airsailer-tether]")
+  puts("  airsailer-tether status [--dir=~/.config/airsailer-tether]")
+}
+
+fn default_config_dir: String {
+  home = process.env("HOME") ?? "/tmp"
+  "${home}/.config/airsailer-tether"
+}
+
+fn main {
+  args = process.args()
+  if args.size < 2 {
+    print_usage()
+    return
+  }
+  cmd = args[1]
+  fl = parse_tether_cli_args(args, default_config_dir())
+
+  if cmd == "enroll" {
+    cfg = switch execute_tether_enroll_live(fl.control_url, fl.join_token, fl.ca_sha256, fl.config_dir) {
+      case c: TetherConfig { c }
+      case err: ControlError {
+        puts("error: ${err.message()}")
+        exit(1)
+        return
+      }
+    }
+    puts("Airsailer Tether enrolled successfully!")
+    puts("  device_id:   ${cfg.device_id}")
+    puts("  device_name: ${cfg.device_name}")
+    puts("  endpoint:    ${cfg.control_tether_url} (native mTLS)")
+    puts("  credentials: ${cfg.key_file} (0600)")
+    puts("")
+    puts("Run `airsailer-tether ui` and open http://127.0.0.1:8080 in your browser.")
+    return
+  }
+
+  if cmd == "status" {
+    cfg = switch load_tether_config(fl.config_dir) {
+      case c: TetherConfig { c }
+      case err: ControlError {
+        puts("error: ${err.message()}")
+        exit(1)
+        return
+      }
+    }
+    puts("device_id:   ${cfg.device_id}")
+    puts("device_name: ${cfg.device_name}")
+    puts("endpoint:    ${cfg.control_tether_url}")
+    switch mtls_http_request("GET", "${cfg.control_tether_url}/api/v1/health", "", "", cfg.ca_file, cfg.cert_file, cfg.key_file, 10000, 4194304, cfg.device_secret) {
+      case rep: MtlsHttpReply {
+        puts("health:      HTTP ${rep.status} ${rep.body}")
+      }
+      case err: ControlError {
+        puts("health:      FAILED (${err.message()})")
+        exit(1)
+      }
+    }
+    return
+  }
+
+  if cmd == "ui" {
+    cfg = switch load_tether_config(fl.config_dir) {
+      case c: TetherConfig { c }
+      case err: ControlError {
+        puts("error: ${err.message()}")
+        exit(1)
+        return
+      }
+    }
+    lt = switch parse_tether_listen_addr(fl.listen_addr) {
+      case t: TetherListenTarget { t }
+      case err: ControlError {
+        puts("error: ${err.message()}")
+        exit(1)
+        return
+      }
+    }
+    // Validate mTLS client config synchronously before binding the local UI server so
+    // a malformed config fails fast instead of deadlocking the worker channel.
+    switch MtlsKeepAliveClient.open(cfg.control_tether_url, cfg.ca_file, cfg.cert_file, cfg.key_file, cfg.device_secret) {
+      case probe: MtlsKeepAliveClient { probe.close() }
+      case err: ControlError {
+        puts("error: invalid tether mTLS configuration: ${err.message()}")
+        exit(1)
+        return
+      }
+    }
+    srv = switch http.listen(lt.port, lt.host) {
+      case s: http.Server { s }
+      case err: http.HttpError {
+        puts("error: failed to bind http://${lt.host}:${lt.port}: ${err.message}")
+        exit(1)
+        return
+      }
+    }
+    _ = srv.reply_timeout(310000)
+    puts("airsailer-tether UI proxy listening on http://${lt.host}:${lt.port} -> ${cfg.control_tether_url} (pipelined mTLS keep-alive + shared cache)")
+
+    // Shared in-memory static asset cache across the event-loop fast-path and pipelined worker.
+    empty_cache: Hash(String, CachedStaticAsset) = [:]
+    shared_cache = sync.Mutex.new(empty_cache)
+    req_ch = sync.Channel(TetherWireReq).new(256)
+
+    // Single persistent HTTP/1.1 pipelining mTLS worker: eliminates multi-socket
+    // accept-queue head-of-line stalls on airsailer-control while sending bursts of
+    // parallel browser GET requests in ONE single WAN RTT!
+    w_url = cfg.control_tether_url
+    w_ca = cfg.ca_file
+    w_crt = cfg.cert_file
+    w_key = cfg.key_file
+    w_sec = cfg.device_secret
+    _ = spawn {
+      switch MtlsKeepAliveClient.open(w_url, w_ca, w_crt, w_key, w_sec) {
+        case ka: MtlsKeepAliveClient {
+          defer ka.close()
+          pending: TetherWireReq? = nil
+          while true {
+            first_msg = if p = pending {
+              pending = nil
+              p
+            } else {
+              if m = req_ch.recv() { m } else { break }
+            }
+            // Drain any additional concurrently-arrived GET requests for pipelining in 1 RTT.
+            batch: Array(TetherWireReq) = [first_msg]
+            if first_msg.method == "GET" {
+              while batch.size < 16 {
+                if next_msg = req_ch.try_recv() {
+                  if next_msg.method == "GET" {
+                    batch.push(next_msg)
+                  } else {
+                    // Hold the mutating request in the 1-slot pushback so it runs next
+                    // in strict FIFO order without ever dropping on a full channel.
+                    pending = next_msg
+                    break
+                  }
+                } else {
+                  break
+                }
+              }
+            }
+
+            now = time.now().unix_ms()
+            if batch.size > 1 {
+              // Filter out any newly-cached hits before pipelining the remaining GETs.
+              uncached: Array(TetherWireReq) = []
+              paths: Array(String) = []
+              bearers: Array(String) = []
+              for m in batch {
+                if is_cacheable_tether_asset(m.method, m.path) {
+                  if rep = lookup_cached_asset(shared_cache, m.path, now) {
+                    _ = m.reply.send(build_tether_http_response(m.method, m.raw_path, rep, m.accept_gzip))
+                    continue
+                  }
+                }
+                uncached.push(m)
+                paths.push(m.path)
+                bearers.push(m.bearer)
+              }
+              if uncached.size > 0 {
+                switch ka.request_get_batch(paths, bearers, 15000, 4194304) {
+                  case reps: Array(MtlsHttpReply) {
+                    for i in 0..uncached.size {
+                      m = uncached[i]
+                      rep = reps[i]
+                      if rep.status == 200 && is_cacheable_tether_asset(m.method, m.path) {
+                        shared_cache.with((c) {
+                          if c.size < 128 {
+                            c[m.path] = CachedStaticAsset { reply: rep, expires_at_ms: now + 3600000 }
+                          }
+                        })
+                      }
+                      _ = m.reply.send(build_tether_http_response(m.method, m.raw_path, rep, m.accept_gzip))
+                    }
+                  }
+                  case err: ControlError {
+                    b = json.Json.object()
+                    b.set("error", "tether upstream failed: ${err.message()}")
+                    err_body = b.end().to_s()
+                    for m in uncached {
+                      _ = m.reply.send(http.Response.json(err_body, 502))
+                    }
+                  }
+                }
+              }
+              continue
+            }
+
+            msg = batch[0]
+            if is_cacheable_tether_asset(msg.method, msg.path) {
+              if rep = lookup_cached_asset(shared_cache, msg.path, now) {
+                _ = msg.reply.send(build_tether_http_response(msg.method, msg.raw_path, rep, msg.accept_gzip))
+                continue
+              }
+            }
+            timeout_ms = tether_request_timeout_ms(msg.method, msg.path)
+            switch ka.request(msg.method, msg.path, msg.body, msg.bearer, timeout_ms, 4194304) {
+              case rep: MtlsHttpReply {
+                if rep.status == 200 && is_cacheable_tether_asset(msg.method, msg.path) {
+                  shared_cache.with((c) {
+                    if c.size < 128 {
+                      c[msg.path] = CachedStaticAsset { reply: rep, expires_at_ms: now + 3600000 }
+                    }
+                  })
+                }
+                _ = msg.reply.send(build_tether_http_response(msg.method, msg.raw_path, rep, msg.accept_gzip))
+              }
+              case err: ControlError {
+                b = json.Json.object()
+                b.set("error", "tether upstream failed: ${err.message()}")
+                _ = msg.reply.send(http.Response.json(b.end().to_s(), 502))
+              }
+            }
+          }
+        }
+        case ControlError { }
+      }
+    }
+
+    _ = srv.fallback((req: http.Request): http.Response {
+      raw_path = if req.path.starts_with("/") { req.path } else { "/${req.path}" }
+      q = req.query() ?? ""
+      path = if q.size > 0 { "${raw_path}?${q}" } else { raw_path }
+
+      accept_gzip = (req.header("accept-encoding") ?? "").to_lower().contains("gzip")
+
+      // Fast-path: serve cached static UI assets straight from loopback RAM without
+      // touching the worker channel or mTLS socket.
+      if is_cacheable_tether_asset(req.method, path) {
+        if rep = lookup_cached_asset(shared_cache, path, time.now().unix_ms()) {
+          return build_tether_http_response(req.method, raw_path, rep, accept_gzip)
+        }
+      }
+
+      auth_hdr = req.header("authorization") ?? ""
+      bearer = if auth_hdr.starts_with("Bearer ") {
+        auth_hdr.slice(7, auth_hdr.size).strip()
+      } else {
+        ""
+      }
+      body = req.body_text() ?? ""
+      reply = req.reply()
+      if !req_ch.try_send(TetherWireReq {
+        method: req.method,
+        raw_path: raw_path,
+        path: path,
+        body: body,
+        bearer: bearer,
+        accept_gzip: accept_gzip,
+        reply: reply
+      }) {
+        return http.Response.json("{\"error\":\"tether queue full\"}", 503).header("Cache-Control", "no-store")
+      }
+      http.Response.later()
+    })
+    srv.serve()
+    return
+  }
+
+  print_usage()
+}
