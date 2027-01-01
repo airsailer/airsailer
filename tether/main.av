@@ -3,6 +3,7 @@
 // exposing port 8080 to the public internet or requiring SSH shell access.
 
 import std.http
+import std.json
 import std.process
 import std.sync
 import std.time
@@ -11,34 +12,40 @@ import control.mtls_http { MtlsHttpReply, MtlsKeepAliveClient, mtls_http_request
 import tether.client {
   TetherConfig,
   TetherListenTarget,
+  build_tether_http_response,
   execute_tether_enroll_live,
-  forward_tether_ui_request,
   is_cacheable_tether_asset,
-  tether_request_timeout_ms,
   load_tether_config,
   parse_tether_cli_args,
-  parse_tether_listen_addr
-}
-
-struct TetherWireReply {
-  ok: Bool
-  status: Int
-  body: String
-  content_type: String
-  err_msg: String
+  parse_tether_listen_addr,
+  tether_request_timeout_ms
 }
 
 struct TetherWireReq {
   method: String
+  raw_path: String
   path: String
   body: String
   bearer: String
-  reply_ch: sync.Channel(TetherWireReply)
+  reply: http.HttpReply
 }
 
 struct CachedStaticAsset {
   reply: MtlsHttpReply
   expires_at_ms: Int
+}
+
+fn lookup_cached_asset(
+  shared_cache: sync.Mutex(Hash(String, CachedStaticAsset)),
+  path: String,
+  now: Int
+): MtlsHttpReply? {
+  shared_cache.with((c): MtlsHttpReply? {
+    if hit = c.get(path) {
+      if hit.expires_at_ms > now { return hit.reply }
+    }
+    nil
+  })
 }
 
 fn print_usage {
@@ -142,9 +149,15 @@ fn main {
         return
       }
     }
-    puts("airsailer-tether UI proxy listening on http://${lt.host}:${lt.port} -> ${cfg.control_tether_url} (4x mTLS keep-alive pool)")
-    req_ch = sync.Channel(TetherWireReq).new(128)
-    for w_idx in 0..4 {
+    _ = srv.reply_timeout(310000)
+    puts("airsailer-tether UI proxy listening on http://${lt.host}:${lt.port} -> ${cfg.control_tether_url} (6x non-blocking mTLS pool + shared cache)")
+
+    // Shared in-memory static asset cache across all 6 mTLS workers and the event loop fast-path.
+    empty_cache: Hash(String, CachedStaticAsset) = [:]
+    shared_cache = sync.Mutex.new(empty_cache)
+    req_ch = sync.Channel(TetherWireReq).new(256)
+
+    for w_idx in 0..6 {
       _ = w_idx
       w_url = cfg.control_tether_url
       w_ca = cfg.ca_file
@@ -152,48 +165,36 @@ fn main {
       w_key = cfg.key_file
       w_sec = cfg.device_secret
       _ = spawn {
-        asset_cache: Hash(String, CachedStaticAsset) = [:]
         switch MtlsKeepAliveClient.open(w_url, w_ca, w_crt, w_key, w_sec) {
           case ka: MtlsKeepAliveClient {
             defer ka.close()
             while msg = req_ch.recv() {
               now = time.now().unix_ms()
-              if is_cacheable_tether_asset(msg.method, msg.path) {
-                if hit = asset_cache.get(msg.path) {
-                  if hit.expires_at_ms > now {
-                    _ = msg.reply_ch.send(TetherWireReply {
-                      ok: true,
-                      status: hit.reply.status,
-                      body: hit.reply.body,
-                      content_type: hit.reply.content_type,
-                      err_msg: ""
-                    })
-                    continue
-                  }
-                }
+              cached_rep: MtlsHttpReply? = if is_cacheable_tether_asset(msg.method, msg.path) {
+                lookup_cached_asset(shared_cache, msg.path, now)
+              } else {
+                nil
+              }
+              if rep = cached_rep {
+                _ = msg.reply.send(build_tether_http_response(msg.method, msg.raw_path, rep))
+                continue
               }
               timeout_ms = tether_request_timeout_ms(msg.method, msg.path)
               switch ka.request(msg.method, msg.path, msg.body, msg.bearer, timeout_ms, 4194304) {
                 case rep: MtlsHttpReply {
-                  if rep.status == 200 && is_cacheable_tether_asset(msg.method, msg.path) && asset_cache.size < 128 {
-                    asset_cache[msg.path] = CachedStaticAsset { reply: rep, expires_at_ms: now + 300000 }
+                  if rep.status == 200 && is_cacheable_tether_asset(msg.method, msg.path) {
+                    shared_cache.with((c) {
+                      if c.size < 128 {
+                        c[msg.path] = CachedStaticAsset { reply: rep, expires_at_ms: now + 3600000 }
+                      }
+                    })
                   }
-                  _ = msg.reply_ch.send(TetherWireReply {
-                    ok: true,
-                    status: rep.status,
-                    body: rep.body,
-                    content_type: rep.content_type,
-                    err_msg: ""
-                  })
+                  _ = msg.reply.send(build_tether_http_response(msg.method, msg.raw_path, rep))
                 }
                 case err: ControlError {
-                  _ = msg.reply_ch.send(TetherWireReply {
-                    ok: false,
-                    status: 502,
-                    body: "",
-                    content_type: "application/json",
-                    err_msg: err.message()
-                  })
+                  b = json.Json.object()
+                  b.set("error", "tether upstream failed: ${err.message()}")
+                  _ = msg.reply.send(http.Response.json(b.end().to_s(), 502))
                 }
               }
             }
@@ -202,25 +203,37 @@ fn main {
         }
       }
     }
+
     _ = srv.fallback((req: http.Request): http.Response {
-      forward_tether_ui_request(cfg, req, (m, u, b, tok, _ca, _crt, _key, _ttok) {
-        // Extract path + query from target URL for the persistent keep-alive worker.
-        rest = if u.starts_with("https://") { u.slice(8, u.size) } else { u }
-        slash = rest.index_of("/") ?? rest.size
-        p = if slash < rest.size { rest.slice(slash, rest.size) } else { "/" }
-        rch = sync.Channel(TetherWireReply).new(1)
-        _ = req_ch.send(TetherWireReq { method: m, path: p, body: b, bearer: tok, reply_ch: rch })
-        switch rch.recv() {
-          case wr: TetherWireReply {
-            if wr.ok {
-              MtlsHttpReply { status: wr.status, body: wr.body, content_type: wr.content_type }
-            } else {
-              ControlError.new_err(wr.err_msg)
-            }
-          }
-          case nil { ControlError.new_err("tether worker closed") }
+      raw_path = if req.path.starts_with("/") { req.path } else { "/${req.path}" }
+      q = req.query() ?? ""
+      path = if q.size > 0 { "${raw_path}?${q}" } else { raw_path }
+
+      // Fast-path: serve cached static UI assets straight from loopback RAM without
+      // touching the worker channel or mTLS socket.
+      if is_cacheable_tether_asset(req.method, path) {
+        if rep = lookup_cached_asset(shared_cache, path, time.now().unix_ms()) {
+          return build_tether_http_response(req.method, raw_path, rep)
         }
+      }
+
+      auth_hdr = req.header("authorization") ?? ""
+      bearer = if auth_hdr.starts_with("Bearer ") {
+        auth_hdr.slice(7, auth_hdr.size).strip()
+      } else {
+        ""
+      }
+      body = req.body_text() ?? ""
+      reply = req.reply()
+      _ = req_ch.send(TetherWireReq {
+        method: req.method,
+        raw_path: raw_path,
+        path: path,
+        body: body,
+        bearer: bearer,
+        reply: reply
       })
+      http.Response.later()
     })
     srv.serve()
     return

@@ -1,234 +1,397 @@
 export default {
 	"dev": false,
 	"base": "",
-	"ssg": false,
+	"ssg": true,
 	"areas": [
-		"main"
+		"sidebar",
+		"content"
 	],
 	"routes": {
+		"/login": {
+			"areas": {
+				"content": "Login"
+			},
+			"redirect": null,
+			"layout": null,
+			"middleware": [
+				"guest"
+			],
+			"ssg": true
+		},
+		"/totp": {
+			"areas": {
+				"content": "Totp"
+			},
+			"redirect": null,
+			"layout": null,
+			"middleware": []
+		},
 		"/": {
-			"areas": {
-				"main": "App"
-			},
-			"redirect": null,
-			"layout": null,
-			"middleware": []
-		},
-		"/_views/nodes": {
-			"areas": {
-				"main": "views/NodesView"
-			},
-			"redirect": null,
-			"layout": null,
-			"middleware": []
-		},
-		"/_views/templates": {
-			"areas": {
-				"main": "views/TemplatesView"
-			},
-			"redirect": null,
-			"layout": null,
-			"middleware": []
-		},
-		"/_views/plans": {
-			"areas": {
-				"main": "views/PlansView"
-			},
-			"redirect": null,
-			"layout": null,
-			"middleware": []
-		},
-		"/_views/admin-dns": {
-			"areas": {
-				"main": "views/AdminDnsView"
-			},
-			"redirect": null,
-			"layout": null,
-			"middleware": []
-		},
-		"/_views/admin-ops": {
-			"areas": {
-				"main": "views/AdminOpsView"
-			},
-			"redirect": null,
-			"layout": null,
-			"middleware": []
-		},
-		"/_views/servers": {
-			"areas": {
-				"main": "views/ServersView"
-			},
-			"redirect": null,
-			"layout": null,
-			"middleware": []
-		},
-		"/_views/dns": {
-			"areas": {
-				"main": "views/DnsView"
-			},
-			"redirect": null,
-			"layout": null,
-			"middleware": []
-		},
-		"/_views/apps": {
-			"areas": {
-				"main": "views/AppsView"
-			},
-			"redirect": null,
-			"layout": null,
-			"middleware": []
-		},
-		"/_views/services": {
-			"areas": {
-				"main": "views/ServicesView"
-			},
-			"redirect": null,
-			"layout": null,
-			"middleware": []
-		},
-		"/_views/certs": {
-			"areas": {
-				"main": "views/CertsView"
-			},
-			"redirect": null,
-			"layout": null,
-			"middleware": []
-		},
-		"/_views/support": {
-			"areas": {
-				"main": "views/SupportView"
-			},
-			"redirect": null,
-			"layout": null,
-			"middleware": []
-		},
-		"/_views/tether": {
-			"areas": {
-				"main": "views/TetherView"
-			},
-			"redirect": null,
-			"layout": null,
-			"middleware": []
-		},
-		"/_views/orgs": {
-			"areas": {
-				"main": "views/OrgsView"
-			},
-			"redirect": null,
-			"layout": null,
-			"middleware": []
-		},
-		"/_views/users": {
-			"areas": {
-				"main": "views/UsersView"
-			},
-			"redirect": null,
-			"layout": null,
-			"middleware": []
-		},
-		"/_views/audit": {
-			"areas": {
-				"main": "views/AuditView"
-			},
-			"redirect": null,
-			"layout": null,
-			"middleware": []
-		},
-		"/_views/profile": {
-			"areas": {
-				"main": "views/ProfileView"
-			},
-			"redirect": null,
+			"areas": {},
+			"redirect": "/servers",
 			"layout": null,
 			"middleware": []
 		},
 		"/*": {
-			"areas": {
-				"main": "App"
-			},
-			"redirect": null,
+			"areas": {},
+			"redirect": "/servers",
 			"layout": null,
 			"middleware": []
+		},
+		"/servers": {
+			"areas": {
+				"sidebar": "Sidebar",
+				"content": "views/ServersView"
+			},
+			"redirect": null,
+			"layout": "dash",
+			"middleware": [
+				"auth"
+			]
+		},
+		"/dns": {
+			"areas": {
+				"sidebar": "Sidebar",
+				"content": "views/DnsView"
+			},
+			"redirect": null,
+			"layout": "dash",
+			"middleware": [
+				"auth"
+			]
+		},
+		"/apps": {
+			"areas": {
+				"sidebar": "Sidebar",
+				"content": "views/AppsView"
+			},
+			"redirect": null,
+			"layout": "dash",
+			"middleware": [
+				"auth"
+			]
+		},
+		"/databases": {
+			"areas": {
+				"sidebar": "Sidebar",
+				"content": "views/ServicesView"
+			},
+			"redirect": null,
+			"layout": "dash",
+			"middleware": [
+				"auth"
+			]
+		},
+		"/cache": {
+			"areas": {
+				"sidebar": "Sidebar",
+				"content": "views/ServicesView"
+			},
+			"redirect": null,
+			"layout": "dash",
+			"middleware": [
+				"auth"
+			]
+		},
+		"/storage": {
+			"areas": {
+				"sidebar": "Sidebar",
+				"content": "views/ServicesView"
+			},
+			"redirect": null,
+			"layout": "dash",
+			"middleware": [
+				"auth"
+			]
+		},
+		"/certificates": {
+			"areas": {
+				"sidebar": "Sidebar",
+				"content": "views/CertsView"
+			},
+			"redirect": null,
+			"layout": "dash",
+			"middleware": [
+				"auth"
+			]
+		},
+		"/support": {
+			"areas": {
+				"sidebar": "Sidebar",
+				"content": "views/SupportView"
+			},
+			"redirect": null,
+			"layout": "dash",
+			"middleware": [
+				"auth"
+			]
+		},
+		"/orgs": {
+			"areas": {
+				"sidebar": "Sidebar",
+				"content": "views/OrgsView"
+			},
+			"redirect": null,
+			"layout": "dash",
+			"middleware": [
+				"auth"
+			]
+		},
+		"/profile": {
+			"areas": {
+				"sidebar": "Sidebar",
+				"content": "views/ProfileView"
+			},
+			"redirect": null,
+			"layout": "dash",
+			"middleware": [
+				"auth"
+			]
+		},
+		"/nodes": {
+			"areas": {
+				"sidebar": "Sidebar",
+				"content": "views/NodesView"
+			},
+			"redirect": null,
+			"layout": "dash",
+			"middleware": [
+				"auth",
+				"admin"
+			]
+		},
+		"/admin/templates": {
+			"areas": {
+				"sidebar": "Sidebar",
+				"content": "views/TemplatesView"
+			},
+			"redirect": null,
+			"layout": "dash",
+			"middleware": [
+				"auth",
+				"admin"
+			]
+		},
+		"/admin/plans": {
+			"areas": {
+				"sidebar": "Sidebar",
+				"content": "views/PlansView"
+			},
+			"redirect": null,
+			"layout": "dash",
+			"middleware": [
+				"auth",
+				"admin"
+			]
+		},
+		"/admin/dns": {
+			"areas": {
+				"sidebar": "Sidebar",
+				"content": "views/AdminDnsView"
+			},
+			"redirect": null,
+			"layout": "dash",
+			"middleware": [
+				"auth",
+				"admin"
+			]
+		},
+		"/admin/ops": {
+			"areas": {
+				"sidebar": "Sidebar",
+				"content": "views/AdminOpsView"
+			},
+			"redirect": null,
+			"layout": "dash",
+			"middleware": [
+				"auth",
+				"admin"
+			]
+		},
+		"/admin/tether": {
+			"areas": {
+				"sidebar": "Sidebar",
+				"content": "views/TetherView"
+			},
+			"redirect": null,
+			"layout": "dash",
+			"middleware": [
+				"auth",
+				"admin"
+			]
+		},
+		"/admin/users": {
+			"areas": {
+				"sidebar": "Sidebar",
+				"content": "views/UsersView"
+			},
+			"redirect": null,
+			"layout": "dash",
+			"middleware": [
+				"auth",
+				"admin"
+			]
+		},
+		"/admin/audit": {
+			"areas": {
+				"sidebar": "Sidebar",
+				"content": "views/AuditView"
+			},
+			"redirect": null,
+			"layout": "dash",
+			"middleware": [
+				"auth",
+				"admin"
+			]
 		}
 	},
-	"layouts": {},
+	"layouts": {
+		"dash": {
+			"component": "layouts/Dash",
+			"areas": [
+				"sidebar",
+				"content"
+			]
+		}
+	},
 	"middleware": [],
 	"deps": {
-		"/": [
+		"/login": [
+			"store",
+			"Login"
+		],
+		"/totp": [
+			"store",
+			"Totp"
+		],
+		"/": [],
+		"/*": [],
+		"/servers": [
 			"store",
 			"ui/Place",
-			"App"
-		],
-		"/_views/nodes": [
-			"store",
-			"ui/Place",
-			"views/NodesView"
-		],
-		"/_views/templates": [
-			"store",
-			"views/TemplatesView"
-		],
-		"/_views/plans": [
-			"store",
-			"views/PlansView"
-		],
-		"/_views/admin-dns": [
-			"store",
-			"views/AdminDnsView"
-		],
-		"/_views/admin-ops": [
-			"store",
-			"views/AdminOpsView"
-		],
-		"/_views/servers": [
-			"store",
+			"layouts/Dash",
+			"Sidebar",
 			"views/ServersView"
 		],
-		"/_views/dns": [
+		"/dns": [
 			"store",
+			"ui/Place",
+			"layouts/Dash",
+			"Sidebar",
 			"views/DnsView"
 		],
-		"/_views/apps": [
+		"/apps": [
 			"store",
+			"ui/Place",
+			"layouts/Dash",
+			"Sidebar",
 			"views/AppsView"
 		],
-		"/_views/services": [
+		"/databases": [
 			"store",
+			"ui/Place",
+			"layouts/Dash",
+			"Sidebar",
 			"views/ServicesView"
 		],
-		"/_views/certs": [
+		"/cache": [
 			"store",
+			"ui/Place",
+			"layouts/Dash",
+			"Sidebar",
+			"views/ServicesView"
+		],
+		"/storage": [
+			"store",
+			"ui/Place",
+			"layouts/Dash",
+			"Sidebar",
+			"views/ServicesView"
+		],
+		"/certificates": [
+			"store",
+			"ui/Place",
+			"layouts/Dash",
+			"Sidebar",
 			"views/CertsView"
 		],
-		"/_views/support": [
+		"/support": [
 			"store",
+			"ui/Place",
+			"layouts/Dash",
+			"Sidebar",
 			"views/SupportView"
 		],
-		"/_views/tether": [
+		"/orgs": [
 			"store",
-			"views/TetherView"
-		],
-		"/_views/orgs": [
-			"store",
+			"ui/Place",
+			"layouts/Dash",
+			"Sidebar",
 			"views/OrgsView"
 		],
-		"/_views/users": [
+		"/profile": [
 			"store",
-			"views/UsersView"
-		],
-		"/_views/audit": [
-			"store",
-			"views/AuditView"
-		],
-		"/_views/profile": [
-			"store",
+			"ui/Place",
+			"layouts/Dash",
+			"Sidebar",
 			"qr",
 			"views/ProfileView"
 		],
-		"/*": [
+		"/nodes": [
 			"store",
 			"ui/Place",
-			"App"
+			"layouts/Dash",
+			"Sidebar",
+			"views/NodesView"
+		],
+		"/admin/templates": [
+			"store",
+			"ui/Place",
+			"layouts/Dash",
+			"Sidebar",
+			"views/TemplatesView"
+		],
+		"/admin/plans": [
+			"store",
+			"ui/Place",
+			"layouts/Dash",
+			"Sidebar",
+			"views/PlansView"
+		],
+		"/admin/dns": [
+			"store",
+			"ui/Place",
+			"layouts/Dash",
+			"Sidebar",
+			"views/AdminDnsView"
+		],
+		"/admin/ops": [
+			"store",
+			"ui/Place",
+			"layouts/Dash",
+			"Sidebar",
+			"views/AdminOpsView"
+		],
+		"/admin/tether": [
+			"store",
+			"ui/Place",
+			"layouts/Dash",
+			"Sidebar",
+			"views/TetherView"
+		],
+		"/admin/users": [
+			"store",
+			"ui/Place",
+			"layouts/Dash",
+			"Sidebar",
+			"views/UsersView"
+		],
+		"/admin/audit": [
+			"store",
+			"ui/Place",
+			"layouts/Dash",
+			"Sidebar",
+			"views/AuditView"
 		]
 	}
 };

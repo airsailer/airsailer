@@ -1,7 +1,8 @@
 <script>
+  import { route } from 'alumna';
   import { store, api, notify, openConfirm, loadTab } from '../store.svelte';
 
-  let { kind = 'databases' } = $props();
+  let kind = $derived(route.path === '/cache' ? 'cache' : route.path === '/storage' ? 'storage' : 'databases');
 
   let showCreate = $state(false);
   let deploying = $state(false);

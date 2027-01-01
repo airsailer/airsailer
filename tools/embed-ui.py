@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
 """Generates control/ui.av embedding all compiled Alumna Frontend assets from ui/build/.
 
-Also injects <link rel="modulepreload"> hints for the core SPA boot graph into
-ui/build/index.html, writes an empty components/App.css placeholder so Alumna's
-runtime skips its serial 404 probe, hashes every inline <script> block for strict
-CSP, and pre-compresses JS/CSS assets with deterministic gzip (mtime=0).
+Handles both SPA (`alumna build`) and SSG+hydration (`alumna build --ssg`) outputs:
+- Emits empty 200 OK `.css` sidecars for every compiled component `.js` without a `.css`
+  sibling so Alumna's runtime never stalls on uncacheable 404 `.css` probes.
+- Injects `<link rel="modulepreload" href="..." integrity="...">` hints (matching the
+  importmap SRI hashes so Chromium never double-fetches vendor chunks) into HTML shells.
+- Computes strict SHA-256 CSP hashes for every inline `<script>` block in each HTML shell.
+- Pre-compresses `.js` and `.css` assets >= 512 bytes with deterministic gzip (`mtime=0`).
 """
 
 import base64
 import gzip
 import hashlib
+import json
 import re
 from pathlib import Path
 
@@ -25,38 +29,95 @@ MIME = {
     ".json": "application/json; charset=utf-8",
 }
 
-CORE_PRELOAD_PREFIXES = (
+SPA_PRELOAD_PREFIXES = (
     "_alumna/app.js",
     "_alumna/config.js",
     "_alumna/match.js",
     "_alumna/vendor/",
-    "components/App.js",
+    "middlewares/auth.js",
     "components/store.js",
+    "components/layouts/Dash.js",
+    "components/Sidebar.js",
     "components/ui/Place.js",
 )
 
+LOGIN_PRELOAD_PREFIXES = (
+    "_alumna/app.js",
+    "_alumna/config.js",
+    "_alumna/match.js",
+    "_alumna/vendor/",
+    "middlewares/guest.js",
+    "components/store.js",
+    "components/Login.js",
+)
 
-def is_core_preload(rel: str) -> bool:
+
+def matches_prefixes(rel: str, prefixes) -> bool:
     if not rel.endswith(".js"):
         return False
-    return any(rel == p or (p.endswith("/") and rel.startswith(p)) for p in CORE_PRELOAD_PREFIXES)
+    return any(rel == p or (p.endswith("/") and rel.startswith(p)) for p in prefixes)
+
+
+def inject_preloads_and_compute_csp(html_path: Path, all_rels: list[str], prefixes) -> str:
+    html = html_path.read_text(encoding="utf-8")
+    html = re.sub(r'\n?\s*<link rel="modulepreload" href="[^"]+"(?:\s+integrity="[^"]+")?>', "", html)
+
+    # Extract importmap integrity map so modulepreload tags match SRI and never double-fetch.
+    integrity = {}
+    im = re.search(r'<script\s+type="importmap">(.*?)</script>', html, re.S)
+    if im:
+        try:
+            integrity = json.loads(im.group(1)).get("integrity", {})
+        except Exception:
+            integrity = {}
+
+    preloads = []
+    for r in all_rels:
+        if matches_prefixes(r, prefixes):
+            url = "/" + r
+            sri = integrity.get(url)
+            if sri:
+                preloads.append(f'  <link rel="modulepreload" href="{url}" integrity="{sri}">')
+            else:
+                preloads.append(f'  <link rel="modulepreload" href="{url}">')
+
+    if preloads and "</head>" in html:
+        html = html.replace("</head>", "\n".join(preloads) + "\n</head>", 1)
+        html_path.write_text(html, encoding="utf-8")
+
+    hashes = []
+    for m in re.finditer(r"<script([^>]*)>(.*?)</script>", html, re.S):
+        attrs, inner = m.group(1), m.group(2)
+        if re.search(r"\bsrc\s*=", attrs):
+            continue
+        if inner:
+            digest = base64.b64encode(hashlib.sha256(inner.encode("utf-8")).digest()).decode("ascii")
+            hashes.append(f"'sha256-{digest}'")
+    script_src = " ".join(["'self'"] + hashes)
+    return f"default-src 'self'; script-src {script_src}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'"
 
 
 def main():
-    index_path = BUILD / "index.html"
-    if not index_path.is_file():
-        raise SystemExit("error: ui/build/index.html not found; run `alumna build` in ui/ first")
+    spa_path = BUILD / "_alumna" / "spa.html"
+    if not spa_path.is_file():
+        spa_path = BUILD / "index.html"
+    if not spa_path.is_file():
+        raise SystemExit("error: ui/build/_alumna/spa.html or ui/build/index.html not found; run `alumna build` in ui/ first")
 
-    # Ensure /components/App.css exists as an empty 200 OK stylesheet so Alumna's runtime
-    # skips its serial fetch("/components/App.css") 404 probe before importing App.js.
-    app_css = BUILD / "components" / "App.css"
-    app_css.parent.mkdir(parents=True, exist_ok=True)
-    if not app_css.is_file():
-        app_css.write_text("", encoding="utf-8")
+    login_html_path = BUILD / "login" / "index.html"
 
-    # Remove any stale .gz files before scanning.
+    # Remove stale .gz files before scanning.
     for old_gz in BUILD.rglob("*.gz"):
         old_gz.unlink()
+
+    # Emit empty 200 OK `.css` sidecar for every compiled component `.js` that has no `.css`
+    # sibling so Alumna's runtime never stalls on uncacheable 404 `.css` probes.
+    comp_dir = BUILD / "components"
+    if comp_dir.is_dir():
+        for js_file in sorted(comp_dir.rglob("*.js")):
+            css_file = js_file.with_suffix(".css")
+            if not css_file.is_file():
+                css_file.write_text("", encoding="utf-8")
 
     all_rels = []
     for path in sorted(BUILD.rglob("*")):
@@ -67,28 +128,17 @@ def main():
             continue
         all_rels.append(rel)
 
-    # Inject <link rel="modulepreload"> for the core SPA boot graph into index.html
-    # so the browser downloads all boot modules in parallel instead of a 7-deep waterfall.
-    index_html = index_path.read_text(encoding="utf-8")
-    index_html = re.sub(r'\n?\s*<link rel="modulepreload" href="[^"]+">', "", index_html)
-    preloads = [f'  <link rel="modulepreload" href="/{r}">' for r in all_rels if is_core_preload(r)]
-    if preloads and "</head>" in index_html:
-        index_html = index_html.replace("</head>", "\n".join(preloads) + "\n</head>", 1)
-        index_path.write_text(index_html, encoding="utf-8")
+    spa_csp = inject_preloads_and_compute_csp(spa_path, all_rels, SPA_PRELOAD_PREFIXES)
+    login_csp = spa_csp
+    if login_html_path.is_file():
+        login_csp = inject_preloads_and_compute_csp(login_html_path, all_rels, LOGIN_PRELOAD_PREFIXES)
 
-    # Compute SHA-256 CSP hashes for EVERY inline <script> block (no src= attribute).
-    hashes = []
-    for m in re.finditer(r"<script([^>]*)>(.*?)</script>", index_html, re.S):
-        attrs, inner = m.group(1), m.group(2)
-        if re.search(r'\bsrc\s*=', attrs):
-            continue
-        if inner:
-            digest = base64.b64encode(hashlib.sha256(inner.encode("utf-8")).digest()).decode("ascii")
-            hashes.append(f"'sha256-{digest}'")
-    script_src = " ".join(["'self'"] + hashes)
-    csp = f"default-src 'self'; script-src {script_src}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'"
+    spa_rel = spa_path.relative_to(BUILD).as_posix()
+    login_rel = login_html_path.relative_to(BUILD).as_posix() if login_html_path.is_file() else spa_rel
 
     assets = []
+    spa_ident = ""
+    login_ident = ""
     for rel in all_rels:
         path = BUILD / rel
         url = "/" + rel
@@ -96,11 +146,15 @@ def main():
         mime = MIME.get(ext, "application/octet-stream")
         if rel.startswith("_alumna/vendor/"):
             cc = "public, max-age=31536000, immutable"
-        elif rel.startswith("css/") or rel.startswith("_alumna/") or rel.startswith("components/"):
+        elif rel.startswith("css/") or rel.startswith("_alumna/") or rel.startswith("components/") or rel.startswith("middlewares/"):
             cc = "public, max-age=3600"
         else:
             cc = "no-store"
         ident = "asset_" + re.sub(r"[^a-zA-Z0-9]+", "_", rel).strip("_").lower()
+        if rel == spa_rel:
+            spa_ident = ident
+        if rel == login_rel:
+            login_ident = ident
         gz_ident = ""
         gz_emb = ""
         if ext in (".js", ".css") and path.stat().st_size >= 512:
@@ -133,11 +187,19 @@ def main():
     lines += [
         "",
         "pub fn ui_csp_header: String {",
-        f'  "{csp}"',
+        f'  "{spa_csp}"',
+        "}",
+        "",
+        "pub fn ui_login_csp_header: String {",
+        f'  "{login_csp}"',
         "}",
         "",
         "pub fn render_dashboard_html: String {",
-        "  asset_index_html",
+        f"  {spa_ident}",
+        "}",
+        "",
+        "pub fn render_login_html: String {",
+        f"  {login_ident}",
         "}",
         "",
         "pub fn lookup_ui_asset(path: String): UiAsset? {",
@@ -155,7 +217,7 @@ def main():
 
     OUT.write_text("\n".join(lines), encoding="utf-8")
     gz_count = sum(1 for a in assets if a[5])
-    print(f"Generated {OUT} with {len(assets)} embedded assets ({gz_count} pre-gzipped, {len(preloads)} modulepreloads, {len(hashes)} CSP script hashes).")
+    print(f"Generated {OUT} with {len(assets)} embedded assets ({gz_count} pre-gzipped, SSG login={'yes' if login_html_path.is_file() else 'no'}).")
 
 
 if __name__ == "__main__":

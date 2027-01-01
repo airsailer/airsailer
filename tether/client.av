@@ -255,7 +255,7 @@ pub fn execute_tether_enroll_live(
 // Rejects query strings to keep the in-memory cache strictly bounded to canonical asset paths.
 pub fn is_cacheable_tether_asset(method: String, path: String): Bool {
   if method != "GET" || path.contains("?") { return false }
-  path.starts_with("/_alumna/") || path.starts_with("/components/") || path.starts_with("/css/")
+  path.starts_with("/_alumna/") || path.starts_with("/components/") || path.starts_with("/css/") || path.starts_with("/middlewares/")
 }
 
 // Returns the upstream mTLS timeout in milliseconds for a Tether UI request.
@@ -304,6 +304,31 @@ pub fn build_tether_html_csp(html: String): String {
   "default-src 'self'; script-src ${script_src}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'"
 }
 
+// Formats an upstream MtlsHttpReply into a browser-facing http.Response with strict
+// security headers (CSP with SHA-256 inline script hashes on HTML, X-Frame-Options,
+// X-Content-Type-Options) and appropriate Cache-Control headers.
+pub fn build_tether_http_response(method: String, raw_path: String, rep: MtlsHttpReply): http.Response {
+  cc = if rep.status == 200 && is_cacheable_tether_asset(method, raw_path) {
+    if raw_path.starts_with("/_alumna/vendor/") {
+      "private, max-age=31536000, immutable"
+    } else {
+      "private, max-age=3600"
+    }
+  } else {
+    "no-store"
+  }
+  r = http.Response.text(rep.body, rep.status)
+    .header("Content-Type", rep.content_type)
+    .header("X-Content-Type-Options", "nosniff")
+    .header("Cache-Control", cc)
+  if rep.content_type.starts_with("text/html") {
+    return r
+      .header("X-Frame-Options", "DENY")
+      .header("Content-Security-Policy", build_tether_html_csp(rep.body))
+  }
+  r
+}
+
 // Forwards a local loopback browser HTTP request over native mTLS to airsailer-control.
 pub fn forward_tether_ui_request(
   cfg: TetherConfig,
@@ -327,27 +352,7 @@ pub fn forward_tether_ui_request(
   path = if q.size > 0 { "${raw_path}?${q}" } else { raw_path }
   target_url = "${base}${path}"
   switch call_fn(req.method, target_url, body, bearer, cfg.ca_file, cfg.cert_file, cfg.key_file, cfg.device_secret) {
-    case rep: MtlsHttpReply {
-      cc = if rep.status == 200 && is_cacheable_tether_asset(req.method, raw_path) {
-        if raw_path.starts_with("/_alumna/vendor/") {
-          "private, max-age=31536000, immutable"
-        } else {
-          "private, max-age=3600"
-        }
-      } else {
-        "no-store"
-      }
-      r = http.Response.text(rep.body, rep.status)
-        .header("Content-Type", rep.content_type)
-        .header("X-Content-Type-Options", "nosniff")
-        .header("Cache-Control", cc)
-      if rep.content_type.starts_with("text/html") {
-        return r
-          .header("X-Frame-Options", "DENY")
-          .header("Content-Security-Policy", build_tether_html_csp(rep.body))
-      }
-      r
-    }
+    case rep: MtlsHttpReply { build_tether_http_response(req.method, raw_path, rep) }
     case err: ControlError {
       b = json.Json.object()
       b.set("error", "tether upstream failed: ${err.message()}")

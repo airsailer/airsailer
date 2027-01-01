@@ -1,28 +1,43 @@
 <script module>
 // Shared Svelte 5 reactive state store & API client for Airsailer Control Plane.
+import { redirect } from 'alumna';
+
+const HAS_DOM = typeof window !== 'undefined' && typeof sessionStorage !== 'undefined';
 
 function loadSavedToken() {
+  if (!HAS_DOM) return '';
   return sessionStorage.getItem('as_token') || localStorage.getItem('as_token') || '';
 }
 
+function loadBootCache() {
+  if (!HAS_DOM) return null;
+  try {
+    const raw = sessionStorage.getItem('as_boot_cache');
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+const _cached = loadBootCache();
+
 export const store = $state({
   token: loadSavedToken(),
-  rememberMe: Boolean(localStorage.getItem('as_token')),
-  theme: localStorage.getItem('as_theme') || 'dark',
-  screen: loadSavedToken() ? 'boot' : 'login', // 'login' | 'totp' | 'boot' | 'app'
+  rememberMe: HAS_DOM ? Boolean(localStorage.getItem('as_token')) : false,
+  theme: HAS_DOM ? (localStorage.getItem('as_theme') || 'dark') : 'dark',
   loginError: '',
   totpError: '',
-  me: null,
-  features: {
+  me: _cached?.me || null,
+  features: _cached?.features || {
     dns_enabled: false,
     dns_base_domain: 'ns.airsailer.io',
     support_enabled: false,
     show_pricing: true
   },
-  projects: [],
-  orgs: [],
-  activeProject: '',
-  tab: 'nodes',
+  projects: _cached?.projects || [],
+  orgs: _cached?.orgs || [],
+  activeProject: _cached?.activeProject || '',
+  tab: 'computing',
   sidebarOpen: false,
   sidebarCollapsed: false,
   toast: null,
@@ -63,6 +78,7 @@ export const store = $state({
 });
 
 export function applyTheme() {
+  if (!HAS_DOM) return;
   const root = document.documentElement;
   root.classList.remove('dark', 'light');
   root.classList.add(store.theme === 'light' ? 'light' : 'dark');
@@ -76,15 +92,49 @@ export function toggleTheme() {
   applyTheme();
 }
 
+export function setTotpPending(pending) {
+  if (!HAS_DOM) return;
+  if (pending) sessionStorage.setItem('as_totp_pending', '1');
+  else sessionStorage.removeItem('as_totp_pending');
+}
+
 export function setToken(token, remember = false) {
   store.token = token || '';
   store.rememberMe = Boolean(remember);
+  if (!HAS_DOM) return;
   sessionStorage.removeItem('as_token');
   localStorage.removeItem('as_token');
   if (token) {
     if (remember) localStorage.setItem('as_token', token);
     else sessionStorage.setItem('as_token', token);
+  } else {
+    sessionStorage.removeItem('as_role');
+    localStorage.removeItem('as_role');
+    sessionStorage.removeItem('as_boot_cache');
+    sessionStorage.removeItem('as_totp_pending');
   }
+}
+
+export function tabForPath(p) {
+  const path = String(p || '/servers');
+  if (path === '/nodes') return 'nodes';
+  if (path === '/admin/templates') return 'templates';
+  if (path === '/admin/plans') return 'plans';
+  if (path === '/admin/dns') return 'admin_dns';
+  if (path === '/admin/ops') return 'admin_ops';
+  if (path === '/admin/tether') return 'tether';
+  if (path === '/admin/users') return 'users';
+  if (path === '/admin/audit') return 'audit';
+  if (path === '/dns') return 'dns';
+  if (path === '/apps') return 'applications';
+  if (path === '/databases') return 'databases';
+  if (path === '/cache') return 'cache';
+  if (path === '/storage') return 'storage';
+  if (path === '/certificates') return 'certificates';
+  if (path === '/support') return 'support';
+  if (path === '/orgs') return 'orgs';
+  if (path === '/profile') return 'profile';
+  return 'computing';
 }
 
 export function isAdmin() {
@@ -156,9 +206,11 @@ export async function api(method, path, body) {
   return data;
 }
 
+let _bootPromise = null;
+
 export async function boot() {
   if (!store.token) {
-    store.screen = 'login';
+    redirect('/login');
     return;
   }
   try {
@@ -172,21 +224,36 @@ export async function boot() {
     if (!store.projects.some(p => p.id === store.activeProject)) {
       store.activeProject = store.projects.length ? store.projects[0].id : '';
     }
-    const admin = isAdmin();
-    if (!admin && ['nodes', 'templates', 'plans', 'admin_dns', 'admin_ops', 'tether', 'users', 'audit'].includes(store.tab)) {
-      store.tab = 'computing';
+    if (HAS_DOM && store.me?.role) {
+      if (store.rememberMe) localStorage.setItem('as_role', store.me.role);
+      else sessionStorage.setItem('as_role', store.me.role);
+      try {
+        sessionStorage.setItem('as_boot_cache', JSON.stringify({
+          me: store.me,
+          features: store.features,
+          projects: store.projects,
+          orgs: store.orgs,
+          activeProject: store.activeProject
+        }));
+      } catch {}
     }
-    store.screen = 'app';
-    await loadTab(store.tab);
   } catch (e) {
     if (String(e.message || '').includes('TOTP')) {
-      store.screen = 'totp';
+      setTotpPending(true);
+      redirect('/totp');
       return;
     }
     setToken('', false);
     store.loginError = e.message || 'Session expired';
-    store.screen = 'login';
+    redirect('/login');
   }
+}
+
+export function ensureBoot() {
+  if (!_bootPromise) {
+    _bootPromise = boot().finally(() => { _bootPromise = null; });
+  }
+  return _bootPromise;
 }
 
 export async function loadTab(tab) {
@@ -312,6 +379,6 @@ export async function logout() {
   setToken('', false);
   store.me = null;
   store.loginError = '';
-  store.screen = 'login';
+  redirect('/login');
 }
 </script>

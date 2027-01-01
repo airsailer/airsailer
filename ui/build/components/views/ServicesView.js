@@ -1,4 +1,5 @@
 import * as $ from 'svelte/internal/client';
+import { route } from "/_alumna/runtime.js";
 import { store, api, notify, openConfirm, loadTab } from "/components/store.js";
 
 var root = $.from_html(`<button class="button button-outline button-sm" type="button">Connect</button>`);
@@ -17,7 +18,10 @@ var root_11 = $.from_html(`<div class="card"><div class="card-header"><div class
 export default function ServicesView($$anchor, $$props) {
 	$.push($$props, true);
 
-	let kind = $.prop($$props, 'kind', 3, 'databases');
+	let kind = $.derived(() => route.path === '/cache'
+		? 'cache'
+		: route.path === '/storage' ? 'storage' : 'databases');
+
 	let showCreate = $.state(false);
 	let deploying = $.state(false);
 	let detailSvc = $.state(null);
@@ -43,17 +47,17 @@ export default function ServicesView($$anchor, $$props) {
 		}
 	}
 
-	let category = $.derived(() => kind() === 'databases'
+	let category = $.derived(() => $.get(kind) === 'databases'
 		? 'database'
-		: kind() === 'cache' ? 'cache_events' : 'object_storage');
+		: $.get(kind) === 'cache' ? 'cache_events' : 'object_storage');
 
-	let title = $.derived(() => kind() === 'databases'
+	let title = $.derived(() => $.get(kind) === 'databases'
 		? 'Managed Databases'
-		: kind() === 'cache' ? 'Cache & Events' : 'Object Storage');
+		: $.get(kind) === 'cache' ? 'Cache & Events' : 'Object Storage');
 
 	let matchingRecipes = $.derived(() => (store.data.recipes || []).filter((r) => r.category === $.get(category)));
 	let selectedRecipe = $.derived(() => $.get(matchingRecipes).find((r) => r.id === $.get(sRecipe)) || $.get(matchingRecipes)[0] || null);
-	let services = $.derived(() => store.data[kind()] || []);
+	let services = $.derived(() => store.data[$.get(kind)] || []);
 
 	let nodeCountOptions = $.derived(() => () => {
 		const id = $.get(selectedRecipe)?.id || '';
@@ -97,7 +101,7 @@ export default function ServicesView($$anchor, $$props) {
 
 			$.set(showCreate, false);
 			notify(`Managed service '${r.name}' (${r.status})`);
-			await loadTab(kind());
+			await loadTab($.get(kind));
 		} catch(err) {
 			notify(err.message, true);
 		} finally {
@@ -110,7 +114,7 @@ export default function ServicesView($$anchor, $$props) {
 			try {
 				await api('DELETE', `/api/v1/services/${encodeURIComponent(s.id)}`);
 				notify(`Service '${s.name}' deleted`);
-				await loadTab(kind());
+				await loadTab($.get(kind));
 			} catch(err) {
 				notify(err.message, true);
 			}

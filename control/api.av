@@ -92,7 +92,7 @@ import control.validation {
   is_valid_display_identifier,
   is_valid_lan_group
 }
-import control.ui { UiAsset, lookup_ui_asset, render_dashboard_html, ui_csp_header }
+import control.ui { UiAsset, lookup_ui_asset, render_dashboard_html, render_login_html, ui_csp_header, ui_login_csp_header }
 
 pub class ControlApi {
   pub db_path: String
@@ -156,6 +156,16 @@ pub class ControlApi {
     body = req.body_text() ?? ""
 
     // Serve embedded Alumna Frontend (Svelte 5 + Alumna ShadCN) Web UI with strict CSP.
+    // /login is pre-rendered static HTML (SSG + hydration) for instant first paint;
+    // all other browser SPA routes serve the Alumna SPA shell cleanly for deep-linking.
+    if method == "GET" && path == "/login" {
+      return http.Response.text(render_login_html(), 200)
+        .header("Content-Type", "text/html; charset=utf-8")
+        .header("X-Frame-Options", "DENY")
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Content-Security-Policy", ui_login_csp_header())
+        .header("Cache-Control", "no-store")
+    }
     if method == "GET" && (path == "/" || path == "/index.html") {
       return http.Response.text(render_dashboard_html(), 200)
         .header("Content-Type", "text/html; charset=utf-8")
@@ -180,8 +190,17 @@ pub class ControlApi {
           .header("X-Content-Type-Options", "nosniff")
           .header("Cache-Control", asset.cache_control)
       }
-      if path.starts_with("/components/") || path.starts_with("/_alumna/") || path.starts_with("/css/") || path == "/favicon.ico" {
+      if path.starts_with("/components/") || path.starts_with("/_alumna/") || path.starts_with("/css/") || path.starts_with("/middlewares/") || path == "/favicon.ico" {
         return err_resp(404, "asset not found")
+      }
+      // SPA history fallback for deep-linked client routes (/servers, /nodes, /admin/*, etc.)
+      if !path.contains(".") {
+        return http.Response.text(render_dashboard_html(), 200)
+          .header("Content-Type", "text/html; charset=utf-8")
+          .header("X-Frame-Options", "DENY")
+          .header("X-Content-Type-Options", "nosniff")
+          .header("Content-Security-Policy", ui_csp_header())
+          .header("Cache-Control", "no-store")
       }
     }
 
