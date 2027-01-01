@@ -4170,11 +4170,13 @@ pub class ControlApi {
         // (and their IPs) when the host agent confirms destruction or 404; otherwise mark
         // the container ERROR so its IP is never re-allocated while still live on the host.
         failed_rb: Array(String) = []
+        rb_deleted_ips: Array(String) = []
         for i in 0..created_cids.size {
           switch self.agent.destroy_container(created_nodes[i], created_names[i], self.agent_auth_token) {
             case err: ControlError {
               if err.message().contains("HTTP 404") {
                 _ = cdb.delete_container(created_cids[i])
+                if created_ips[i].size > 0 { rb_deleted_ips.push(created_ips[i]) }
               } else {
                 _ = cdb.update_container_state(created_cids[i], "ERROR")
                 failed_rb.push(created_cids[i])
@@ -4182,8 +4184,17 @@ pub class ControlApi {
             }
             else {
               _ = cdb.delete_container(created_cids[i])
+              if created_ips[i].size > 0 { rb_deleted_ips.push(created_ips[i]) }
             }
           }
+        }
+        if rb_deleted_ips.size > 0 && created_nodes.size > 0 {
+          rb_attrs = switch cdb.get_node_cluster_and_cordon(created_nodes[0].id) {
+            case xs: Array(String) { xs }
+            case ControlError { ["cls_hil1"] }
+          }
+          rb_cid = if rb_attrs.size > 0 && rb_attrs[0].size > 0 { rb_attrs[0] } else { "cls_hil1" }
+          self.sync_cluster_isolation_policies(cdb, rb_cid, rb_deleted_ips)
         }
         if failed_rb.size == 0 {
           _ = cdb.delete_service(svc.id)
