@@ -1524,13 +1524,6 @@ pub class ControlApi {
     if !self.can_write_project(cdb, sess, ct.project_id) {
       return err_resp(403, "access denied to container")
     }
-    has_pip = switch cdb.container_has_assigned_public_ip(ct.id) {
-      case b: Bool { b }
-      case err: ControlError { return err_resp(500, err.message()) }
-    }
-    if has_pip {
-      return err_resp(409, "unassign dedicated/floating public IP(s) before deleting cloud server '${ct.name}'")
-    }
     if ct.state == "DELETING" || ct.state == "CREATING" {
       return err_resp(409, "container is currently transitioning (${ct.state})")
     }
@@ -1795,13 +1788,6 @@ pub class ControlApi {
     if !self.can_write_project(cdb, sess, ct.project_id) {
       return err_resp(403, "access denied to container")
     }
-    has_pip = switch cdb.container_has_assigned_public_ip(ct.id) {
-      case b: Bool { b }
-      case err: ControlError { return err_resp(500, err.message()) }
-    }
-    if has_pip {
-      return err_resp(409, "unassign dedicated/floating public IP(s) before deleting cloud server '${ct.name}'")
-    }
     if ct.state == "CREATING" || ct.state == "DELETING" {
       return err_resp(409, "container is currently transitioning (${ct.state})")
     }
@@ -1856,13 +1842,6 @@ pub class ControlApi {
     }
     if !self.can_write_project(cdb, sess, ct.project_id) {
       return err_resp(403, "access denied to container")
-    }
-    has_pip = switch cdb.container_has_assigned_public_ip(ct.id) {
-      case b: Bool { b }
-      case err: ControlError { return err_resp(500, err.message()) }
-    }
-    if has_pip {
-      return err_resp(409, "unassign dedicated/floating public IP(s) before deleting cloud server '${ct.name}'")
     }
     if ct.state == "CREATING" || ct.state == "DELETING" {
       return err_resp(409, "container is currently transitioning (${ct.state})")

@@ -621,6 +621,9 @@ fn test_isolation_sync_monitor_loop_and_fw_cache {
   assert_true(api.handle(http.Request.build("DELETE", "/api/v1/containers/${cid}", [
     http.Header { name: "Authorization", value: "Bearer ${tok}" }
   ]), true).status == 409, "DELETE container blocked (409) while public IP is still assigned")
+  assert_true(api.handle(http.Request.build("POST", "/api/v1/containers/${cid}/restart", [
+    http.Header { name: "Authorization", value: "Bearer ${tok}" }
+  ]), true).status == 200, "lifecycle restart still succeeds while public IP is assigned")
   assert_true(api.handle(http.Request.build("POST", "/api/v1/ips/${ip_id}/unassign", [
     http.Header { name: "Authorization", value: "Bearer ${tok}" }
   ]), true).status == 200, "POST /api/v1/ips/:id/unassign removes 1:1 NAT")
